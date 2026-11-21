@@ -19,15 +19,22 @@ const { chooseMachineForSliced } = require('../src/services/machineLearning');
 
 let pass = 0;
 let failures = 0;
+let __chain = Promise.resolve(); // v126：async 断言串行执行（保持输出顺序）
 function check(name, fn) {
-  try {
-    fn();
-    pass++;
-    console.log(`✓ ${name}`);
-  } catch (err) {
-    failures++;
-    console.error(`✗ ${name} — ${err.message}`);
-  }
+  const run = async () => {
+    try {
+      await fn();
+      pass++;
+      console.log(`✓ ${name}`);
+    } catch (err) {
+      failures++;
+      console.error(`✗ ${name} — ${err.message}`);
+    }
+  };
+  const r = fn();
+  if (r && typeof r.then === 'function') { __chain = __chain.then(() => run()); return __chain; } // v126：async 断言串行
+  __chain = __chain.then(() => run());
+  return __chain;
 }
 
 check('config：receiptTtlHours 默认 24、env 可覆盖', () => {
@@ -83,14 +90,20 @@ check('恢复兼容：旧档无 receiptHoldAt 键 → 闸按现在起算（不�
   dispatcher.receiptHoldAt.delete(95);
 });
 
-check('acknowledgeReceipt 幂等 + 摘闸清计时源', () => {
+check('v126 两段化：网页确认→视觉待核（闸保持）→视觉判定摘闸', async () => {
   dispatcher.receiptHold.set(96, 'R-TEST-ACK');
   dispatcher.receiptHoldAt.set(96, Date.now());
-  const r1 = dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r1.held, true);
-  assert.ok(!dispatcher.receiptHoldAt.has(96), '回执摘闸必须同步清计时源');
-  const r2 = dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r2.held, false, '重复回执幂等');
+  const r1 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
+  assert.strictEqual(r1.held, true, '确认后闸保持（视觉待核）');
+  assert.strictEqual(r1.visualPending, true, '返回必须带视觉待核标记');
+  assert.ok(dispatcher.receiptHold.has(96), '闸不能被确认动作直接摘（v126 双开关）');
+  assert.ok(dispatcher.visualPending.has('R-TEST-ACK'), '待核态必须落档');
+  const r2 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
+  assert.strictEqual(r2.visualPending, true, '重复确认刷新待核态（闸仍保持）');
+  const v = await dispatcher.resolveVisual('R-TEST-ACK', 'taken');
+  assert.strictEqual(v.released, true, '视觉判定已取 → 真摘闸');
+  assert.ok(!dispatcher.receiptHold.has(96), '判定摘闸后闸清');
+  assert.ok(!dispatcher.visualPending.has('R-TEST-ACK'), '待核态清除');
 });
 
 check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
@@ -188,4 +201,4 @@ check('v123 回归锚（审查 P0）：calibratedEta 必须有定义——排队
   assert.ok(idx.includes("require('./services/dispatchLearning').durationBias"), 'queue 端点必须透出校准系数');
 });
 
-process.exit(failures > 0 ? 1 : 0);
+__chain.then(() => process.exit(failures > 0 ? 1 : 0));

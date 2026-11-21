@@ -444,6 +444,9 @@ class Dispatcher {
     // v99 排队池修复：闸挂置时刻（printerId → ts）——TTL 自动放行的计时源。
     // 与 receiptHold 同步增删、同落盘；旧档无此键时恢复按「现在」起算（不误摘）
     this.receiptHoldAt = new Map();
+    // v126 视觉待核态（两段化确认）：recordId → {printerId, printerName, at, baseSnap, confirmSnap, remindCount, lastRemindAt}
+    // 落盘防重启丢待办；判定 taken/onboard 后移除
+    this.visualPending = new Map();
     this.pickupCodes = new Map(); // 取件码 → {recordId, printerId, expiresAt}（内存态）
     // v112 存储熔断（曼波令「553 自动熔断」）：553+sdcard=false=机端存储掉挂载（U 盘被拔/
     // 卡掉挂，X1C 11-08 与 H2D 11-15 两案）——该机停派直至 sdcard 恢复（热插回/重启），
@@ -482,6 +485,7 @@ class Dispatcher {
       this.receiptTtlTimer = setInterval(() => {
         try { this.sweepReceiptHoldTtl(); } catch (err) { console.error('[分发] 取件闸 TTL 巡检失败:', err.message); }
         try { this.sweepStorageHold(); } catch (err) { console.error('[分发] 存储熔断解除巡检失败:', err.message); }
+        try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
       }, 10 * 60 * 1000);
     }
     // 队列兜底推进（2026-10-16 曼波真单卡滞修复）：事件驱动的匹配在「状态恢复但事件缺失」
@@ -658,6 +662,7 @@ class Dispatcher {
       givenUp: [...this.givenUp.entries()].slice(-GIVEN_UP_CAP),
       receiptHold: [...this.receiptHold.entries()],
       receiptHoldAt: [...this.receiptHoldAt.entries()], // v99：TTL 计时源随档
+      visualPending: [...this.visualPending.entries()], // v126：视觉待核随档
     };
   }
 
@@ -702,6 +707,10 @@ class Dispatcher {
       const atData = Array.isArray(data.receiptHoldAt) ? new Map(data.receiptHoldAt.map(([k, v]) => [Number(k), Number(v)])) : new Map();
       this.receiptHoldAt = new Map(
         [...this.receiptHold.keys()].map((pid) => [pid, atData.get(pid) || Date.now()])
+      );
+      // v126：视觉待核恢复（快照路径引用照旧有效——文件在 bambu-data 不随部署清）
+      this.visualPending = new Map(
+        (Array.isArray(data.visualPending) ? data.visualPending : []).map(([k, v]) => [String(k), v])
       );
       for (const t of this.queue) this.known.add(t.recordId);
       for (const [, t] of this.printing) this.known.add(t.recordId);
@@ -1624,6 +1633,26 @@ class Dispatcher {
     // 续打单（hasMore）同样置闸——取件后再打下一盘。v99：挂置时刻随闸记录（TTL 计时源）
     this.receiptHold.set(printer.id, task.recordId);
     this.receiptHoldAt.set(printer.id, Date.now());
+    // v126 视觉证据：挂闸瞬间异步拍「板上件」基准照（供人工看图判定取件；失败留痕不阻塞）
+    setImmediate(() => {
+      const client = printerManager.getClient(printer.id);
+      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(printer.id)) || {};
+      require('./cameraSnapshots').snapshot(
+        { name: printer.name, host: fleetState.host || printer.host, accessCode: fleetState.accessCode || printer.accessCode, camera: fleetState.camera, brand: fleetState.brand },
+        'base-complete',
+        client,
+      ).then((r) => {
+        if (r.ok) {
+          this._lastBaseSnap = r.path;
+          const held = this.receiptHold.get(printer.id);
+          if (held === task.recordId) {
+            const vp = this.visualPending.get(task.recordId);
+            if (vp) vp.baseSnap = r.path;
+            console.log(`[分发] 板上件基准照已拍：${printer.name} → ${r.path}`);
+          }
+        } else console.warn(`[分发] 板上件基准照失败：${r.error}`);
+      }).catch((e) => console.warn('[分发] 基准照异常:', e.message));
+    });
     // 取件码（2026-10-29 曼波令「私信提醒完成时问是否取件」）：DM 里带 6 位码，
     // 申请人回 /print-pickup 码 即完成回执——顺带清机端残留（完成弹窗/故障位）
     const pickup = this.issuePickupCode(printer.id, task.recordId);
@@ -1978,18 +2007,100 @@ class Dispatcher {
    * 清该单所在机的回执闸并触发一轮匹配——下一件这才开打。幂等：单没持闸时返回
    * {held:false}（重复回执/历史单回执无害）。
    */
-  acknowledgeReceipt(recordId) {
+  /**
+   * 取件确认（v126 两段化，曼波令「人工视觉双开关」）：人工点确认 → **不立即摘闸**，
+   * 拍当前板面照进入「视觉待核」态（visualPending）——reviewer 在审批台看基准照 vs
+   * 当前照对比，切视觉开关：
+   *   ✅ 已取走 → resolveVisual('taken') → 真摘闸+队列继续
+   *   ❌ 还在板上 → resolveVisual('onboard') → 飞书私信提醒申请人+闸保持
+   * 30 分钟未判定 → 再 DM 提醒一次（sweepVisualPending）；TTL 24h 兜底照旧。
+   * 兼容：不启用视觉核对时调用方传 {skipVisual:true} 直摘（老语义）。
+   */
+  async acknowledgeReceipt(recordId, opts = {}) {
     let printerId = null;
     for (const [pid, rid] of this.receiptHold.entries()) {
       if (rid === recordId) { printerId = pid; break; }
     }
     if (!printerId) return { held: false };
-    this.receiptHold.delete(printerId);
-    this.receiptHoldAt.delete(printerId); // v99：TTL 计时源同步清
+    if (opts.skipVisual) {
+      this.receiptHold.delete(printerId);
+      this.receiptHoldAt.delete(printerId);
+      this.persistState();
+      this.trigger('receipt-ack');
+      console.log(`[分发] 回执取件（直摘）：${recordId}（printer=${printerId}）——闸清，队列继续`);
+      return { held: true, printerId, visualPending: false };
+    }
+    // 拍当前板面照（视觉证据；失败不阻塞——照缺失时人工只能凭现场判断）
+    const printer = printerManager.getPrinterState(printerId) || {};
+    const client = printerManager.getClient(printerId);
+    let confirmSnap = null;
+    try {
+      const cameraSnapshots = require('./cameraSnapshots');
+      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+      const r = await cameraSnapshots.snapshot(
+        { name: printer.name || fleetState.name, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
+        'confirm',
+        client,
+      );
+      confirmSnap = r.ok ? r.path : null;
+    } catch (err) { console.warn('[分发] 确认时快照失败（不阻塞确认流）:', err.message); }
+    // 视觉待核态：闸保持（receiptHold 不动）——进入独立 pending 清单
+    this.visualPending.set(recordId, {
+      printerId,
+      printerName: printer.name || `printer=${printerId}`,
+      at: Date.now(),
+      baseSnap: this._lastBaseSnap || null, // completeTask 挂闸时拍的板上件照
+      confirmSnap,
+      remindedAt: 0,
+    });
     this.persistState();
-    this.trigger('receipt-ack');
-    console.log(`[分发] 回执取件：${recordId}（printer=${printerId}）——闸清，队列继续`);
-    return { held: true, printerId };
+    console.log(`[分发] 回执确认（视觉待核）：${recordId}（printer=${printerId}）——闸保持，等人工看图判定已取/未取`);
+    return { held: true, printerId, visualPending: true, baseSnap: this._lastBaseSnap, confirmSnap };
+  }
+
+  /**
+   * 视觉判定（v126 双开关的第二道开关）：reviewer 看两图对比后裁决。
+   *   taken   = 板已空 → 真摘闸+队列继续
+   *   onboard = 件还在 → 飞书私信提醒申请人+闸保持（30 分钟可再核）
+   */
+  async resolveVisual(recordId, verdict, judgedBy) {
+    const pending = this.visualPending.get(recordId);
+    if (!pending) throw new Error(`无待视觉核对的取件记录: ${recordId}`);
+    this.visualPending.delete(recordId);
+    if (verdict === 'taken') {
+      this.receiptHold.delete(pending.printerId);
+      this.receiptHoldAt.delete(pending.printerId);
+      this.persistState();
+      this.trigger('receipt-ack');
+      console.log(`[分发] 视觉判定已取：${recordId}（判定人 ${judgedBy || '?'}）——闸清，队列继续`);
+      return { verdict, released: true };
+    }
+    // onboard：闸保持 + DM 申请人（「取件后若还是未取发私信提醒」曼波令原文）
+    console.warn(`[分发] 视觉判定未取：${recordId}——飞书私信提醒申请人，闸保持`);
+    pending.remindedAt = Date.now();
+    this.visualPending.set(recordId, pending);
+    storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+      `📦 取件提醒：${pending.printerName} 上的打印件（${recordId}）经视觉核对**还在板上未取走**——请尽快取件，否则后续打印可能撞板。取走后请在预约页重新点确认。`), 'visual-onboard');
+    return { verdict: 'onboard', held: true };
+  }
+
+  /**
+   * 视觉待核巡检（v126）：30 分钟未判定 → 再 DM 申请人一次（最多 3 次，之后人工介入）。
+   * 与 sweepStorageHold 同节奏（10 分钟周期）。
+   */
+  sweepVisualPending(now = Date.now()) {
+    if (!this.visualPending.size) return;
+    for (const [recordId, p] of [...this.visualPending.entries()]) {
+      const age = now - p.at;
+      const remindCount = p.remindCount || 0;
+      if (age > 30 * 60 * 1000 && remindCount < 3 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
+        p.remindCount = remindCount + 1;
+        p.lastRemindAt = now;
+        storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+          `📦 温馨提醒：${p.printerName} 上的打印件（${recordId}）仍在等取件（已提醒 ${p.remindCount}/3 次）——板上件不取会影响后续打印。`), 'visual-pending');
+        console.warn(`[分发] 视觉待核再提醒：${recordId}（第 ${p.remindCount} 次）`);
+      }
+    }
   }
 
   /** 运维置闸（2026-10-28 曼波「板上有件先停机」）：人工把某机按入「等待取件」态——
@@ -2120,7 +2231,7 @@ class Dispatcher {
     } catch (err) {
       console.warn('[分发] 取件码回执落档失败（继续清闸）:', err.message);
     }
-    const ack = this.acknowledgeReceipt(entry.recordId);
+    const ack = await this.acknowledgeReceipt(entry.recordId, { skipVisual: true }); // 取件码=申请人本人 DM 回码（强确认），直摘不进视觉核对（v125c：async 化后必须 await，否则 ack.held 读 Promise 恒 falsy）
     // 清机端残留（完成弹窗/故障位）：清理失败只记日志——回执成功是主目标
     let cleaned = null;
     try {

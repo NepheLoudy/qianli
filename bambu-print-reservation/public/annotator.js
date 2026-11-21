@@ -90,6 +90,17 @@
 
   window.MeshAnnotator = function (canvas, overlay, opts) {
     opts = opts || {};
+    // ===== DEBUG 插桩（bambu-placement-20261121，修完撤）=====
+    const __dbg = (tag, data) => {
+      try {
+        fetch('http://127.0.0.1:7777/event', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, mode: 'no-cors',
+          body: JSON.stringify({ tag, data: Object.assign({}, data, { canvasW: canvas.width, canvasH: canvas.height, clientW: canvas.clientWidth, clientH: canvas.clientHeight, dpr: window.devicePixelRatio }), ts: Date.now() }),
+        }).catch(() => {});
+      } catch (e) { /* 静默 */ }
+    };
+    __dbg('init', { note: 'annotator created' });
+    // ===== DEBUG 插桩结束 =====
     const tools = opts.tools || [];
     const readonly = !!opts.readonly; // 只读预览（2026-10-18 审批台）：禁标注创建，保留轨道旋转/缩放
     const gl = canvas.getContext('webgl', { antialias: true });
@@ -354,13 +365,16 @@
     }
 
     function pickFace(px, py) {
+      __dbg('pickFace', { px, py });
       draw('pick');
       const pix = new Uint8Array(4);
       gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pix);
       draw('normal');
       const face = pix[0] | (pix[1] << 8) | (pix[2] << 16);
       const bg = pix[0] === 255 && pix[1] === 255 && pix[2] === 255;
-      return bg || face >= st.triCount ? -1 : face;
+      const faceOut = bg || face >= st.triCount ? -1 : face;
+      __dbg('pickFaceResult', { face: faceOut, bg, raw: [pix[0], pix[1], pix[2]] });
+      return faceOut;
     }
 
     let pickBuf = null, pickBufW = 0, pickBufH = 0;
@@ -785,6 +799,7 @@
         const rect = canvas.getBoundingClientRect();
         const px = Math.round((e.clientX - rect.left) * (canvas.width / rect.width));
         const py = Math.round(canvas.height - (e.clientY - rect.top) * (canvas.height / rect.height));
+        __dbg('mousemove', { clientX: e.clientX, clientY: e.clientY, rectLeft: rect.left, rectTop: rect.top, rectW: rect.width, rectH: rect.height, px, py, placementArmed: st.placementArmed, hoverFace: st.hoverFace });
         if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) return;
         if (st.pendingLine) {
           // 预览端点 = 鼠标射线与模型表面的精确交点，且须落在起点平面内（≤0.3mm）
@@ -932,6 +947,7 @@
     function applyPlacement(face) {
       if (!st.mesh || face < 0) return false;
       const n = faceNormalOf(face);
+      __dbg('applyPlacement', { face, normal: n });
       const q = quatFromTo(n, [0, 0, -1]);
       const P = st.mesh.positions;
       for (let i = 0; i < P.length; i += 3) {

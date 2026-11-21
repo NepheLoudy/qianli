@@ -2515,6 +2515,31 @@ app.get('/api/dispatch/queue', requireUser(), (req, res) => {
   });
 });
 
+// v126 视觉取件确认（曼波令「人工视觉双开关」）：判定取件待办的两图对比与裁决
+// GET  快照文件（reviewer+）：?file=<绝对路径>——cameraSnapshots 白名单校验（仅 snapshots 目录）
+// POST 视觉判定（reviewer+）：{recordId, verdict: 'taken'|'onboard'}——taken 真摘闸/onboard DM 申请人+闸保持
+app.get('/api/dispatch/receipt/snapshot', requireUser('reviewer', 'admin'), (req, res) => {
+  try {
+    const file = String(req.query.file || '');
+    const jpeg = require('./services/cameraSnapshots').readSnapshot(file);
+    if (!jpeg) return res.status(404).json({ error: '快照不存在或路径越界' });
+    res.type('image/jpeg').send(jpeg);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post('/api/dispatch/receipt/visual', requireUser('reviewer', 'admin'), async (req, res) => {
+  try {
+    const { recordId, verdict } = req.body || {};
+    if (!recordId || !['taken', 'onboard'].includes(verdict)) {
+      return res.status(400).json({ error: "参数：recordId + verdict('taken'|'onboard')" });
+    }
+    res.json(await dispatcher.resolveVisual(recordId, verdict, req.user.displayName));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // v125 排队池手动操作（曼波令）：置顶/取消加急——reviewer+ 可调整排队顺序
 app.post('/api/dispatch/queue/:id/urgent', requireUser('reviewer', 'admin'), (req, res) => {
   try {
@@ -2532,8 +2557,17 @@ app.post('/api/dispatch/queue/:id/urgent', requireUser('reviewer', 'admin'), (re
 app.post('/api/reservations/:id/receipt', requireUser(), async (req, res) => {
   try {
     const rec = reservationStore.acknowledgeReceipt(req.params.id, req.user);
-    const ack = dispatcher.acknowledgeReceipt(req.params.id);
-    res.json({ success: true, receipt: rec.receipt, queueResumed: ack.held });
+    // v126 两段化（曼波令「人工视觉双开关」）：确认 → 拍当前照 + 视觉待核（闸保持），
+    // reviewer 看基准照 vs 当前照对比后判定 taken/onboard 才真摘闸
+    const ack = await dispatcher.acknowledgeReceipt(req.params.id);
+    res.json({
+      success: true,
+      receipt: rec.receipt,
+      queueResumed: Boolean(ack.held) && ack.visualPending === false,
+      visualPending: ack.visualPending === true,
+      baseSnap: ack.baseSnap || null,
+      confirmSnap: ack.confirmSnap || null,
+    });
   } catch (err) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }

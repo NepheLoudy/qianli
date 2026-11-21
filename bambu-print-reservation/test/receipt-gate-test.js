@@ -55,12 +55,16 @@ async function main() {
   }]);
 
   checks.push(['回执：清闸 + 匹配恢复（幂等：再回执 held:false）', async () => {
-    const ack1 = dispatcher.acknowledgeReceipt('R-RT-1');
+    // v126 两段化：网页确认 → 视觉待核（闸保持）→ resolveVisual('taken') → 真摘闸
+    const ack1 = await dispatcher.acknowledgeReceipt('R-RT-1');
     assert.strictEqual(ack1.held, true);
     assert.strictEqual(ack1.printerId, 'p1');
+    assert.strictEqual(ack1.visualPending, true, 'v126：网页确认进视觉待核（闸保持）');
+    const v = await dispatcher.resolveVisual('R-RT-1', 'taken');
+    assert.strictEqual(v.released, true, '视觉判定已取 → 真摘闸');
     assert.strictEqual(dispatcher.matchPrinter({ ...task, fileName: 'part.step' }, [printer]).id, 'p1', '清闸后恢复可选（模型直投）');
-    const ack2 = dispatcher.acknowledgeReceipt('R-RT-1');
-    assert.strictEqual(ack2.held, false, '重复回执幂等');
+    const ack2 = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(ack2.held, false, '重复回执幂等（闸已真摘）');
   }]);
 
   checks.push(['回执落档：终态单 receipt+history；非终态 400', async () => {

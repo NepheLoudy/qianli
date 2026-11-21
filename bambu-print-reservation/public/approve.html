@@ -36,6 +36,13 @@ function toggleTheme() {
   .qitem .qline .lbl { color: var(--subtle); font-size: 12px; margin-right: 6px; letter-spacing: .08em; }
   .roleTag { font-size: 11.5px; padding: 1px 8px; border: 1px solid var(--info); color: var(--info); letter-spacing: .1em; }
 
+  /* v126 视觉取件确认：两图并排对比（基准照 vs 当前照） */
+  .vsnaps { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0; }
+  .vsnaps figure { flex: 1 1 200px; max-width: 320px; margin: 0; }
+  .vsnaps img { width: 100%; max-width: 320px; max-height: 220px; object-fit: contain; border: 1px solid var(--line); background: var(--card-bg); display: block; }
+  .vsnaps figcaption { font-size: 12px; color: var(--subtle); margin-top: 4px; letter-spacing: .05em; }
+  .vsnaps .snapMissing { font-size: 12.5px; color: var(--warn); border: 1px dashed var(--line); padding: 10px; }
+
   /* 单据总览（v91）：筛选 chips 行 / 分页脚——延续 1px 硬边框，选中态走 accent 边框（同 button.on 语言） */
   .ovBar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .ovChips { display: inline-flex; gap: 8px; flex-wrap: wrap; flex: 1 1 auto; }
@@ -87,6 +94,11 @@ function toggleTheme() {
       <h2>⏳ 排队池 <span class="sub" id="queuePoolCount"></span></h2>
       <div class="detail" style="margin-bottom:8px">已入队等待的单据 + 各机占用释放点——机子空闲/取件放行/存储恢复后<b>自动开打，无需人工</b>（v113 忙机排队：同型号机忙时单子在这里排队而非转人工）。</div>
       <div id="queuePoolList"></div>
+      <div id="visualPendingBox" style="display:none;margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+        <h3 style="font-size:15px;margin:0 0 6px">📦 视觉取件待办 <span class="sub" id="visualPendingCount"></span></h3>
+        <div class="detail" style="margin-bottom:8px">已点「确认取件」但闸保持的待核单——点击确认后请看图核对：基准照（打完时板上件）vs 当前照（确认时板面）。<b>件还在板上会私信提醒申请人</b>，判定后队列才继续。</div>
+        <div id="visualPendingList"></div>
+      </div>
     </div>
     <div class="card">
       <h2>🖨 进行中 <span class="sub" id="activeCount"></span></h2>
@@ -228,8 +240,17 @@ function renderQueuePool(qd, records) {
     const prId = pr ? String(pr.id) : null;
     let wait = '等待自动匹配';
     let cls = '';
+    let confirmBtn = '';
     if (target && storages.has(prId)) { wait = `⛔ ${target} 存储熔断（U 盘/SD 卡掉挂载）——插回或重启后自动恢复`; cls = 'color:var(--bad)'; }
-    else if (target && holds.has(prId)) { wait = `🔐 ${target} 已打完等取件回执——<b>谁都可以在预约页点「确认取件」</b>，放行后本单自动开打`; cls = 'color:var(--warn)'; }
+    else if (target && holds.has(prId)) {
+      // v126：闸上单可能已确认（视觉待核态闸保持）——区分「等确认」与「等看图判定」
+      const heldRec = recById.get(holds.get(prId)) || {};
+      if (heldRec.receipt) { wait = `🔐 ${target} 已确认取件，视觉核对中——见下方「📦 视觉取件待办」看图判定`; cls = 'color:var(--warn)'; }
+      else {
+        wait = `🔐 ${target} 已打完等取件回执——<b>谁都可以点「确认取件」</b>，确认后进视觉核对，判定放行后本单自动开打`; cls = 'color:var(--warn)';
+        confirmBtn = `<button class="mini primary" onclick="confirmReceipt('${esc(holds.get(prId))}')">📦 确认取件</button>`;
+      }
+    }
     else if (target && pr && pr.status === '打印中') {
       const eta = calibratedEta(target, pr.remainingMinutes);
       wait = `🖨 ${target} 打印中（剩 ${pr.remainingMinutes} 分钟${eta ? `，按机校准 ~${eta} 分钟` : ''}）——打完+取件放行后自动开打`;
@@ -244,16 +265,72 @@ function renderQueuePool(qd, records) {
     <div class="qline"><span class="lbl">排队于</span>${esc(target || '自动匹配')}<span class="lbl" style="margin-left:12px">发起人</span>${esc(rec.applicant || '?')}<span class="lbl" style="margin-left:12px">文件</span>${esc((rec.fileName || '').slice(0, 40))}</div>
     <div class="qline"><span class="lbl">等待</span><span style="${cls}">${wait}</span></div>
     <div class="actions">
+      ${confirmBtn}
       ${t.isUrgent
         ? `<button class="mini ghost" onclick="setQueueUrgent('${esc(t.recordId)}', false)">取消置顶</button>`
         : `<button class="mini" onclick="setQueueUrgent('${esc(t.recordId)}', true)" title="插队到队首（加急）">⬆ 置顶</button>`}
       <button class="mini ghost" onclick="cancelActive('${esc(t.recordId)}')">取消排队</button>
     </div></div>`;
   });
-  if (!rows.length) { card.style.display = 'none'; return; }
+  // v126：视觉待办即使无排队单也要出（闸保持单不在队列段）——无排队单时藏列表段但保住卡片
+  const pendCount = renderVisualPending(qd, records);
+  if (!rows.length && !pendCount) { card.style.display = 'none'; return; }
   card.style.display = 'block';
-  $('queuePoolCount').textContent = `（${rows.length} 单排队 · 机子释放/取件放行/存储恢复后自动开打）`;
-  box.innerHTML = rows.join('');
+  $('queuePoolList').style.display = rows.length ? 'block' : 'none';
+  if (rows.length) $('queuePoolCount').textContent = `（${rows.length} 单排队 · 机子释放/取件放行/存储恢复后自动开打）`;
+}
+
+/**
+ * v126 视觉取件待办（曼波令「人工视觉双开关」）：识别「已点确认取件但闸保持」的单——
+ * 判定信号（grep 落档链核实）：status='已完成' && record.receipt 已落（确认过）
+ * && recordId 仍在 qd.receiptHold（v126 两段化：visualPending 态闸不清）。
+ * 取件码直摘/未确认的单都不满足；visualVerdict 落档字段后端暂无（判定即摘闸）。
+ * 快照路径 baseSnap/confirmSnap 只在 POST /receipt 响应（visualPending=true）里带，
+ * 轮询接口不透出 → 确认时缓存到 SNAP_CACHE；别处（页外）确认的单无路径 → 图槽兜底文案。
+ */
+const SNAP_CACHE = {}; // recordId → { baseSnap, confirmSnap }
+function renderVisualPending(qd, records) {
+  const box = $('visualPendingBox'), list = $('visualPendingList');
+  if (!box || !list) return 0;
+  const holds = new Set((qd && qd.receiptHold || []).map((h) => String(h.recordId)));
+  const pend = (records || []).filter((r) => r.status === '已完成' && r.receipt && holds.has(String(r.id)));
+  if (!pend.length) { box.style.display = 'none'; list.innerHTML = ''; return 0; }
+  const snapSrc = (p) => `/api/dispatch/receipt/snapshot?file=${encodeURIComponent(p)}`;
+  const snapHtml = (p, label) => p
+    ? `<figure><img src="${snapSrc(p)}" alt="${esc(label)}" loading="lazy" onerror="this.outerHTML=&quot;<div class='snapMissing'>快照不可用（H2D/X1C 通道或文件缺失）——凭现场判断使用下方判定按钮</div>&quot;"><figcaption>${esc(label)}</figcaption></figure>`
+    : `<figure><div class="snapMissing">快照不可用（H2D/X1C 通道或文件缺失）——凭现场判断使用下方判定按钮</div><figcaption>${esc(label)}</figcaption></figure>`;
+  list.innerHTML = pend.map((r) => {
+    const snap = SNAP_CACHE[r.id] || {};
+    return `<div class="qitem">
+      <div class="qhead"><b>${esc(r.id)}</b><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span><span class="badge" style="border-color:var(--warn);color:var(--warn)">👁 待视觉核对</span></div>
+      <div class="qline"><span class="lbl">机位</span>${esc(r.printer || r.assignedPrinter || '—')}<span class="lbl" style="margin-left:12px">发起人</span>${esc(r.applicant || '?')}<span class="lbl" style="margin-left:12px">文件</span>${esc((r.fileName || '').slice(0, 40))}</div>
+      <div class="vsnaps">${snapHtml(snap.baseSnap, '基准照（打完时板上件）', r.id)}${snapHtml(snap.confirmSnap, '当前照（确认取件时板面）', r.id)}</div>
+      <div class="hint">点击确认后请看图核对——件还在板上会私信提醒申请人；取走了才放行，队列继续。</div>
+      <div class="actions">
+        <button class="mini primary" onclick="visualVerdict('${esc(r.id)}', 'taken')">✅ 板已空，放行</button>
+        <button class="mini ghost" onclick="visualVerdict('${esc(r.id)}', 'onboard')">❌ 还在板上，提醒申请人</button>
+      </div>
+    </div>`;
+  }).join('');
+  box.style.display = 'block';
+  $('visualPendingCount').textContent = `（${pend.length} 单）`;
+  return pend.length;
+}
+
+/** v126 视觉判定提交（reviewer+）：taken=真摘闸队列继续 / onboard=私信提醒申请人+闸保持 */
+async function visualVerdict(recordId, verdict) {
+  if (!isReviewer()) return toast('仅审批人可判定');
+  try {
+    const res = await fetch('/api/dispatch/receipt/visual', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordId, verdict }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status));
+    toast(verdict === 'taken' ? '✅ 已确认取走，队列继续' : '📦 已私信提醒申请人取件');
+    if (verdict === 'taken') delete SNAP_CACHE[recordId]; // onboard 单仍在待办区，快照路径保留（轮询不透出，删了图就丢）
+    loadAll(); // 刷新待办区与排队池
+  } catch (err) { toast('❌ ' + err.message); }
 }
 
 /** v125 排队池手动操作：置顶（加急插队）/取消排队——reviewer+ 按钮消费 */
@@ -267,6 +344,26 @@ async function setQueueUrgent(recordId, urgent) {
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
     toast(urgent ? `⬆ ${recordId} 已置顶（当前第 ${j.position} 位）` : `${recordId} 已恢复常规排队序`);
     loadAll(); // 刷新排队池与等待原因
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+/**
+ * v126 确认取件（两段化）：POST /api/reservations/:id/receipt 返回 visualPending=true 时
+ * **不弹完成 toast**——缓存快照路径（轮询接口不透出）+ 刷新出对比区引导 reviewer 看图判定；
+ * visualPending=false（取件码通道直摘）时照旧完成提示。
+ */
+async function confirmReceipt(recordId) {
+  try {
+    const res = await fetch(`/api/reservations/${encodeURIComponent(recordId)}/receipt`, { method: 'POST' });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status));
+    if (j.visualPending) {
+      SNAP_CACHE[recordId] = { baseSnap: j.baseSnap || null, confirmSnap: j.confirmSnap || null };
+      toast('📸 已记录确认，请看图核对——在下方「📦 视觉取件待办」判定板已空/未取');
+    } else {
+      toast(j.queueResumed === false ? '已确认取件（该机无等待闸）' : '✅ 已确认取件，队列继续');
+    }
+    loadAll(); // 刷新排队池与视觉待办区
   } catch (err) { toast('❌ ' + err.message); }
 }
 
