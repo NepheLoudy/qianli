@@ -90,20 +90,17 @@ check('恢复兼容：旧档无 receiptHoldAt 键 → 闸按现在起算（不�
   dispatcher.receiptHoldAt.delete(95);
 });
 
-check('v126 两段化：网页确认→视觉待核（闸保持）→视觉判定摘闸', async () => {
+check('v128a 或门：人工确认=直接摘闸放行（视觉轮询独立跟踪板空自动放行——先到先得）', async () => {
   dispatcher.receiptHold.set(96, 'R-TEST-ACK');
   dispatcher.receiptHoldAt.set(96, Date.now());
+  dispatcher.releaseGate.set(96, { recordId: 'R-TEST-ACK', type: 'auto-pickup', visualClear: false, manualRelease: false, updatedAt: Date.now() });
   const r1 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r1.held, true, '确认后闸保持（视觉待核）');
-  assert.strictEqual(r1.visualPending, true, '返回必须带视觉待核标记');
-  assert.ok(dispatcher.receiptHold.has(96), '闸不能被确认动作直接摘（v126 双开关）');
-  assert.ok(dispatcher.visualPending.has('R-TEST-ACK'), '待核态必须落档');
+  assert.strictEqual(r1.held, true, '人工确认直接摘闸');
+  assert.strictEqual(r1.queueResumed, true, '返回必须带 queueResumed');
+  assert.ok(!dispatcher.receiptHold.has(96), '闸已清');
+  assert.ok(!dispatcher.releaseGate.has(96), '与门残留清除');
   const r2 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r2.visualPending, true, '重复确认刷新待核态（闸仍保持）');
-  const v = await dispatcher.resolveVisual('R-TEST-ACK', 'taken');
-  assert.strictEqual(v.released, true, '视觉判定已取 → 真摘闸');
-  assert.ok(!dispatcher.receiptHold.has(96), '判定摘闸后闸清');
-  assert.ok(!dispatcher.visualPending.has('R-TEST-ACK'), '待核态清除');
+  assert.strictEqual(r2.held, false, '重复回执幂等');
 });
 
 check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {

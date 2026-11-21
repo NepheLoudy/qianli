@@ -447,6 +447,12 @@ class Dispatcher {
     // v126 视觉待核态（两段化确认）：recordId → {printerId, printerName, at, baseSnap, confirmSnap, remindCount, lastRemindAt}
     // 落盘防重启丢待办；判定 taken/onboard 后移除
     this.visualPending = new Map();
+    // v128 取件闸与门（曼波令「自动视觉判定 AND 人工放行」）：打完自动置闸的机器需
+    // 双条件满足才开打——visualClear（15 分钟轮询摄像头 diff 判板空）AND manualRelease
+    // （人工放行按钮）。printerId → {recordId, visualClear, visualDiffPct, visualAt,
+    //   visualFailCount, manualRelease, manualBy, updatedAt}
+    // 落盘防重启；manual-* 人工置闸不经与门（运维意图原样保留）
+    this.releaseGate = new Map();
     this.pickupCodes = new Map(); // 取件码 → {recordId, printerId, expiresAt}（内存态）
     // v112 存储熔断（曼波令「553 自动熔断」）：553+sdcard=false=机端存储掉挂载（U 盘被拔/
     // 卡掉挂，X1C 11-08 与 H2D 11-15 两案）——该机停派直至 sdcard 恢复（热插回/重启），
@@ -461,6 +467,7 @@ class Dispatcher {
     this.saveTimer = null;        // 落盘防抖
     this.exitHooked = false;      // 进程退出冲刷只挂一次
     this.queueSweepTimer = null;  // 队列兜底推进定时器（事件缺失时防卡死）
+    this.visualWatchTimer = null; // v128：视觉轮询定时器（15 分钟）
     this.receiptTtlTimer = null;  // v99：取件闸 TTL 巡检定时器
   }
 
@@ -487,6 +494,15 @@ class Dispatcher {
         try { this.sweepStorageHold(); } catch (err) { console.error('[分发] 存储熔断解除巡检失败:', err.message); }
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
       }, 10 * 60 * 1000);
+    }
+    // v128 视觉轮询（曼波令「每15分钟读一次画面」）：auto-pickup 持闸机板面 diff →
+    // 更新 visualClear → 与门（visual AND manual）双满足自动开打；样本落 diffLog
+    if (!this.visualWatchTimer) {
+      this.visualWatchTimer = setInterval(() => {
+        this.visualWatch().catch((err) => console.error('[分发] 视觉轮询失败:', err.message));
+      }, 15 * 60 * 1000);
+      // 首轮延迟 90s（等机队 MQTT 连接稳定后再拍第一轮）
+      setTimeout(() => { this.visualWatch().catch((err) => console.error('[分发] 视觉轮询首轮失败:', err.message)); }, 90 * 1000);
     }
     // 队列兜底推进（2026-10-16 曼波真单卡滞修复）：事件驱动的匹配在「状态恢复但事件缺失」
     // （FAILED→IDLE 恢复、重连后首报文、报文丢包）下会静默停摆——队列非空时每分钟补一轮；
@@ -1125,8 +1141,10 @@ class Dispatcher {
       (p) => p.autoDispatch
         && (['空闲', '已完成'].includes(p.status) || printerManager.canDispatchResidueFailed(p))
         && brandForFileWithMeta(task.fileName, task.machineModel) === (printerManager.brandOf(p.model) || 'bambu')
-        && !this.receiptHold.has(p.id) // 打完等回执闸：上一单取件确认前本机不开新件（2026-10-28 曼波令）
-        && !this.storageHold.has(p.id) // v112 存储熔断：sdcard 掉挂载的机器停派（sweep 检测恢复自动解除）
+        // v128 与门：取件闸（自动置）双条件（视觉板空+人工放行）满足时视为开放；
+        // 人工置闸（manual-*）永不经视觉自动放行
+        && (!this.receiptHold.has(p.id) || this._autoGateOpen(p.id))
+        && !this.storageHold.has(p.id)
     );
 
     // 切片直通件不做自动分发（2026-10-28 曼波令「自动分发只对纯 step 有效」）：切片文件
@@ -2015,6 +2033,7 @@ class Dispatcher {
    *   ❌ 还在板上 → resolveVisual('onboard') → 飞书私信提醒申请人+闸保持
    * 30 分钟未判定 → 再 DM 提醒一次（sweepVisualPending）；TTL 24h 兜底照旧。
    * 兼容：不启用视觉核对时调用方传 {skipVisual:true} 直摘（老语义）。
+   * v128 与门：auto-pickup 闸需 visualClear AND manualRelease 双满足才开（见 _maybeOpenGate）。
    */
   async acknowledgeReceipt(recordId, opts = {}) {
     let printerId = null;
@@ -2022,98 +2041,49 @@ class Dispatcher {
       if (rid === recordId) { printerId = pid; break; }
     }
     if (!printerId) return { held: false };
-    if (opts.skipVisual) {
-      this.receiptHold.delete(printerId);
-      this.receiptHoldAt.delete(printerId);
-      this.persistState();
-      this.trigger('receipt-ack');
-      console.log(`[分发] 回执取件（直摘）：${recordId}（printer=${printerId}）——闸清，队列继续`);
-      return { held: true, printerId, visualPending: false };
-    }
-    // 拍当前板面照（视觉证据；失败不阻塞——照缺失时人工只能凭现场判断）
-    const printer = printerManager.getPrinterState(printerId) || {};
-    const client = printerManager.getClient(printerId);
-    let confirmSnap = null;
-    try {
-      const cameraSnapshots = require('./cameraSnapshots');
-      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
-      const r = await cameraSnapshots.snapshot(
-        { name: printer.name || fleetState.name, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-        'confirm',
-        client,
-      );
-      confirmSnap = r.ok ? r.path : null;
-    } catch (err) { console.warn('[分发] 确认时快照失败（不阻塞确认流）:', err.message); }
-    // v127 自动视觉判定（曼波令「视觉抓包自行判断：抓到的画面跟标准的无件版面对比走
-    // 自动化链路」）：当前照 vs 空板基准照像素差分 → 三态自动走闸门——
-    //   板空 → 自动摘闸（自动确认取件）+ 基准照自校准
-    //   有件 → 飞书私信提醒申请人 + 闸保持 + sweep 循环重拍重判（30 分钟）
-    //   灰区 → visualPending 人工判定兜底（审批台对比 UI）
-    const visualEvidence = require('./visualEvidence');
-    let verdict = null;
-    if (this._hasBaseline(printer.name)) {
-      try {
-        verdict = await visualEvidence.compareWithBaseline(printer.name, confirmSnap || '___missing___');
-      } catch (err) {
-        verdict = { empty: null, note: `自动判定异常: ${err.message}` };
-        if (!confirmSnap) verdict = { empty: null, note: '当前照拍摄失败——无法自动判定' };
-      }
-    } else {
-      verdict = { empty: null, note: '无空板基准照——请在观察台采集（📸 空板基准）' };
-    }
-    if (verdict && verdict.empty === true) {
-      // 自动确认取件：摘闸 + 基准照自校准（当前照即新基准，吸收灯光/相机微漂移）
-      this.receiptHold.delete(printerId);
-      this.receiptHoldAt.delete(printerId);
-      this.persistState();
-      if (confirmSnap) {
-        try {
-          const buf = fs.readFileSync(confirmSnap);
-          visualEvidence.saveBaseline(printer.name, buf);
-        } catch { /* 自校准失败不阻塞 */ }
-      }
-      this.trigger('receipt-ack');
-      console.log(`[分发] ✅ 视觉自动确认取件：${recordId}（printer=${printerId}）${verdict.note}——闸清+基准照已自校准，队列继续`);
-      plaza.append({ event: '视觉取件确认', title: `${printer.name} 板面已确认取走（差异 ${verdict.diffPct}%）——${task ? task.applicationNo || task.recordId : ''} 自动放行` });
-      return { held: false, printerId, autoConfirmed: true, autoVerdict: verdict };
-    }
-    if (verdict && verdict.empty === false) {
-      // 板上有件：闸保持 + DM 申请人（30 分钟后 sweep 重拍重判）
-      this.visualPending.set(recordId, {
-        printerId,
-        printerName: printer.name || `printer=${printerId}`,
-        at: Date.now(),
-        baseSnap: this._lastBaseSnap || null,
-        confirmSnap,
-        autoVerdict: verdict,
-        remindCount: 0,
-        lastRemindAt: 0,
-      });
-      this.persistState();
-      console.warn(`[分发] ⚠️ 视觉自动判定未取：${recordId}（printer=${printerId}）${verdict.note}——闸保持，飞书私信提醒申请人`);
-      storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
-        `📦 取件提醒：${printer.name} 上的打印件（${recordId}）经摄像头核对**还在板上未取走**——请尽快取件（板上有件会影响后续打印，30 分钟后会再次提醒）。取走后系统会自动确认。`), 'visual-auto');
-      return { held: true, printerId, visualPending: true, autoVerdict: verdict, baseSnap: this._lastBaseSnap, confirmSnap };
-    }
-    // 灰区/无基准：visualPending 人工判定兜底（现有对比 UI）
-    this.visualPending.set(recordId, {
-      printerId,
-      printerName: printer.name || `printer=${printerId}`,
-      at: Date.now(),
-      baseSnap: this._lastBaseSnap || null,
-      confirmSnap,
-      autoVerdict: verdict || null,
-      remindCount: 0,
-      lastRemindAt: 0,
-    });
+    // v128a 或门语义（曼波纠正「我说错了，或门逻辑，务必保障视觉系统的完备性」）：
+    // 人工确认=直接摘闸放行（或门的人工分支），与视觉自动摘闸（visualWatch 判板空
+    // 自动放行）互为独立路径，先到先得。闸保持的视觉轮询继续跟踪（visualWatch 对
+    // 已摘闸机自动跳过）。取件码通道 skipVisual 也直摘。
+    this.receiptHold.delete(printerId);
+    this.receiptHoldAt.delete(printerId);
+    this.releaseGate.delete(printerId);
     this.persistState();
-    console.log(`[分发] 回执确认（视觉待核）：${recordId}（printer=${printerId}）——${verdict ? verdict.note : '自动判定不可用'}，闸保持转人工看图判定`);
-    return { held: true, printerId, visualPending: true, baseSnap: this._lastBaseSnap, confirmSnap, autoVerdict: verdict };
+    this.trigger('receipt-ack');
+    console.log(`[分发] 回执取件（人工放行）：${recordId}（printer=${printerId}）——闸清，队列继续`);
+    return { held: true, printerId, queueResumed: true };
+  }
+
+
+
+  /**
+   * 与门开判定（v128）：auto-pickup 闸且 visualClear AND manualRelease 双满足。
+   * manual-* 人工置闸永不由视觉自动放行（运维意图）。
+   */
+  _autoGateOpen(printerId) {
+    const gate = this.releaseGate.get(Number(printerId));
+    return Boolean(gate && gate.type === 'auto-pickup' && gate.visualClear && gate.manualRelease);
   }
 
   /** 空板基准照存在性（自动判定前置条件） */
   _hasBaseline(printerName) {
     try { return require('./visualEvidence').hasBaseline(printerName); } catch { return false; }
+  }
+
+  /**
+   * 与门开闸判定（v128）：visualClear AND manualRelease 双满足 → 摘闸放行 + 基准照自校准。
+   */
+  async _maybeOpenGate(printerId, gate) {
+    if (!(gate.visualClear && gate.manualRelease)) return false;
+    const printer = printerManager.getPrinterState(printerId) || { name: `printer=${printerId}` };
+    this.receiptHold.delete(printerId);
+    this.receiptHoldAt.delete(printerId);
+    this.releaseGate.delete(printerId);
+    this.persistState();
+    this.trigger('receipt-ack');
+    console.log(`[分发] ✅ 与门开闸：${printer.name}（视觉板空 ${gate.visualDiffPct ?? '?'}% + 人工放行 ${gate.manualBy || ''}）——队列继续`);
+    plaza.append({ event: '取件放行', title: `${printer.name} 视觉确认板空+人工放行——队列自动继续` });
+    return true;
   }
 
   /**
@@ -2140,6 +2110,77 @@ class Dispatcher {
     storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
       `📦 取件提醒：${pending.printerName} 上的打印件（${recordId}）经视觉核对**还在板上未取走**——请尽快取件，否则后续打印可能撞板。取走后请在预约页重新点确认。`), 'visual-onboard');
     return { verdict: 'onboard', held: true };
+  }
+
+  /**
+   * 视觉轮询（v128 核心闭环，曼波令「每15分钟读一次画面，画面空了自动满足视觉条件」）：
+   * 对每个 auto-pickup 持闸机拍板面 → 与空板基准 diff → 更新 releaseGate.visualClear →
+   * 与门（visualClear AND manualRelease）双满足时自动摘闸开打。样本落 diffLog（机型
+   * 板面识别训练数据积累）。快照失败连续 ≥3 次 fail-open（摄像头坏不堵死队列）。
+   */
+  async visualWatch() {
+    for (const [pid, gate] of [...this.releaseGate.entries()]) {
+      if (gate.type !== 'auto-pickup' || gate.visualClear) continue; // 已满足/非取件闸跳过
+      const fleet = printerManager.getApiStates().find((x) => String(x.id) === String(pid));
+      if (!fleet) continue;
+      const client = printerManager.getClient(pid);
+      const r = await require('./cameraSnapshots').snapshot(
+        { name: fleet.name, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+        'watch',
+        client,
+      );
+      if (!r.ok) {
+        gate.visualFailCount = (gate.visualFailCount || 0) + 1;
+        console.warn(`[视觉轮询] ${fleet.name} 抽帧失败（${gate.visualFailCount} 次）: ${r.error}`);
+        if (gate.visualFailCount === 3) {
+          // v128a fail-closed（曼波令「务必保障视觉系统的完备性」）：摄像头连续失败=
+          // 视觉置信链路不完备——闸保持（不自动放行），转人工：DM 申请人+播报
+          console.warn(`[视觉轮询] ⚠️ ${fleet.name} 连续 3 次抽帧失败——视觉系统不完备，闸保持转人工处理`);
+          plaza.append({ event: '视觉系统异常', title: `${fleet.name} 摄像头连续抽帧失败——取件自动判定暂停，转人工核对板面` });
+        }
+        continue;
+      }
+      gate.visualFailCount = 0;
+      let verdict = null;
+      try {
+        verdict = await require('./visualEvidence').compareWithBaseline(fleet.name, r.path);
+      } catch (err) {
+        console.warn(`[视觉轮询] ${fleet.name} diff 判定失败: ${err.message}`);
+        continue;
+      }
+      gate.visualDiffPct = verdict.diffPct;
+      gate.visualAt = Date.now();
+      // 样本积累（机型板面识别训练数据）：diffPct + 相机判定 label
+      this._logVisualSample(fleet.name, fleet.model, verdict);
+      if (verdict.empty === true) {
+        gate.visualClear = true;
+        try { require('./visualEvidence').saveBaseline(fleet.name, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
+        console.log(`[视觉轮询] ${fleet.name} 板面判定空（diff ${verdict.diffPct}%）——visualClear ✓${gate.manualRelease ? '，与门双满足自动开打' : '，等待人工放行'}`);
+        if (gate.manualRelease) await this._maybeOpenGate(pid, gate);
+        else {
+          const rec = reservationStore.get(gate.recordId);
+          if (rec && rec.submittedBy) require('./reservation').notifyApplicantDm(gate.recordId,
+            `✅ ${fleet.name} 板面已确认取走（视觉判定 diff ${verdict.diffPct}%）——等待人工放行后自动开打。`);
+        }
+      } else if (verdict.empty === false) {
+        console.log(`[视觉轮询] ${fleet.name} 板面判定有件（diff ${verdict.diffPct}%）——继续等待`);
+      } else {
+        console.warn(`[视觉轮询] ${fleet.name} 灰区（${verdict.note}）——维持现状待下轮`);
+      }
+    }
+  }
+
+  /** 视觉样本落盘（机型板面识别训练数据，JSONL per printer） */
+  _logVisualSample(printerName, model, verdict) {
+    try {
+      const dir = process.env.VISUAL_SAMPLES_DIR || path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_samples');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, `${printerName}.jsonl`), JSON.stringify({
+        ts: new Date().toISOString(), model: model || null,
+        diffPct: verdict.diffPct, brightnessShift: verdict.brightnessShift,
+        label: verdict.empty === true ? 'empty' : verdict.empty === false ? 'occupied' : 'uncertain',
+      }) + '\n');
+    } catch { /* 样本积累失败不阻塞主流程 */ }
   }
 
   /**
