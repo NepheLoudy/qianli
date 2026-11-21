@@ -2044,18 +2044,76 @@ class Dispatcher {
       );
       confirmSnap = r.ok ? r.path : null;
     } catch (err) { console.warn('[分发] 确认时快照失败（不阻塞确认流）:', err.message); }
-    // 视觉待核态：闸保持（receiptHold 不动）——进入独立 pending 清单
+    // v127 自动视觉判定（曼波令「视觉抓包自行判断：抓到的画面跟标准的无件版面对比走
+    // 自动化链路」）：当前照 vs 空板基准照像素差分 → 三态自动走闸门——
+    //   板空 → 自动摘闸（自动确认取件）+ 基准照自校准
+    //   有件 → 飞书私信提醒申请人 + 闸保持 + sweep 循环重拍重判（30 分钟）
+    //   灰区 → visualPending 人工判定兜底（审批台对比 UI）
+    const visualEvidence = require('./visualEvidence');
+    let verdict = null;
+    if (this._hasBaseline(printer.name)) {
+      try {
+        verdict = await visualEvidence.compareWithBaseline(printer.name, confirmSnap || '___missing___');
+      } catch (err) {
+        verdict = { empty: null, note: `自动判定异常: ${err.message}` };
+        if (!confirmSnap) verdict = { empty: null, note: '当前照拍摄失败——无法自动判定' };
+      }
+    } else {
+      verdict = { empty: null, note: '无空板基准照——请在观察台采集（📸 空板基准）' };
+    }
+    if (verdict && verdict.empty === true) {
+      // 自动确认取件：摘闸 + 基准照自校准（当前照即新基准，吸收灯光/相机微漂移）
+      this.receiptHold.delete(printerId);
+      this.receiptHoldAt.delete(printerId);
+      this.persistState();
+      if (confirmSnap) {
+        try {
+          const buf = fs.readFileSync(confirmSnap);
+          visualEvidence.saveBaseline(printer.name, buf);
+        } catch { /* 自校准失败不阻塞 */ }
+      }
+      this.trigger('receipt-ack');
+      console.log(`[分发] ✅ 视觉自动确认取件：${recordId}（printer=${printerId}）${verdict.note}——闸清+基准照已自校准，队列继续`);
+      plaza.append({ event: '视觉取件确认', title: `${printer.name} 板面已确认取走（差异 ${verdict.diffPct}%）——${task ? task.applicationNo || task.recordId : ''} 自动放行` });
+      return { held: false, printerId, autoConfirmed: true, autoVerdict: verdict };
+    }
+    if (verdict && verdict.empty === false) {
+      // 板上有件：闸保持 + DM 申请人（30 分钟后 sweep 重拍重判）
+      this.visualPending.set(recordId, {
+        printerId,
+        printerName: printer.name || `printer=${printerId}`,
+        at: Date.now(),
+        baseSnap: this._lastBaseSnap || null,
+        confirmSnap,
+        autoVerdict: verdict,
+        remindCount: 0,
+        lastRemindAt: 0,
+      });
+      this.persistState();
+      console.warn(`[分发] ⚠️ 视觉自动判定未取：${recordId}（printer=${printerId}）${verdict.note}——闸保持，飞书私信提醒申请人`);
+      storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+        `📦 取件提醒：${printer.name} 上的打印件（${recordId}）经摄像头核对**还在板上未取走**——请尽快取件（板上有件会影响后续打印，30 分钟后会再次提醒）。取走后系统会自动确认。`), 'visual-auto');
+      return { held: true, printerId, visualPending: true, autoVerdict: verdict, baseSnap: this._lastBaseSnap, confirmSnap };
+    }
+    // 灰区/无基准：visualPending 人工判定兜底（现有对比 UI）
     this.visualPending.set(recordId, {
       printerId,
       printerName: printer.name || `printer=${printerId}`,
       at: Date.now(),
-      baseSnap: this._lastBaseSnap || null, // completeTask 挂闸时拍的板上件照
+      baseSnap: this._lastBaseSnap || null,
       confirmSnap,
-      remindedAt: 0,
+      autoVerdict: verdict || null,
+      remindCount: 0,
+      lastRemindAt: 0,
     });
     this.persistState();
-    console.log(`[分发] 回执确认（视觉待核）：${recordId}（printer=${printerId}）——闸保持，等人工看图判定已取/未取`);
-    return { held: true, printerId, visualPending: true, baseSnap: this._lastBaseSnap, confirmSnap };
+    console.log(`[分发] 回执确认（视觉待核）：${recordId}（printer=${printerId}）——${verdict ? verdict.note : '自动判定不可用'}，闸保持转人工看图判定`);
+    return { held: true, printerId, visualPending: true, baseSnap: this._lastBaseSnap, confirmSnap, autoVerdict: verdict };
+  }
+
+  /** 空板基准照存在性（自动判定前置条件） */
+  _hasBaseline(printerName) {
+    try { return require('./visualEvidence').hasBaseline(printerName); } catch { return false; }
   }
 
   /**
@@ -2093,12 +2151,40 @@ class Dispatcher {
     for (const [recordId, p] of [...this.visualPending.entries()]) {
       const age = now - p.at;
       const remindCount = p.remindCount || 0;
+      // v127 自动重拍重判（曼波令自动化链路）：30 分钟重拍板面 → 重新 diff →
+      // 判「板空」则自动摘闸放行；仍「有件」才 DM 提醒（最多 3 次）
       if (age > 30 * 60 * 1000 && remindCount < 3 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
         p.remindCount = remindCount + 1;
         p.lastRemindAt = now;
-        storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
-          `📦 温馨提醒：${p.printerName} 上的打印件（${recordId}）仍在等取件（已提醒 ${p.remindCount}/3 次）——板上件不取会影响后续打印。`), 'visual-pending');
-        console.warn(`[分发] 视觉待核再提醒：${recordId}（第 ${p.remindCount} 次）`);
+        const fleetState = printerManager.getApiStates().find((x) => String(x.id) === String(p.printerId)) || {};
+        const client = printerManager.getClient(p.printerId);
+        require('./cameraSnapshots').snapshot(
+          { name: p.printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
+          `recheck-${recordId}`,
+          client,
+        ).then(async (r) => {
+          if (!r.ok) { console.warn(`[分发] 视觉重拍失败: ${r.error}`); return; }
+          const ve = require('./visualEvidence');
+          let verdict = null;
+          try { verdict = await ve.compareWithBaseline(p.printerName, r.path); } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
+          if (verdict.empty === true) {
+            // 板空：自动摘闸放行 + 基准照自校准
+            this.receiptHold.delete(p.printerId);
+            this.receiptHoldAt.delete(p.printerId);
+            this.visualPending.delete(recordId);
+            this.persistState();
+            this.trigger('receipt-ack');
+            try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
+            console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，基准照已更新`);
+            plaza.append({ event: '视觉取件确认', title: `${p.printerName} 板面已确认取走——滞留单自动放行` });
+          } else if (verdict.empty === false) {
+            console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）——DM 提醒申请人（第 ${p.remindCount} 次）`);
+            storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+              `📦 取件提醒：${p.printerName} 上的打印件（${recordId}）经摄像头复查**还在板上**（已提醒 ${p.remindCount}/3 次）——请尽快取件，板上件会影响后续打印。`), 'visual-auto');
+          } else {
+            console.warn(`[分发] 视觉重判灰区：${recordId}（${verdict.note}）——保持人工判定`);
+          }
+        }).catch((err) => console.error('[分发] 视觉重判异常:', err.message));
       }
     }
   }

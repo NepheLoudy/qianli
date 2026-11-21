@@ -2518,6 +2518,39 @@ app.get('/api/dispatch/queue', requireUser(), (req, res) => {
 // v126 视觉取件确认（曼波令「人工视觉双开关」）：判定取件待办的两图对比与裁决
 // GET  快照文件（reviewer+）：?file=<绝对路径>——cameraSnapshots 白名单校验（仅 snapshots 目录）
 // POST 视觉判定（reviewer+）：{recordId, verdict: 'taken'|'onboard'}——taken 真摘闸/onboard DM 申请人+闸保持
+// v127 空板基准照（视觉自动判定的参照）：admin 采集当前板面为「空板基准」——
+// 拍当前照存 standard-empty.jpg；判定板空时自校准更新。GET=基准状态（有无/时间）
+app.post('/api/printers/:id/empty-baseline', requireUser('admin'), async (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const client = printerManager.getClient(fleet.id);
+    const r = await require('./services/cameraSnapshots').snapshot(
+      { name: fleet.name, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+      'standard-empty-capture',
+      client,
+    );
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    const saved = require('./services/visualEvidence').saveBaseline(fleet.name, require('fs').readFileSync(r.path));
+    res.json({ ok: true, printer: fleet.name, baseline: saved });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.get('/api/printers/:id/empty-baseline', requireUser(), (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
+      || config.printers.find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const ve = require('./services/visualEvidence');
+    const file = ve.baselinePath(fleet.name);
+    const exists = fs.existsSync(file);
+    res.json({ printer: fleet.name, hasBaseline: exists, at: exists ? fs.statSync(file).mtime.toISOString() : null });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get('/api/dispatch/receipt/snapshot', requireUser('reviewer', 'admin'), (req, res) => {
   try {
     const file = String(req.query.file || '');
