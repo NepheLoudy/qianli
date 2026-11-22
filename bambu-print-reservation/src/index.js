@@ -2510,6 +2510,8 @@ app.get('/api/dispatch/queue', requireUser(), (req, res) => {
     givenUp: dispatcher.listGivenUp(), // 重试耗尽待人工恢复（页面黄条 + 恢复按钮消费）
     receiptHold: dispatcher.listReceiptHold(), // 打完等回执闸（2026-10-28：页面显示「等待取件回执」）
     storageHold: dispatcher.listStorageHold(), // v112 存储熔断清单（审批台排队池 UI 消费）
+    // v131 外部占用清单（机端直打感知——曼波令 2026-11-22）：审批台/诊断可见
+    externalBusy: [...dispatcher.externalBusy.entries()].map(([pid, info]) => ({ printerId: pid, file: info.file, at: info.at, event: info.event })),
     // v121 抓手③（曼波令）：机×料时长校准系数随队列透出——排队池 ETA 用机校准值
     durationBias: (() => { try { return require('./services/dispatchLearning').durationBias(require('./services/reservationStore').list()); } catch { return null; } })(),
   });

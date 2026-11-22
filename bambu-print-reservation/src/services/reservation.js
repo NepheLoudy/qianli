@@ -128,9 +128,13 @@ class ReservationService {
       const printerManager = require('../printer/manager');
       const embeddedModel = (reservation.embeddedParams && reservation.embeddedParams.machineModel) || null;
       const apiStates = printerManager.getApiStates();
+      const extBusyHas = (id) => {
+        try { return Boolean(require('./dispatcher').externalBusy.has(Number(id))); } catch { return false; }
+      }; // v131：机端直打占用（状态短暂空闲窗口也不直打——防撞板）
       const cand = apiStates.filter((p) => p.autoDispatch
         && (['空闲', '已完成'].includes(p.status) || printerManager.canDispatchResidueFailed(p))
-        && !p.stateStale); // v88：状态过期（失联）的机器不进学习选机——防幽灵空闲写死指定
+        && !p.stateStale // v88：状态过期（失联）的机器不进学习选机——防幽灵空闲写死指定
+        && !extBusyHas(p.id)); // v131：外部占用机不进空闲候选（busySame 已按打印中排队）
       // v99 排队池修复（曼波令）：持闸机不再隐身。v105 修正（陈同学实案）：v99 的
       // 「有空闲机优先空机」做成了全局取舍——同型号机持闸 + 异型号有空机时，持闸的
       // 同型号机被挤出局（R20261109-002 实案：H2D 持闸、四台异型号空闲 →「无同型号机」
@@ -146,10 +150,12 @@ class ReservationService {
       const storageHoldHas = (id) => require('./dispatcher').storageHold.has(Number(id));
       const busySame = apiStates.filter((p) => p.autoDispatch
         && (p.status === '打印中'
-          || (p.status === '故障' && String(p.gcodeState || '').toUpperCase() === 'FAILED' && !p.stateStale))
+          || (p.status === '故障' && String(p.gcodeState || '').toUpperCase() === 'FAILED' && !p.stateStale)
+          || extBusyHas(p.id)) // v131b（核查次级）：externalBusy 在册但 status 矧空闲的窗口也按忙机排队（防唯一同型号机转人工）
         && !storageHoldHas(p.id));
       const candStateOf = (p) => {
         if (holdHas(p.id)) return 'held';
+        if (extBusyHas(p.id)) return 'busy'; // v131：机端直打占用=busy 排队
         if (['空闲', '已完成'].includes(p.status) || printerManager.canDispatchResidueFailed(p)) return 'ready';
         return 'busy';
       };
