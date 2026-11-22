@@ -90,17 +90,23 @@ check('恢复兼容：旧档无 receiptHoldAt 键 → 闸按现在起算（不�
   dispatcher.receiptHoldAt.delete(95);
 });
 
-check('v128a 或门：人工确认=直接摘闸放行（视觉轮询独立跟踪板空自动放行——先到先得）', async () => {
+check('v130 两段化：确认=fail-closed 闸保持（无基准照不冒险放行）+ 取件码直摘', async () => {
   dispatcher.receiptHold.set(96, 'R-TEST-ACK');
   dispatcher.receiptHoldAt.set(96, Date.now());
   dispatcher.releaseGate.set(96, { recordId: 'R-TEST-ACK', type: 'auto-pickup', visualClear: false, manualRelease: false, updatedAt: Date.now() });
-  const r1 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r1.held, true, '人工确认直接摘闸');
-  assert.strictEqual(r1.queueResumed, true, '返回必须带 queueResumed');
-  assert.ok(!dispatcher.receiptHold.has(96), '闸已清');
+  const r1 = await dispatcher.acknowledgeReceipt('R-TEST-ACK'); // 测试环境无摄像头凭证 → 拍照失败 fail-closed
+  assert.strictEqual(r1.held, true, '确认被受理');
+  assert.strictEqual(r1.queueResumed, false, '视觉不完备绝不放行（v130 fail-closed）');
+  assert.strictEqual(r1.visualPending, true, '进视觉待核');
+  assert.ok(dispatcher.receiptHold.has(96), '闸保持（等 reviewer 裁决）');
+  assert.ok(dispatcher.visualPending.has('R-TEST-ACK'), 'visualPending 有待核条目');
+  assert.ok(dispatcher.releaseGate.has(96), '与门闸同步保持');
+  const r2 = await dispatcher.acknowledgeReceipt('R-TEST-ACK', { skipVisual: true }); // 取件码强确认通道直摘+清待核
+  assert.strictEqual(r2.held, true, '取件码强确认直摘成功');
+  assert.strictEqual(r2.queueResumed, true, '直摘=队列继续');
+  assert.ok(!dispatcher.receiptHold.has(96), '取件码直摘闸清');
   assert.ok(!dispatcher.releaseGate.has(96), '与门残留清除');
-  const r2 = await dispatcher.acknowledgeReceipt('R-TEST-ACK');
-  assert.strictEqual(r2.held, false, '重复回执幂等');
+  assert.ok(!dispatcher.visualPending.has('R-TEST-ACK'), '直摘时待核条目同步清理');
 });
 
 check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {

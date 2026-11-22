@@ -54,12 +54,91 @@ async function main() {
     assert.strictEqual(dispatcher.listReceiptHold().length, 1);
   }]);
 
-  checks.push(['回执：清闸 + 匹配恢复（幂等：再回执 held:false）', async () => {
-    // v128a 或门语义：人工确认=直接摘闸放行（视觉轮询独立跟踪，板空也自动放行——先到先得）
-    const ack1 = await dispatcher.acknowledgeReceipt('R-RT-1');
+  // v130 两段化测试桩：摄像头快照/视觉判定按场景注入（避免 ffmpeg 真连）
+  const snapCalls = [];
+  let snapResult = { ok: false, error: '测试桩默认失败' };
+  let visualImpl = { hasBaseline: () => false, compareWithBaseline: async () => { throw new Error('测试桩未配置'); }, saveBaseline: () => {} };
+  const snapCache = require.resolve('../src/services/cameraSnapshots');
+  require(snapCache); // 确保进 require.cache
+  require.cache[snapCache].exports.snapshot = async (printer, tag) => { snapCalls.push(tag); return snapResult; };
+  const veCache = require.resolve('../src/services/visualEvidence');
+  require(veCache);
+  require.cache[veCache].exports = visualImpl;
+  const confirmFile = path.join(os.tmpdir(), `bambu-test-rg-confirm-${process.pid}.jpg`);
+  fs.writeFileSync(confirmFile, Buffer.from([0xff, 0xd8, 0xff, 0xe0])); // 真文件：自校准要 readFileSync
+
+  checks.push(['确认两段化：拍照失败 fail-closed——闸保持 + visualPending（v130 重建锚）', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    snapResult = { ok: false, error: 'stub-fail' };
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(ack.held, true);
+    assert.strictEqual(ack.visualPending, true, '拍照失败绝不直摘（fail-closed）');
+    assert.strictEqual(ack.queueResumed, false, '待核期间队列不放行');
+    assert.strictEqual(dispatcher.receiptHold.get('p1'), 'R-RT-1', '闸保持');
+    assert.ok(dispatcher.visualPending.has('R-RT-1'), 'visualPending 有待核条目');
+    assert.strictEqual(snapCalls[snapCalls.length - 1], 'confirm-R-RT-1', '确认时拍了当前照');
+    // 清理待核态进入下一条
+    dispatcher.visualPending.delete('R-RT-1');
+  }]);
+
+  checks.push(['确认即判板空：视觉分支直摘放行 + 基准自校准', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    snapResult = { ok: true, path: confirmFile };
+    visualImpl.hasBaseline = () => true;
+    visualImpl.compareWithBaseline = async () => ({ empty: true, diffPct: 0.8, note: '板空' });
+    let calibrated = null;
+    visualImpl.saveBaseline = (n, buf) => { calibrated = n; };
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(ack.queueResumed, true, '板空即时放行');
+    assert.strictEqual(ack.visualPending, false);
+    assert.strictEqual(dispatcher.receiptHold.has('p1'), false, '闸已摘');
+    assert.strictEqual(calibrated, 'printer=p1', '基准照自校准被调');
+    dispatcher.receiptHold.set('p1', 'R-RT-1'); // 恢复闸供下一条
+  }]);
+
+  checks.push(['确认判有件：闸保持 + visualPending + occupied 标记（H2D 11-22 实案语义）', async () => {
+    snapResult = { ok: true, path: confirmFile };
+    visualImpl.compareWithBaseline = async () => ({ empty: false, diffPct: 12.5, note: '有件' });
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(ack.visualPending, true, '有件绝不放行');
+    assert.strictEqual(ack.queueResumed, false);
+    assert.strictEqual(dispatcher.receiptHold.get('p1'), 'R-RT-1', '闸保持');
+    const pend = dispatcher.visualPending.get('R-RT-1');
+    assert.ok(pend && pend.occupied === true, 'occupied 标记（DM 提醒依据）');
+    assert.strictEqual(pend.diffPct, 12.5);
+    dispatcher.visualPending.delete('R-RT-1');
+  }]);
+
+  checks.push(['取件码通道 skipVisual：申请人本人强确认直摘', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    snapResult = { ok: false, error: 'stub-fail' }; // skipVisual 不应触发拍照
+    const callsBefore = snapCalls.length;
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1', { skipVisual: true });
+    assert.strictEqual(ack.queueResumed, true, '取件码直摘');
+    assert.strictEqual(dispatcher.receiptHold.has('p1'), false, '闸清');
+    assert.strictEqual(snapCalls.length, callsBefore, 'skipVisual 不拍照');
+  }]);
+
+  checks.push(['resolveVisual taken：真摘闸 + releaseGate 同步清 + 轨迹落档（v130 脏闸修复锚）', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    dispatcher.releaseGate.set('p1', { recordId: 'R-RT-1', type: 'auto-pickup', visualClear: true, manualRelease: false });
+    dispatcher.visualPending.set('R-RT-1', { printerId: 'p1', printerName: 'X1C', at: Date.now() });
+    const rec = store.create({ applicant: '视觉员', fileName: 'v.3mf', filePath: '/tmp/v.3mf', selection: { temp_class: 't50' } });
+    for (const st of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, st, `流转→${st}`);
+    // 单据 id 与待核键不一致的场景：resolveVisual 只认 visualPending 键——这里直接对齐
+    dispatcher.visualPending.set(rec.id, { printerId: 'p1', printerName: 'X1C', at: Date.now() });
+    const out = await dispatcher.resolveVisual(rec.id, 'taken', '审批员');
+    assert.strictEqual(out.released, true, 'taken 真摘闸');
+    assert.strictEqual(dispatcher.receiptHold.has('p1'), false, '回执闸清');
+    assert.strictEqual(dispatcher.releaseGate.has('p1'), false, '与门闸同步清（脏闸残留修复）');
+    const after = store.get(rec.id);
+    assert.ok(after.history.some((h) => /视觉核对判定已取走/.test(h.note || '')), 'history 落视觉判定轨迹');
+  }]);
+
+  checks.push(['回执：幂等再回执 held:false', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    const ack1 = await dispatcher.acknowledgeReceipt('R-RT-1', { skipVisual: true });
     assert.strictEqual(ack1.held, true);
-    assert.strictEqual(ack1.printerId, 'p1');
-    assert.strictEqual(ack1.queueResumed, true, '人工放行=闸清队列继续');
     assert.strictEqual(dispatcher.matchPrinter({ ...task, fileName: 'part.step' }, [printer]).id, 'p1', '清闸后恢复可选（模型直投）');
     const ack2 = await dispatcher.acknowledgeReceipt('R-RT-1');
     assert.strictEqual(ack2.held, false, '重复回执幂等（闸已真摘）');

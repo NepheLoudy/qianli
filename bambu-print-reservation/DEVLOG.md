@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v129b**（2026-11-22，闪铸 Web 半死首轮熔断+健康告警——曼波令「程序架构设计问题排查」：A5P 005 三连 terminated 实案揭出架构缺陷链——①8080 半死 7 天无告警（flashforge 轮询失败仅计数递增无阈值播报，间歇响应绕过 stale 检测）②分发对半死机烧 3 次重试才进放弃池。修复：轮询失败≥5 次 plaza 播报「疑似半死建议断电重启」+dispatchLocked catch 识别 terminated+flashforge brand→首轮熔断 noRetry 直接放弃池+client 层 serviceHalfDead 半死指纹标记。53 套全绿）。上一版 v128a（2026-11-22，取件闸或门语义定案——曼波纠正「我说错了，或门逻辑，务必保障视觉系统的完备性」：视觉板空自动摘闸（visualWatch 15min 轮询）OR 人工确认直摘（先到先得）；fail-open 改 fail-closed（摄像头连续 3 次失败→闸保持转人工而非冒险放行）+plaza 播报；diffLog 样本积累 JSONL（printer/model/diffPct/label——机型板面识别训练数据）。receipt-gate/pool 测试更新或门语义，53 套全绿）。上一版 2026-11-22，视觉自动判定链路——曼波令「视觉抓包自行判断：抓到的画面跟标准的无件版面对比走自动化链路」：visualEvidence.js 空板基准照 vs 当前照像素差分自动判定（尺寸归一→亮度补偿→灰度差分容差25→diffPct 分级 ≤1.5%板空/≥4%有件/灰区转人工，env 可调）；确认流全自动——板空自动摘闸+基准照自校准+plaza 记账、有件闸保持+DM 申请人+30min 重拍重判×3、灰区转人工（审批台对比 UI 兜底）；观察台/admin 空板基准采集端点+GET 状态；jimp 图像处理依赖。合成图实证板空0%/有件6.04%。53 套全绿）。上一版 v126（2026-11-21，视觉取件确认——曼波令「视觉置信模块+人工视觉双开关+飞书提醒」：①六机三协议快照服务 cameraSnapshots.js（rtsp=ffmpeg /streaming/live/1 实测 196KB、P1A1=JPEG 流收首帧、闪铸=streamCtrl+ffmpeg cameraUrl；ffmpeg 6.1.1 分片上传部署）②确认流两段化（acknowledgeReceipt async→拍当前照+visualPending 闸保持→resolveVisual taken 真摘/onboard DM 申请人+30min 再提醒×3+TTL 摘闸前快照留痕）③审批台对比 UI（工位，基准照 vs 当前照+判定按钮）④取件码通道 skipVisual 直摘（本人强确认）。53 套 514 断言全绿）。上一版 2026-11-21，1f0428b 归档，v124 实战闭环 milestone——排队池手动操作置顶/取消端点+取消单 activeTask 残留清理；v97~v125c 条目链已完整重建入册，详见文末各版条目）。上一版 v125（2026-11-20，f2b4949 归档，机端自动暂停群播——PAUSE 事件补链+群报告）。（2026-11-22 git 体检批注：本行原为承载 v97~v125c 摘要的超长指针链，条目本体 33 版重建后瘦身至此，历史摘要以文末重建条目为准）
+当前最新：**v130**（2026-11-22，取件确认两段化重建——H2D 11-22 实案：申请人打完 8 分钟点确认即直摘放行而件还在板上，v126 两段化入口曾被文件重构误删（visualPending 全仓零写入点）。重建：页面确认→拍当前照→自动 diff——板空即时直摘+基准自校准，有件/灰区/拍照失败/无基准照 fail-closed 进 visualPending reviewer 裁决+DM 提醒；取件码 skipVisual 强确认直摘不变；核查工位随批+卫生修复×4（releaseGate/visualPending 同步清×4 路径、baseSnap per-printer Map、onboard 轨迹对冲）；发现 v128 与门=未接线惰性机制（releaseGate 生产零写入点）待后续迭代。53 套全绿）。上一版 v129b（2026-11-22，闪铸 Web 半死首轮熔断+健康告警——曼波令「程序架构设计问题排查」：A5P 005 三连 terminated 实案揭出架构缺陷链——①8080 半死 7 天无告警（flashforge 轮询失败仅计数递增无阈值播报，间歇响应绕过 stale 检测）②分发对半死机烧 3 次重试才进放弃池。修复：轮询失败≥5 次 plaza 播报「疑似半死建议断电重启」+dispatchLocked catch 识别 terminated+flashforge brand→首轮熔断 noRetry 直接放弃池+client 层 serviceHalfDead 半死指纹标记。53 套全绿）。上一版 v128a（2026-11-22，取件闸或门语义定案——曼波纠正「我说错了，或门逻辑，务必保障视觉系统的完备性」：视觉板空自动摘闸（visualWatch 15min 轮询）OR 人工确认直摘（先到先得）；fail-open 改 fail-closed（摄像头连续 3 次失败→闸保持转人工而非冒险放行）+plaza 播报；diffLog 样本积累 JSONL（printer/model/diffPct/label——机型板面识别训练数据）。receipt-gate/pool 测试更新或门语义，53 套全绿）。上一版 2026-11-22，视觉自动判定链路——曼波令「视觉抓包自行判断：抓到的画面跟标准的无件版面对比走自动化链路」：visualEvidence.js 空板基准照 vs 当前照像素差分自动判定（尺寸归一→亮度补偿→灰度差分容差25→diffPct 分级 ≤1.5%板空/≥4%有件/灰区转人工，env 可调）；确认流全自动——板空自动摘闸+基准照自校准+plaza 记账、有件闸保持+DM 申请人+30min 重拍重判×3、灰区转人工（审批台对比 UI 兜底）；观察台/admin 空板基准采集端点+GET 状态；jimp 图像处理依赖。合成图实证板空0%/有件6.04%。53 套全绿）。上一版 v126（2026-11-21，视觉取件确认——曼波令「视觉置信模块+人工视觉双开关+飞书提醒」：①六机三协议快照服务 cameraSnapshots.js（rtsp=ffmpeg /streaming/live/1 实测 196KB、P1A1=JPEG 流收首帧、闪铸=streamCtrl+ffmpeg cameraUrl；ffmpeg 6.1.1 分片上传部署）②确认流两段化（acknowledgeReceipt async→拍当前照+visualPending 闸保持→resolveVisual taken 真摘/onboard DM 申请人+30min 再提醒×3+TTL 摘闸前快照留痕）③审批台对比 UI（工位，基准照 vs 当前照+判定按钮）④取件码通道 skipVisual 直摘（本人强确认）。53 套 514 断言全绿）。上一版 2026-11-21，1f0428b 归档，v124 实战闭环 milestone——排队池手动操作置顶/取消端点+取消单 activeTask 残留清理；v97~v125c 条目链已完整重建入册，详见文末各版条目）。上一版 v125（2026-11-20，f2b4949 归档，机端自动暂停群播——PAUSE 事件补链+群报告）。（2026-11-22 git 体检批注：本行原为承载 v97~v125c 摘要的超长指针链，条目本体 33 版重建后瘦身至此，历史摘要以文末重建条目为准）
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -1553,3 +1553,39 @@
 - R20261121-001 三角翼镖体：曼波自交单（特种开关选 AMS 0）→ 秒级自动流转 → 特种卷映射生效（ams_mapping2 slot_id=0）→ RUNNING。
 - SSH 频率封锁期间系统自洽运转零干预。
 - 注：无独立代码提交（随 1f0428b 批归档），指针链由 f4b2974 补录。
+
+## v126 · 2026-11-21 · feat（文末节补录）
+
+**视觉取件确认（曼波令「视觉置信模块+人工视觉双开关」）**
+
+- cameraSnapshots.js 三协议快照（rtsp=ffmpeg rtsps:322 /streaming/live/1、P1A1=TLS6000 JPEG 流首帧、闪铸=streamCtrl+ffmpeg cameraUrl）+ ffmpeg 6.1.1 分片上传部署。
+- 确认流两段化设计：acknowledgeReceipt 拍当前照+visualPending 闸保持→resolveVisual taken 真摘/onboard DM；审批台两图对比 UI；取件码通道 skipVisual 直摘。
+
+## v127 · 2026-11-22 · feat（文末节补录）
+
+**视觉自动判定链路（曼波令「抓到的画面跟标准的无件版面对比走自动化链路」）**
+
+- visualEvidence.js：空板基准照 vs 当前照像素差分（尺寸归一→亮度补偿→灰度差分容差 25→diffPct 分级 ≤1.5% 板空 / ≥4% 有件 / 灰区转人工，env 可调）+ 板空自校准 + 空板基准采集端点；jimp 依赖。合成图实证板空 0% / 有件 6.04%。
+
+## v128a · 2026-11-22 · feat（文末节补录）
+
+**取件闸或门语义定案（曼波纠正「我说错了，或门逻辑」）**
+
+- 视觉板空自动摘闸 OR 人工确认直摘（先到先得）；fail-open 改 fail-closed（摄像头连续 3 次失败→闸保持转人工+plaza 播报）；diffLog 样本积累 JSONL（机型板面识别训练数据）。
+- 注：本版 releaseGate/visualWatch 与门机制在后续核查中确认存在未接线缺口（见 v130）。
+
+## v129b · 2026-11-22 · fix（文末节补录）
+
+**闪铸 Web 半死首轮熔断+健康告警（曼波令「程序架构设计问题排查」）**
+
+- flashforge 轮询失败≥5 次 plaza 播报「疑似半死建议断电重启」；dispatchLocked catch 识别 terminated+flashforge brand→首轮熔断 noRetry 直接放弃池；client 层 serviceHalfDead 半死指纹。A5P 005 三连 terminated 实案揭出 8080 半死 7 天无告警缺陷链。
+
+## v130 · 2026-11-22 · fix
+
+**取件确认两段化重建——确认按钮不再直摘（H2D 11-22 实案）**
+
+- 实案：H2D「填充件」13:50 打完持闸→13:58 申请人林心怡点确认→闸直摘放行而件还在板上（打完仅 8 分钟）。取证发现 v126 两段化入口在一次文件重构误删中被连根拔掉——确认按钮裸奔直摘，visualPending 全仓零写入点（消费端 resolveVisual/sweepVisualPending 空等），index.js 端点等的 ack.visualPending/baseSnap/confirmSnap 永远 undefined。
+- 重建 acknowledgeReceipt 两段化：①取件码 DM 回码（skipVisual）=申请人本人强确认直摘+顺手清残留待核；②页面确认→拍当前照→自动 diff（或门视觉分支）：板空即时摘闸+基准自校准，有件/灰区/拍照失败/无基准照→fail-closed 进 visualPending（reviewer 审批台裁决），有件即时 DM 申请人。
+- 核查工位随批核查 + 四项卫生修复：resolveVisual('taken')/sweepVisualPending 板空摘闸补 releaseGate.delete（脏闸残留）；TTL 兜底放行与运维清闸/取消单清闸同步清 releaseGate+visualPending；baseSnap 由全局 _lastBaseSnap 改 per-printer Map（双机打完串照坑）；resolveVisual onboard 补 appendHistory 轨迹对冲（确认时已先落「取件回执」，防单据轨迹读起来像已取走）。
+- 架构发现（待后续迭代）：releaseGate 生产代码零写入点——v128 visualWatch 15 分钟轮询整套是未接线惰性机制（completeTask 置闸不建 gate 条目）；真正运行的自动放行=确认即判板空+sweep 30min 重判+TTL 24h。或门语义由 v130 重建完整覆盖。
+- 测试：receipt-gate-test 11 断言（拍照失败不放行/板空直摘+自校准/有件闸保持+occupied/skipVisual 不拍照/resolveVisual 三 Map 同清/轨迹落档）；receipt-pool-test 或门断言更新两段化语义。53 套全绿。
