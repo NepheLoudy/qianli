@@ -153,6 +153,20 @@ class FlashforgeClient {
       if (this.consecutiveErrors === 1) {
         console.error(`[闪铸] ${this.config.name} 轮询失败:`, err.message);
       }
+      // v129：半死指纹透传——err.message 带 terminated 时标记服务半死（分发层熔断识别）
+      if (String(err.message || '').includes('terminated')) {
+        this.serviceHalfDead = true;
+      } else {
+        this.serviceHalfDead = false;
+      }
+      // v129 健康告警（曼波令架构修复）：连续 5 次轮询失败 → plaza 播报一次（30 分钟节流）
+      if (this.consecutiveErrors === 5) {
+        console.error(`[闪铸] ⚠️ ${this.config.name} Web 服务连续 ${this.consecutiveErrors} 次无响应——疑似半死，建议断电重启`);
+        try {
+          const plaza = require('./plaza');
+          plaza.append({ event: '打印机服务异常', title: `${this.config.name} Web 服务疑似半死（连续无响应）——分发将失败，建议断电重启` });
+        } catch { /* 播报失败不阻塞轮询 */ }
+      }
       // 从成功转失败即刻对外断开（轮询型连接没有半开态）
       if (this.connected) {
         this.connected = false;
@@ -452,6 +466,13 @@ class FlashforgeClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(this.base + pathname, { ...options, signal: controller.signal });
+    } catch (err) {
+      // v129：terminated = 服务端中途断开（8080 半死 RST 指纹，区别于超时 abort 的
+      // 「TimeoutError」）——透传给分发层做首轮熔断判定
+      if (String(err.message || '') === 'terminated') {
+        this.serviceHalfDead = true;
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

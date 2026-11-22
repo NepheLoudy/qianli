@@ -1555,6 +1555,16 @@ class Dispatcher {
         this.printing.delete(printer.id);
         return;
       }
+      // v129b 闪铸 Web 服务半死熔断（曼波令「程序架构设计问题」实案 R20261122-005）：
+      // terminated=8080 RST 指纹（A5P 固件挂死）——确定性失败，重试必败。首轮即熔断
+      // 转放弃池+播报，不烧 3 次重试；恢复（断电重启）后人工从放弃池恢复
+      const ffHalfDead = printer.brand === 'flashforge'
+        && (err.message || '').includes('terminated');
+      if (ffHalfDead && !err.noRetry) {
+        err.noRetry = true;
+        console.warn(`[分发] ⚠️ ${printer.name} Web 服务半死（terminated RST 指纹）——首轮熔断转放弃池，建议断电重启`);
+        plaza.append({ event: '打印机服务半死', title: `${printer.name} Web 服务无响应（terminated）——建议断电重启，恢复后从放弃池恢复任务` });
+      }
       // v112 存储熔断（曼波令）：553+sdcard=false（client 层 storageOffline 标记）=
       // 机端存储掉挂载（U 盘被拔/卡掉挂，X1C 11-08 与 H2D 11-15 两案）——确定性失败，
       // 重试必败。该机熔断停派（sweep 检测 sdcard 恢复自动解除）、任务回队列**不计数**、
