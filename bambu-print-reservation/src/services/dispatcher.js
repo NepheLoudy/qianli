@@ -2383,57 +2383,10 @@ class Dispatcher {
    * 与门（visualClear AND manualRelease）双满足时自动摘闸开打。样本落 diffLog（机型
    * 板面识别训练数据积累）。快照失败连续 ≥3 次 fail-open（摄像头坏不堵死队列）。
    */
-  async visualWatch() {
-    for (const [pid, gate] of [...this.releaseGate.entries()]) {
-      if (gate.type !== 'auto-pickup' || gate.visualClear) continue; // 已满足/非取件闸跳过
-      const fleet = printerManager.getApiStates().find((x) => String(x.id) === String(pid));
-      if (!fleet) continue;
-      const client = printerManager.getClient(pid);
-      const r = await require('./cameraSnapshots').snapshot(
-        { name: fleet.name, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
-        'watch',
-        client,
-      );
-      if (!r.ok) {
-        gate.visualFailCount = (gate.visualFailCount || 0) + 1;
-        console.warn(`[视觉轮询] ${fleet.name} 抽帧失败（${gate.visualFailCount} 次）: ${r.error}`);
-        if (gate.visualFailCount === 3) {
-          // v128a fail-closed（曼波令「务必保障视觉系统的完备性」）：摄像头连续失败=
-          // 视觉置信链路不完备——闸保持（不自动放行），转人工：DM 申请人+播报
-          console.warn(`[视觉轮询] ⚠️ ${fleet.name} 连续 3 次抽帧失败——视觉系统不完备，闸保持转人工处理`);
-          plaza.append({ event: '视觉系统异常', title: `${fleet.name} 摄像头连续抽帧失败——取件自动判定暂停，转人工核对板面` });
-        }
-        continue;
-      }
-      gate.visualFailCount = 0;
-      let verdict = null;
-      try {
-        verdict = await require('./visualEvidence').compareWithBaseline(fleet.name, r.path);
-      } catch (err) {
-        console.warn(`[视觉轮询] ${fleet.name} diff 判定失败: ${err.message}`);
-        continue;
-      }
-      gate.visualDiffPct = verdict.diffPct;
-      gate.visualAt = Date.now();
-      // 样本积累（机型板面识别训练数据）：diffPct + 相机判定 label
-      this._logVisualSample(fleet.name, fleet.model, verdict);
-      if (verdict.empty === true) {
-        gate.visualClear = true;
-        try { require('./visualEvidence').saveBaseline(fleet.name, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
-        console.log(`[视觉轮询] ${fleet.name} 板面判定空（diff ${verdict.diffPct}%）——visualClear ✓${gate.manualRelease ? '，与门双满足自动开打' : '，等待人工放行'}`);
-        if (gate.manualRelease) await this._maybeOpenGate(pid, gate);
-        else {
-          const rec = reservationStore.get(gate.recordId);
-          if (rec && rec.submittedBy) require('./reservation').notifyApplicantDm(gate.recordId,
-            `✅ ${fleet.name} 板面已确认取走（视觉判定 diff ${verdict.diffPct}%）——等待人工放行后自动开打。`);
-        }
-      } else if (verdict.empty === false) {
-        console.log(`[视觉轮询] ${fleet.name} 板面判定有件（diff ${verdict.diffPct}%）——继续等待`);
-      } else {
-        console.warn(`[视觉轮询] ${fleet.name} 灰区（${verdict.note}）——维持现状待下轮`);
-      }
-    }
-  }
+  // v138：v128 visualWatch 方法体退役摘除——releaseGate 从未有写入点（两代核查实锤），
+  // 本方法从未运转过；其语义（板空→DM 申请人「等待人工放行」）与 v134「程序自主放行」
+  // 相悖（板空=静默自动放行，不打扰任何人），残骸清理。视觉轮询职责由
+  // sweepExternalVisualWatch（v138 全量：external+R 系闸）与 sweepVisualPending 承载。
 
   /** 视觉样本落盘（机型板面识别训练数据，JSONL per printer） */
   _logVisualSample(printerName, model, verdict) {
@@ -2609,16 +2562,19 @@ class Dispatcher {
   }
 
   /**
-   * external 闸自动视觉轮询（v133 迟滞根治，曼波令「识别与放行还是有迟滞」）：
-   * 每 5 分钟对每个 external- 闸自动拍板面差分判定——
+   * 取件闸自动视觉轮询（v133 external / v138 全量，曼波令「程序自动识别并通知放行」）：
+   * 每 5 分钟对**所有**取件闸（external- 机端直打闸 + R 系单据闸）自动拍板面差分判定——
    *   连续 2 次板空（间隔 5 分钟，防单帧噪声）→ 自动 releaseHold 放行 + plaza 播报；
-   *   判有件 → streak 清零 + 提醒取件（2 小时节流）；
+   *   判有件 → streak 清零 + 提醒取件（R 系闸 DM 申请人+警告确认人，2 小时节流）；
    *   灰区/拍照失败 → streak 保持（不放行不提醒，下轮再试）。
-   * 与人工📸按钮互为双通道：自动通道先到先得，按钮对已放行闸幂等（无闸返回 held:false）。
+   * v138（P1S 006 实测缺口）：此前只盯 external- 闸——件被取走但没人点确认的 R 系闸
+   * 无任何程序通道，只能干等 24h TTL。现全量接管（人工📸按钮/取件码回码/确认按钮
+   * 仍是先到先得的并行通道，互不冲突）。
    */
   async sweepExternalVisualWatch() {
-    const targets = [...this.receiptHold.entries()].filter(([, rid]) => String(rid).startsWith('external-'));
-    console.log(`[视觉轮询] 心跳：external 闸 ${targets.length} 台（${targets.map(([, r]) => r).join(',') || '无'}）`);
+    const targets = [...this.receiptHold.entries()];
+    const extCount = targets.filter(([, r]) => String(r).startsWith('external-')).length;
+    console.log(`[视觉轮询] 心跳：取件闸 ${targets.length} 台（external ${extCount} + 单据 ${targets.length - extCount}）：${targets.map(([, r]) => r).join(',') || '无'}`);
     for (const [pid, rid] of targets) {
       const st = this._externalWatchState.get(pid) || { streak: 0, lastVerdictAt: 0, lastRemindAt: 0 };
       if (st.running) continue;
@@ -2658,10 +2614,16 @@ class Dispatcher {
           st.streak += 1;
           console.log(`[视觉轮询] ${printerName} 板空（${verdict.note}）——连续第 ${st.streak} 次${st.streak >= 2 ? '，达阈值自动放行' : '，再确认一次即放行'}`);
           if (st.streak >= 2) {
+            const isExt = String(rid).startsWith('external-');
             const out = this.releaseHold(pid);
             this._externalWatchState.delete(pid);
-            plaza.append({ event: 'external 闸自动放行', title: `${printerName} 连续两轮板面判定干净（特征差分）——机端直打闸自动放行，队列恢复` });
-            console.log(`[分发] ✅ external 闸自动放行：${printerName}——${out.recordId} 闸摘，队列继续`);
+            plaza.append({ event: '取件闸自动放行', title: `${printerName} 连续两轮板面判定干净（特征差分）——${isExt ? '机端直打闸' : `单据 ${rid} 取件闸`}自动放行，队列恢复` });
+            // R 系闸：单据落轨迹（external 无单据，播报即档）
+            if (!isExt) {
+              storeSafe(() => reservationStore.appendHistory(rid,
+                '视觉轮询连续两轮判定板面干净——取件闸自动放行（程序自主通道）'), 'visual-watch-history');
+            }
+            console.log(`[分发] ✅ 取件闸自动放行：${printerName}——${out.recordId} 闸摘，队列继续`);
             continue;
           }
         } else if (verdict.empty === false) {
@@ -2670,7 +2632,19 @@ class Dispatcher {
           const now = Date.now();
           if (now - st.lastRemindAt > 2 * 60 * 60 * 1000) {
             st.lastRemindAt = now;
-            plaza.append({ event: '机端直打件待取', title: `${printerName} 板面有件未取（视觉轮询判定）——请到机器旁取件，取走后 10 分钟内自动放行队列` });
+            const isExt = String(rid).startsWith('external-');
+            plaza.append({ event: '板上件待取', title: `${printerName} 板面有件未取（视觉轮询判定）——请到机器旁取件，取走后 10 分钟内自动放行队列` });
+            if (!isExt) {
+              // R 系闸有件：DM 申请人（v127 口径）+ 警告确认人（v134——点了确认但没取）
+              storeSafe(() => require('./reservation').notifyApplicantDm(rid,
+                `📦 取件提醒：${printerName} 上的打印件（${rid}）经摄像头复查**还在板上**——请尽快取件，取走后程序将自动放行队列。`), 'visual-watch-dm');
+              const recAck = reservationStore.get(rid);
+              const ackId = recAck && recAck.receipt && recAck.receipt.byId;
+              if (ackId) {
+                notifyUserDm(ackId,
+                  `⚠️ 取件确认警告：你确认过的 ${printerName} 单 ${rid}，摄像头复查**板上还有件**——请回机器旁核实。`, 'visual-watch-warn');
+              }
+            }
           }
         } else {
           console.log(`[视觉轮询] ${printerName} 灰区（${verdict.note}）——闸保持，下轮再试`);

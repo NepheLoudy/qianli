@@ -458,9 +458,14 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
     empty = false;
   } else if (emptyOk) {
     empty = true;
-    if (pixelDiff != null && pixelDiff > 8) {
+    // v138b（P1S 实测校准）：cautious 收窄为「像素大变 + 特征边缘漂移」双条件——
+    // 单凭像素 >8% 会把低位板反光/LED 闪烁的真空板卡死在二连里（P1S 实测：特征差分
+    // 全零（边缘+0/亮块-1/暗块+0）但像素 7-9% 抖动，cautious 连拦三轮不放行）。
+    // 像素 diff 受光照/视角影响本就是噪声主导（板位漂移时 20%+），特征边缘才是结构信号：
+    // dEdge > 1.5（空板阈值 2.5 的六成）+ 像素 >15% 才值得二连复核
+    if (pixelDiff != null && pixelDiff > 15 && dEdge > 1.5) {
       cautious = true;
-      console.warn(`[视觉] ${printerName || '?'} 判空但像素 diff ${pixelDiff}%（>8%）——cautious（二连确认要求）`);
+      console.warn(`[视觉] ${printerName || '?'} 判空但像素 ${pixelDiff}%+边缘漂移 ${dEdge}——cautious（二连确认要求）`);
     }
   }
   const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff };
