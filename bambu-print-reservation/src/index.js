@@ -2621,6 +2621,18 @@ app.post('/api/dispatch/hold/release', requireUser('admin'), (req, res) => {
   res.json(dispatcher.releaseHold(printerId));
 });
 
+// v132 external 闸视觉放行（曼波令多特征拟合识别干净板面）：机端直打闸无对应预约单，
+// 拍当前板面 → 多特征判定 → 板空自动放行 / 有件保持+详情 / 灰区转人工（fail-closed）
+app.post('/api/dispatch/external/visual-release', requireUser('reviewer', 'admin'), async (req, res) => {
+  try {
+    const { printerId } = req.body || {};
+    if (!printerId) return res.status(400).json({ error: 'printerId 不能为空' });
+    res.json(await dispatcher.releaseExternalVisual(printerId, req.user.displayName));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.post('/api/dispatch/manual', requireUser('reviewer', 'admin'), async (req, res) => {
   try {
     const { recordId, printerName } = req.body;

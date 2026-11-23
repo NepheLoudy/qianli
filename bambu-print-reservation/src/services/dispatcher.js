@@ -466,6 +466,8 @@ class Dispatcher {
     // 任务的机静默，直打完成回空闲后队列单直打下发=撞板。printerId → {at, file, event}
     // （reconciled=对账补登记）。内存态：重启丢失由 _sweepExternal 对账自愈补登记
     this.externalBusy = new Map();
+    // v133 自动视觉轮询状态：printerId → {streak, lastVerdictAt, lastRemindAt, running}
+    this._externalWatchState = new Map();
     this.humanStops = new Map();  // printerId → {at, reason}：系统发起的停止意图（failed/idle 事件消费）
     this.inFlight = [];           // 分发进行中的任务（已出队未入 printing；落盘携带，重启重回队列）
     this.dispatching = new Set(); // 正在分发中的 printerId（人工指定 vs 自动匹配互斥闸门；
@@ -508,6 +510,15 @@ class Dispatcher {
       setTimeout(() => {
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用首轮对账失败:', err.message); }
       }, 45 * 1000);
+    }
+    // v133 自动视觉轮询（曼波令「识别与放行还是有迟滞——迭代拍照拟合」）：external 闸
+    // 每 5 分钟自动拍板面差分判定——连续 2 次板空自动放行（不再等人点按钮），判有件
+    // 节流提醒取件。人工📸按钮保留双通道
+    if (!this._externalWatchTimer) {
+      this._externalWatchTimer = setInterval(() => {
+        this.sweepExternalVisualWatch().catch((err) => console.error('[分发] external 闸视觉轮询失败:', err.message));
+      }, 5 * 60 * 1000);
+      setTimeout(() => { this.sweepExternalVisualWatch().catch((err) => console.error('[分发] external 闸视觉轮询首轮失败:', err.message)); }, 120 * 1000);
     }
     // v128 视觉轮询（曼波令「每15分钟读一次画面」）：auto-pickup 持闸机板面 diff →
     // 更新 visualClear → 与门（visual AND manual）双满足自动开打；样本落 diffLog
@@ -2472,6 +2483,115 @@ class Dispatcher {
     this.trigger('receipt-ack');
     console.log(`[分发] 人工清闸：printer=${pid}（原 ${rid}）——队列恢复`);
     return { held: true, printerId: pid, recordId: rid };
+  }
+
+  /**
+   * external 闸视觉放行（v132 包 A，2026-11-23 实案：H2D/X1C 机端直打件收尾置 external- 闸，
+   * 但闸无对应预约单——页面「确认取件」要单据终态走不通，队列卡死等人工 SSH 清闸）。
+   * 流程：拍当前板面 → 多特征拟合判定（analyzeBedPlate）→
+   *   板空 → releaseHold 放行 + plaza 播报（无单据，不落回执轨迹）；
+   *   有件 → 闸保持 + 返回判定详情（提示先取件）；
+   *   灰区/拍照失败 → 闸保持转人工（fail-closed）。
+   */
+  async releaseExternalVisual(printerId, judgedBy) {
+    const pid = Number(printerId);
+    const rid = this.receiptHold.get(pid);
+    if (!rid) return { held: false, error: '该机无取件闸' };
+    if (!String(rid).startsWith('external-')) {
+      return { held: true, error: '该闸非机端直打闸（有对应预约单，请走单据确认取件流程）', recordId: rid };
+    }
+    const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
+    const printerName = fleetState.name || `printer=${pid}`;
+    let snap = null;
+    try {
+      snap = await require('./cameraSnapshots').snapshot(
+        { name: printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
+        `external-release-${Date.now().toString(36)}`,
+        printerManager.getClient(pid),
+      );
+    } catch (err) { snap = { ok: false, error: err.message }; }
+    if (!snap.ok) {
+      console.warn(`[分发] external 闸视觉放行拍照失败：${printerName} ${snap.error}——闸保持转人工`);
+      return { held: true, printerId: pid, recordId: rid, judged: false, error: `拍照失败：${snap.error}——闸保持，请人工到现场确认后走运维清闸` };
+    }
+    let verdict = null;
+    try {
+      verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
+    } catch (err) {
+      console.warn(`[分发] external 闸视觉判定异常：${err.message}——闸保持转人工`);
+      return { held: true, printerId: pid, recordId: rid, judged: false, error: `判定异常：${err.message}——闸保持转人工` };
+    }
+    if (verdict.empty === true) {
+      const out = this.releaseHold(pid);
+      console.log(`[分发] ✅ external 闸视觉放行：${printerName}（${verdict.note}；判定发起人 ${judgedBy || '?'}）——队列恢复`);
+      plaza.append({ event: '机端直打闸放行', title: `${printerName} 板面判定干净（多特征拟合）——机端直打闸自动放行，队列恢复` });
+      return { held: false, printerId: pid, released: true, judged: true, verdict, snapshot: snap.path };
+    }
+    if (verdict.empty === false) {
+      console.log(`[分发] external 闸视觉判定板上有件：${printerName}（${verdict.note}）——闸保持`);
+      return { held: true, printerId: pid, recordId: rid, judged: true, verdict, snapshot: snap.path, error: '板面有件——请先取件再放行' };
+    }
+    console.log(`[分发] external 闸视觉判定灰区：${printerName}（${verdict.note}）——闸保持转人工`);
+    return { held: true, printerId: pid, recordId: rid, judged: true, verdict, snapshot: snap.path, error: '判定灰区——请人工到现场确认后走运维清闸' };
+  }
+
+  /**
+   * external 闸自动视觉轮询（v133 迟滞根治，曼波令「识别与放行还是有迟滞」）：
+   * 每 5 分钟对每个 external- 闸自动拍板面差分判定——
+   *   连续 2 次板空（间隔 5 分钟，防单帧噪声）→ 自动 releaseHold 放行 + plaza 播报；
+   *   判有件 → streak 清零 + 提醒取件（2 小时节流）；
+   *   灰区/拍照失败 → streak 保持（不放行不提醒，下轮再试）。
+   * 与人工📸按钮互为双通道：自动通道先到先得，按钮对已放行闸幂等（无闸返回 held:false）。
+   */
+  async sweepExternalVisualWatch() {
+    for (const [pid, rid] of [...this.receiptHold.entries()]) {
+      if (!String(rid).startsWith('external-')) continue;
+      const st = this._externalWatchState.get(pid) || { streak: 0, lastVerdictAt: 0, lastRemindAt: 0 };
+      if (st.running) continue;
+      st.running = true;
+      try {
+        const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
+        const printerName = fleetState.name || `printer=${pid}`;
+        let snap = null;
+        try {
+          snap = await require('./cameraSnapshots').snapshot(
+            { name: printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
+            `watch-${Date.now().toString(36)}`,
+            printerManager.getClient(pid),
+          );
+        } catch (err) { snap = { ok: false, error: err.message }; }
+        if (!snap.ok) {
+          console.warn(`[视觉轮询] ${printerName} external 闸抽帧失败：${snap.error}——下轮再试`);
+          continue;
+        }
+        const verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
+        st.lastVerdictAt = Date.now();
+        if (verdict.empty === true) {
+          st.streak += 1;
+          console.log(`[视觉轮询] ${printerName} 板空（${verdict.note}）——连续第 ${st.streak} 次${st.streak >= 2 ? '，达阈值自动放行' : '，再确认一次即放行'}`);
+          if (st.streak >= 2) {
+            const out = this.releaseHold(pid);
+            this._externalWatchState.delete(pid);
+            plaza.append({ event: 'external 闸自动放行', title: `${printerName} 连续两轮板面判定干净（特征差分）——机端直打闸自动放行，队列恢复` });
+            console.log(`[分发] ✅ external 闸自动放行：${printerName}——${out.recordId} 闸摘，队列继续`);
+            continue;
+          }
+        } else if (verdict.empty === false) {
+          if (st.streak > 0) console.log(`[视觉轮询] ${printerName} 板面判有件（${verdict.note}）——放行计数清零`);
+          st.streak = 0;
+          const now = Date.now();
+          if (now - st.lastRemindAt > 2 * 60 * 60 * 1000) {
+            st.lastRemindAt = now;
+            plaza.append({ event: '机端直打件待取', title: `${printerName} 板面有件未取（视觉轮询判定）——请到机器旁取件，取走后 10 分钟内自动放行队列` });
+          }
+        } else {
+          console.log(`[视觉轮询] ${printerName} 灰区（${verdict.note}）——闸保持，下轮再试`);
+        }
+        this._externalWatchState.set(pid, st);
+      } finally {
+        st.running = false;
+      }
+    }
   }
 
   /**

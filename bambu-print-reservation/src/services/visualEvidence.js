@@ -88,4 +88,394 @@ async function compareWithBaseline(printerName, currentJpegPath) {
   return { empty: null, diffPct, brightnessShift: +brightnessShift.toFixed(1), note: `差异 ${diffPct}% 处于灰区（${emptyMax}~${occupiedMin}%）——照明剧变或部分遮挡，转人工判定` };
 }
 
-module.exports = { compareWithBaseline, saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX };
+/**
+ * v132 多特征拟合空板判定（2026-11-23 曼波令「板子的高度是不固定的，要做多特征拟合识别干净板面」）：
+ * 板高度不固定（H2D/X1C 热床 Z 轴位置随任务变化，相机视角下板面在画面中的位置/占比都会变），
+ * 单靠「与固定空板基准全图 diff」在板位变化时全图错位误判。
+ *
+ * 特征向量（板面候选带=画面下 55%，六机俯视视角板面总在下半，板位变化只影响带内位置）：
+ *   F1 边缘密度 edgeDensity：Sobel 梯度>120 的像素占比——空板=低（均质 PEI），有件=高（件轮廓）
+ *   F2 纹理异质性 textureVar：16×16 块亮度 std 均值——空板=低，有件=高
+ *   F3 亮块占比 brightBlob：亮度>板面基色(带内中位数)+40 的像素占比——白色/浅色件=高
+ *   F4 基准差异 baselineDiff：与空板基准照 diff（有基准才参与；板位错位时会虚高→只作旁证）
+ *   F5 色域离散 chromaSpread：候选带内 |R-G|+|R-B| 均值——单色板面=低，彩色件=高
+ * 拟合判定（规则起步，样本积累后可升级 kNN/logistic——样本 JSONL 带特征落盘）：
+ *   empty：F1<5 且 F3<2 且 F2<10 且（F4=null 或 ≤1.5）
+ *   occupied：F1≥10 或 F3≥5 或（F4≠null 且 ≥4）
+ *   其余=uncertain（转人工——fail-closed，绝不冒险放行）
+ */
+async function analyzeBedPlate(printerName, jpegPath) {
+  const img = await Jimp.read(jpegPath);
+  if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+  const W = img.bitmap.width;
+  const H = img.bitmap.height;
+  const data = img.bitmap.data;
+  const gray = new Float32Array(W * H);
+  for (let i = 0, p = 0; p < W * H; i += 4, p++) {
+    gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+  }
+  // 板面 ROI 定位（v132 校准迭代：矩形候选带会糊进机舱外背景——H2D/X1C 玻璃门后是
+  // 实验室，料盘/线缆贡献大量假边缘假亮块，两张真机照实证特征区分度反转）。
+  // 算法：32×32 块级分析 → 板面块=低纹理(std<25)+亮度不离群 → 最大 4 邻接连通域 → bbox
+  const BS = 32;
+  const cols = Math.floor(W / BS);
+  const rows = Math.floor(H / BS);
+  const blockStd = new Float32Array(cols * rows);
+  const blockMean = new Float32Array(cols * rows);
+  const blockWarm = new Float32Array(cols * rows); // R-B 暖色差（H2D 金色 PEI 实测 ~31 vs 机舱 ~0-3）
+  const allMeans = [];
+  for (let br = 0; br < rows; br++) {
+    for (let bc = 0; bc < cols; bc++) {
+      let sum = 0, sum2 = 0, warmSum = 0, n = 0;
+      for (let y = br * BS; y < (br + 1) * BS; y++) {
+        for (let x = bc * BS; x < (bc + 1) * BS; x++) {
+          const i4 = (y * W + x) * 4;
+          const g = gray[y * W + x];
+          sum += g; sum2 += g * g; n++;
+          warmSum += data[i4] - data[i4 + 2]; // R-B
+        }
+      }
+      const mean = sum / n;
+      blockMean[br * cols + bc] = mean;
+      blockStd[br * cols + bc] = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      blockWarm[br * cols + bc] = warmSum / n;
+      allMeans.push(mean);
+    }
+  }
+  allMeans.sort((a, b) => a - b);
+  const globalMedian = allMeans[Math.floor(allMeans.length / 2)] || 0;
+  // 板面块判据（v132 校准迭代 3）：均质前提 + 双通道（亮度窗口 OR 暖色）——
+  // X1C 深色 PEI 无暖差靠亮度窗口；H2D 金色 PEI 被暗背景拉偏中位后由暖色通道救回。
+  // 位置先验（迭代 4）：板面只在画面下 70%（六机俯视视角，Bambu 头部/送料管/舱顶在上
+  // 30%——H2D 实照管路区暖色+高边缘曾混入板面群拉爆 edge 特征）→ 上 30% 行直接出局
+  const minRow = Math.floor(rows * 0.3);
+  const isPlateBlock = (br, bc) => {
+    if (br < minRow) return false;
+    const idx = br * cols + bc;
+    return blockStd[idx] < 25
+      && (Math.abs(blockMean[idx] - globalMedian) < 70 || blockWarm[idx] > 12);
+  };
+  // 连通域评分选优（4 邻接 BFS）：v132 校准迭代 2——最大连通域会选到「画面边缘的大块
+  // 均质暗区」（机舱内壁/上舱壁），压过居中的板面。板面位置先验=画面中下部（六机俯视
+  // 视角实证+板高度变化只在带内）：评分 = 面积 × (1 - 0.6×中心距画面中心归一化距离)
+  const visited = new Uint8Array(cols * rows);
+  let bestRegion = null;
+  let bestScore = -1;
+  for (let br = 0; br < rows; br++) {
+    for (let bc = 0; bc < cols; bc++) {
+      if (visited[br * cols + bc] || !isPlateBlock(br, bc)) continue;
+      const queue = [[br, bc]];
+      visited[br * cols + bc] = 1;
+      let minR = br, maxR = br, minC = bc, maxC = bc, size = 0, sumR = 0, sumC = 0;
+      while (queue.length) {
+        const [r, c] = queue.pop();
+        size++;
+        sumR += r; sumC += c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const nr = r + dr, nc = c + dc;
+          if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+          if (visited[nr * cols + nc] || !isPlateBlock(nr, nc)) continue;
+          visited[nr * cols + nc] = 1;
+          queue.push([nr, nc]);
+        }
+      }
+      const ctrR = sumR / size, ctrC = sumC / size;
+      const distRatio = Math.min(1, Math.sqrt(
+        ((ctrC - (cols - 1) / 2) / ((cols - 1) / 2)) ** 2
+        + ((ctrR - (rows - 1) / 2) / ((rows - 1) / 2)) ** 2,
+      ));
+      const score = size * (1 - 0.6 * distRatio);
+      if (score > bestScore) { bestScore = score; bestRegion = { size, minR, maxR, minC, maxC }; }
+    }
+  }
+  if (!bestRegion || bestRegion.size < 4) {
+    // 板面定位失败（极端视角/相机被挡）——fail-closed 转人工
+    return { empty: null, features: { roi: null }, note: '板面定位失败（画面无足够均质区域）——转人工判定' };
+  }
+  // ROI（块 bbox 放宽半块边距，换算像素）
+  const roiX0 = Math.max(0, bestRegion.minC * BS - BS / 2);
+  const roiX1 = Math.min(W - 1, (bestRegion.maxC + 1) * BS + BS / 2);
+  const roiY0 = Math.max(0, bestRegion.minR * BS - BS / 2);
+  const roiY1 = Math.min(H - 1, (bestRegion.maxR + 1) * BS + BS / 2);
+  // 板面基色（ROI 内亮度中位数）
+  const roiGrays = [];
+  for (let y = Math.floor(roiY0); y <= roiY1; y++) {
+    for (let x = Math.floor(roiX0); x <= roiX1; x++) roiGrays.push(gray[y * W + x]);
+  }
+  roiGrays.sort((a, b) => a - b);
+  const plateMedian = roiGrays[Math.floor(roiGrays.length / 2)] || 0;
+  // 特征（只在 ROI 内算）
+  let edgePix = 0, roiPix = 0, brightPix = 0, darkPix = 0;
+  let chromaSum = 0;
+  const y0 = Math.max(1, Math.floor(roiY0)), y1 = Math.min(H - 2, Math.floor(roiY1));
+  const x0 = Math.max(1, Math.floor(roiX0)), x1 = Math.min(W - 2, Math.floor(roiX1));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const p = y * W + x;
+      const gx = -gray[p - W - 1] - 2 * gray[p - 1] - gray[p + W - 1]
+        + gray[p - W + 1] + 2 * gray[p + 1] + gray[p + W + 1];
+      const gy = -gray[p - W - 1] - 2 * gray[p - W] - gray[p - W + 1]
+        + gray[p + W - 1] + 2 * gray[p + W] + gray[p + W + 1];
+      if (Math.sqrt(gx * gx + gy * gy) > 120) edgePix++;
+      if (gray[p] > plateMedian + 45) brightPix++;
+      if (gray[p] < plateMedian - 45) darkPix++; // 深色件（黑 PLA）同样显影
+      const i4 = p * 4;
+      chromaSum += Math.abs(data[i4] - data[i4 + 1]) + Math.abs(data[i4] - data[i4 + 2]);
+      roiPix++;
+    }
+  }
+  const edgeDensity = +((100 * edgePix) / roiPix).toFixed(2);
+  const brightBlob = +((100 * brightPix) / roiPix).toFixed(2);
+  const darkBlob = +((100 * darkPix) / roiPix).toFixed(2);
+  const chromaSpread = +(chromaSum / roiPix).toFixed(1);
+  // F2 块级纹理异质性（ROI 内 16×16 块 std 均值）
+  let stdSum = 0, blockN = 0;
+  const T = 16;
+  for (let by = Math.floor(roiY0); by + T <= roiY1; by += T) {
+    for (let bx = Math.floor(roiX0); bx + T <= roiX1; bx += T) {
+      let sum = 0, sum2 = 0, n = 0;
+      for (let y = by; y < by + T; y++) {
+        for (let x = bx; x < bx + T; x++) {
+          const g = gray[y * W + x];
+          sum += g; sum2 += g * g; n++;
+        }
+      }
+      const mean = sum / n;
+      stdSum += Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      blockN++;
+    }
+  }
+  const textureVar = +(stdSum / (blockN || 1)).toFixed(1);
+  // F4 基准差异（有基准才参与；板位错位会虚高→只作旁证）
+  let baselineDiff = null;
+  if (printerName && hasBaseline(printerName)) {
+    try { baselineDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { baselineDiff = null; }
+  }
+  // 拟合判定（阈值经两张真机照校准迭代：H2D 空板板位低 / X1C 双白件板位高）
+  const emptyMaxEdge = Number(process.env.VISUAL_F_EDGE_EMPTY || 4);
+  const occMinEdge = Number(process.env.VISUAL_F_EDGE_OCCUPIED || 8);
+  const emptyMaxBlob = Number(process.env.VISUAL_F_BLOB_EMPTY || 6);
+  const occMinBlob = Number(process.env.VISUAL_F_BLOB_OCCUPIED || 15);
+  const emptyMaxTexture = Number(process.env.VISUAL_F_TEXTURE_EMPTY || 12);
+  let empty = null;
+  const anomalyBlob = Math.max(brightBlob, darkBlob); // 亮块/暗块取大——黑白件都算「异物」
+  const emptyOk = edgeDensity < emptyMaxEdge
+    && anomalyBlob < emptyMaxBlob
+    && textureVar < emptyMaxTexture
+    && (baselineDiff == null || baselineDiff <= Number(process.env.VISUAL_EMPTY_MAX_PCT || 1.5));
+  const occupiedHit = edgeDensity >= occMinEdge
+    || anomalyBlob >= occMinBlob
+    || (baselineDiff != null && baselineDiff >= Number(process.env.VISUAL_OCCUPIED_MIN_PCT || 4));
+  if (emptyOk) empty = true;
+  else if (occupiedHit) empty = false;
+  const features = {
+    edgeDensity, textureVar, brightBlob, darkBlob, chromaSpread, baselineDiff,
+    plateMedian: +plateMedian.toFixed(0), roi: { x: Math.floor(roiX0), y: Math.floor(roiY0), w: Math.floor(roiX1 - roiX0), h: Math.floor(roiY1 - roiY0) },
+  };
+  const note = empty === true
+    ? `干净板面（ROI ${Math.round((bestRegion.size / (cols * rows)) * 100)}% 画面；边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}）`
+    : empty === false
+      ? `板面有件（${edgeDensity >= occMinEdge ? `边缘 ${edgeDensity}%≥${occMinEdge}%` : anomalyBlob >= occMinBlob ? `异物块 ${anomalyBlob}%≥${occMinBlob}%` : `基准差 ${baselineDiff}%`}）`
+      : `灰区（边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}）——转人工`;
+  return { empty, features, note };
+}
+
+/**
+ * v133 特征基线差分判定（2026-11-23 曼波令「识别与放行还是有迟滞和不准确性，迭代拍照拟合」）：
+ * 六机真机校准实证——绝对阈值在真机板面全军覆没（H2D 金粉 PEI 颗粒板 edge 13.6%、
+ * A1mini 开放机背景混入 edge 10.3%，全部超绝对空板线误判有件；X1C 有件照反而特征温和）。
+ * 真正可分的信号是「同机差分」：板还是那块板、光还是那套光——基准照里的贴纸/胶痕/反光/纹理
+ * 在当前照里同样存在，特征差≈0=板空；件出现则边缘/异物块骤增。板高度变化只改带内板占比，
+ * 特征漂移远小于像素 diff（全图错位即爆炸）。
+ *
+ * 判定编排在 analyzeBedPlate（外部接口不变）：
+ *   ①有干净基准 → 特征差分判定（主路径）
+ *   ②无基准/基准可疑 → 全画幅 occupied 否决器（v132 几何规则：强有件证据=判有件）
+ *     + 否则灰区转人工（fail-closed——绝不无基准放行）
+ * 基准健康防线：基准照自身经几何否决器判「有件」→ baselineSuspicious 标记 → 差分拒绝
+ * （防「有件时误采基准」污染后续全部判定）。
+ */
+
+/** 固定梯形带 ROI 特征提取（统一坐标保证同机两照可比；六机俯视视角板带 42%-98%） */
+async function extractFeatures(jpegPath) {
+  const img = await Jimp.read(jpegPath);
+  if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+  const W = img.bitmap.width;
+  const H = img.bitmap.height;
+  const data = img.bitmap.data;
+  const gray = new Float32Array(W * H);
+  for (let i = 0, p = 0; p < W * H; i += 4, p++) {
+    gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+  }
+  const yTop = Math.floor(H * 0.42);
+  const yBot = Math.min(H - 2, Math.floor(H * 0.98));
+  const grayBand = [];
+  for (let y = yTop; y <= yBot; y++) {
+    for (let x = 0; x < W; x++) grayBand.push(gray[y * W + x]);
+  }
+  grayBand.sort((a, b) => a - b);
+  const bandMedian = grayBand[Math.floor(grayBand.length / 2)] || 0;
+  let edgePix = 0, pix = 0, brightPix = 0, darkPix = 0;
+  let chromaSum = 0;
+  for (let y = Math.max(1, yTop); y <= yBot; y++) {
+    // 梯形：顶部取横向 20%-80%，底部取 2%-98%（近大远小，六机板面几何实证）
+    const t = (y - yTop) / Math.max(1, yBot - yTop);
+    const xL = Math.max(1, Math.floor(W * (0.2 - 0.18 * t)));
+    const xR = Math.min(W - 2, Math.ceil(W * (0.8 + 0.18 * t)));
+    for (let x = xL; x <= xR; x++) {
+      const p = y * W + x;
+      const gx = -gray[p - W - 1] - 2 * gray[p - 1] - gray[p + W - 1]
+        + gray[p - W + 1] + 2 * gray[p + 1] + gray[p + W + 1];
+      const gy = -gray[p - W - 1] - 2 * gray[p - W] - gray[p - W + 1]
+        + gray[p + W - 1] + 2 * gray[p + W] + gray[p + W + 1];
+      if (Math.sqrt(gx * gx + gy * gy) > 120) edgePix++;
+      if (gray[p] > bandMedian + 45) brightPix++;
+      if (gray[p] < bandMedian - 45) darkPix++;
+      const i4 = p * 4;
+      chromaSum += Math.abs(data[i4] - data[i4 + 1]) + Math.abs(data[i4] - data[i4 + 2]);
+      pix++;
+    }
+  }
+  let stdSum = 0, blockN = 0;
+  const T = 16;
+  for (let by = yTop; by + T <= yBot; by += T) {
+    for (let bx = Math.floor(W * 0.1); bx + T <= W * 0.9; bx += T) {
+      let sum = 0, sum2 = 0, n = 0;
+      for (let y = by; y < by + T; y++) {
+        for (let x = bx; x < bx + T; x++) {
+          const g = gray[y * W + x];
+          sum += g; sum2 += g * g; n++;
+        }
+      }
+      const mean = sum / n;
+      stdSum += Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+      blockN++;
+    }
+  }
+  return {
+    edge: +((100 * edgePix) / pix).toFixed(2),
+    bright: +((100 * brightPix) / pix).toFixed(2),
+    dark: +((100 * darkPix) / pix).toFixed(2),
+    texture: +(stdSum / (blockN || 1)).toFixed(1),
+    chroma: +(chromaSum / pix).toFixed(1),
+    median: +bandMedian.toFixed(0),
+  };
+}
+
+/** 基准照特征（mtime 缓存——基准更新自动重算；基准可疑标记随缓存） */
+const _featCache = new Map(); // printerName → {mtime, feats, suspicious}
+async function baselineFeatures(printerName) {
+  if (!printerName || !hasBaseline(printerName)) return null;
+  const file = baselinePath(printerName);
+  let mtime = 0;
+  try { mtime = fs.statSync(file).mtimeMs; } catch { return null; }
+  const hit = _featCache.get(printerName);
+  if (hit && hit.mtime === mtime) return hit;
+  let feats = null;
+  try { feats = await extractFeatures(file); } catch { feats = null; }
+  // 基准健康：v133b 实证几何否决器不能做基准体检——真空板高纹理（H2D 金粉颗粒 edge
+  // 13.6%）与有件（X1C brightBlob 26%）在特征上不可分，自动体检误伤 4/5 真空板。
+  // 基准质量靠操作防线：admin 采基准按钮提示「确认板面干净再采」+ 审批台展示照片；
+  // 件在基准里=差分恒 0 恒判空的风险由采基准流程承担（X1C 2026-11-23 脏基准已人工隔离实案）
+  const entry = { mtime, feats, suspicious: false };
+  _featCache.set(printerName, entry);
+  return entry;
+}
+
+/** 全画幅 occupied 否决器：只抓超高置信有件（v133b 校准——复用 legacy 判定会在真机
+ * 空板误报 4/5：H2D 金粉板 edge 13.6%、A1mini 背景 edge 10.3% 都过 occMinEdge 8；
+ * 否决器专属阈值 edge≥15/blob≥25 时 X1C 真有件（blob 26.6%）仍命中、真空板全不误伤） */
+async function occupiedVeto(printerName, jpegPath) {
+  try {
+    const r = await analyzeBedPlateLegacy(printerName, jpegPath);
+    if (r.empty !== false || !r.features) return null;
+    const vetoEdge = Number(process.env.VISUAL_VETO_EDGE || 15);
+    const vetoBlob = Number(process.env.VISUAL_VETO_BLOB || 25);
+    const f = r.features;
+    const strong = (f.edgeDensity >= vetoEdge && f.brightBlob >= vetoBlob * 0.6)
+      || f.brightBlob >= vetoBlob
+      || f.darkBlob >= vetoBlob;
+    return strong ? r : null;
+  } catch { return null; }
+}
+
+// 原 v132 几何实现重命名保留（否决器+无基准回退用）
+const analyzeBedPlateLegacy = analyzeBedPlate;
+
+/**
+ * 主判定入口（接口不变）：有干净基准走差分；无基准/可疑走否决器+灰区。
+ * 差分阈值（pp=百分点）：occupied: edge ≥ base+4 或 blob ≥ base+6 或像素 diff ≥ 4%；
+ * empty: edge ≤ base+2.5 且 blob ≤ base+3 且像素 diff ≤ 1.5（或 null）；其余灰区。
+ */
+async function analyzeBedPlateV2(printerName, jpegPath) {
+  const base = await baselineFeatures(printerName);
+  if (!base || !base.feats || base.suspicious) {
+    // 无干净基准：几何否决器兜底（强有件证据判有件），否则灰区——绝不无基准放行。
+    // （差分路径不跑否决器：几何规则在真机空板误报率高——六机校准 5/6 误判，
+    //  会把差分修复的空板案例全部毁掉；差分本身已是主判据）
+    const veto = await occupiedVeto(printerName, jpegPath);
+    if (veto) return veto;
+    const why = !base ? '无空板基准照' : base.suspicious ? '基准照可疑（疑似有件时误采）' : '基准特征提取失败';
+    return { empty: null, features: { baseline: base ? base.feats : null }, note: `${why}——转人工判定（采基准请在审批台板面确认后操作）` };
+  }
+  let cur;
+  try { cur = await extractFeatures(jpegPath); } catch (err) {
+    return { empty: null, features: {}, note: `特征提取失败：${err.message}——转人工判定` };
+  }
+  let pixelDiff = null;
+  if (hasBaseline(printerName)) {
+    try { pixelDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { pixelDiff = null; }
+  }
+  const dEdge = +(cur.edge - base.feats.edge).toFixed(2);
+  // 亮暗拆独立通道（v133d 校准）：max(bright,dark) 会让「基准的暗背景」与「当前的亮件」
+  // 互相抵消（合成图实证 dBlob +2.52 漏检 24% 白件）——分通道差分互不淹没
+  const dBright = +(cur.bright - base.feats.bright).toFixed(2);
+  const dDark = +(cur.dark - base.feats.dark).toFixed(2);
+  const dAnomaly = +Math.max(dBright, dDark).toFixed(2);
+  const occEdge = Number(process.env.VISUAL_D_EDGE_OCC || 4);
+  const occBlob = Number(process.env.VISUAL_D_BLOB_OCC || 6);
+  const empEdge = Number(process.env.VISUAL_D_EDGE_EMPTY || 2.5);
+  const empBlob = Number(process.env.VISUAL_D_BLOB_EMPTY || 3);
+  let empty = null;
+  // v133c 校准（合成图+真机双验证）：像素 diff 在板高度变化下全图错位爆炸（板低位→高位
+  // 实测 23.7%），**拿掉触发权**——特征差分是唯一主判据（板还是那块板，特征统计稳定）。
+  // pixelDiff 降级为日志警示（判空但像素大变=板位漂移或盲区异物，留观察）。
+  const occupiedHit = dEdge >= occEdge || dBright >= occBlob || dDark >= occBlob;
+  const emptyOk = dEdge <= empEdge && dBright <= empBlob && dDark <= empBlob;
+  if (occupiedHit) empty = false;
+  else if (emptyOk) {
+    empty = true;
+    if (pixelDiff != null && pixelDiff > 8) {
+      console.warn(`[视觉] ${printerName || '?'} 判空但像素 diff ${pixelDiff}%（>8%）——板位漂移或盲区异物，建议人工看一眼快照`);
+    }
+  }
+  const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff };
+  const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/亮块${dBright >= 0 ? '+' : ''}${dBright}/暗块${dDark >= 0 ? '+' : ''}${dDark}`;
+  const note = empty === true
+    ? `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`
+    : empty === false
+      ? `板面有件（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——超出空板基准）`
+      : `灰区（差分 ${dTxt}）——转人工`;
+  // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
+  _logFeatures(printerName, features, empty);
+  return { empty, features, note };
+}
+
+/** 特征样本落盘（v133 拟合数据集，JSONL per printer） */
+function _logFeatures(printerName, features, empty) {
+  try {
+    const dir = process.env.VISUAL_SAMPLES_DIR || path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_samples');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, `${printerName}.features.jsonl`), JSON.stringify({
+      ts: new Date().toISOString(),
+      ...features,
+      verdict: empty === true ? 'empty' : empty === false ? 'occupied' : 'uncertain',
+    }) + '\n');
+  } catch { /* 不阻塞主流程 */ }
+}
+
+module.exports = { compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures, saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX };

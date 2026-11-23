@@ -1,0 +1,208 @@
+// v132 external 闸视觉放行 + 多特征拟合判定单测（2026-11-23 曼波令
+// 「板子的高度是不固定的，要做多特征拟合识别干净板面」）：
+// ①releaseExternalVisual 全分支（无闸/非 external 闸/拍照失败/板空放行/有件保持/灰区转人工）
+// ②analyzeBedPlate 合成图：板面 ROI 定位 + 边缘/异物块/纹理特征区分空板 vs 有件
+const os = require('os');
+const path = require('path');
+process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-extr-res-${process.pid}.json`);
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-extr-up-${process.pid}`);
+process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-extr-ds-${process.pid}.json`);
+process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-extr-qb-${process.pid}.json`);
+process.env.QUIET_HOURS_DISABLED = '1';
+process.env.BOT_WEBHOOK_URL = '';
+process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-extr-auth-${process.pid}.json`);
+process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-extr-rules-${process.pid}.json`);
+process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-extr-sug-${process.pid}.json`);
+process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-extr-train-${process.pid}.json`);
+process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-extr-trainfiles-${process.pid}`);
+process.env.PRINTER_SNAPSHOTS_DIR = path.join(os.tmpdir(), `bambu-test-extr-snap-${process.pid}`);
+process.env.PRINTER_HOSTS = '';
+process.env.PRINTER_ACCESS_CODES = '';
+process.env.PRINTER_SERIALS = '';
+process.env.PRINTER_NAMES = '';
+process.env.PRINTER_MODELS = '';
+
+const assert = require('assert');
+const fs = require('fs');
+
+let pass = 0;
+let fail = 0;
+const checks = [];
+function check(name, fn) { checks.push([name, fn]); }
+
+/** 合成板面照：灰板（带 PEI 纹理噪声）+ 可选件（白色矩形/黑色矩形，随机偏移轮廓） */
+async function synthBed(file, opts = {}) {
+  const Jimp = require('jimp');
+  const W = 640, H = 480;
+  const img = new Jimp(W, H, 0x303030ff); // 上部机舱暗背景
+  // 板面（占下半，位置/大小可变——模拟板高度不固定）
+  const bedTop = opts.bedTop != null ? opts.bedTop : Math.floor(H * 0.5);
+  const bedX0 = opts.bedX0 != null ? opts.bedX0 : 40;
+  const bedX1 = opts.bedX1 != null ? opts.bedX1 : W - 40;
+  const bedGray = opts.bedGray != null ? opts.bedGray : 120;
+  for (let y = bedTop; y < H; y++) {
+    for (let x = bedX0; x < bedX1; x++) {
+      // PEI 纹理噪声（±6）
+      const n = ((x * 7 + y * 13) % 12) - 6;
+      const g = bedGray + n;
+      img.setPixelColor(Jimp.rgbaToInt(g, g, g - 20, 255), x, y); // 金色 PEI 暖色差 R-B=20（H2D 实测 ~31）
+    }
+  }
+  // 件（板面上矩形，带轮廓噪声——模拟打印件）
+  if (opts.parts) {
+    for (const pt of opts.parts) {
+      for (let y = pt.y; y < pt.y + pt.h; y++) {
+        for (let x = pt.x; x < pt.x + pt.w; x++) {
+          if (y >= bedTop && y < H && x >= bedX0 && x < bedX1) {
+            const edge = x === pt.x || x === pt.x + pt.w - 1 || y === pt.y || y === pt.y + pt.h - 1;
+            const g = edge ? 40 : pt.gray; // 深色轮廓+件体
+            img.setPixelColor(Jimp.rgbaToInt(g, g, g, 255), x, y);
+          }
+        }
+      }
+    }
+  }
+  await img.writeAsync(file);
+  return file;
+}
+
+async function main() {
+  const dispatcher = require('../src/services/dispatcher');
+  const ve = require('../src/services/visualEvidence');
+
+  // 摄像头快照桩：返回预生成的合成照
+  let snapFile = null;
+  let snapFail = false;
+  const snapCache = require.resolve('../src/services/cameraSnapshots');
+  require(snapCache);
+  require.cache[snapCache].exports.snapshot = async () => (snapFail ? { ok: false, error: 'stub-fail' } : { ok: true, path: snapFile });
+  // 视觉判定桩（releaseExternalVisual 流程测试用；analyzeBedPlate 本体测试不走桩）
+  const veCache = require.resolve('../src/services/visualEvidence');
+  require(veCache);
+  const realAnalyze = ve.analyzeBedPlate;
+  let verdictStub = null;
+  require.cache[veCache].exports = {
+    ...ve,
+    analyzeBedPlate: async (...args) => (verdictStub ? verdictStub(...args) : realAnalyze(...args)),
+  };
+
+  const tmp = os.tmpdir();
+
+  // ============ analyzeBedPlate v133 特征基线差分（合成图，板高度可变） ============
+  check('差分：空板基准采集后，同构空板（板高位=板高度不固定锚）→ 判板空', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const baseF = await synthBed(path.join(tmp, `v133-base-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.55) });
+    ve2.saveBaseline('TEST-A', fs.readFileSync(baseF)); // 基准=板低位空板
+    const curF = await synthBed(path.join(tmp, `v133-cur-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.28) });
+    const r = await ve2.analyzeBedPlate('TEST-A', curF);
+    assert.strictEqual(r.empty, true, `板位漂移空板误判：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
+  check('差分：基准空板 vs 白件照 → 判有件（特征骤增）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const occF = await synthBed(path.join(tmp, `v133-occ-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.5),
+      // 现实件尺寸（X1C 白 PETG 实照比例）：中小件+大板位漂移是特征法已知灰区边界
+      //（背景占比漂移淹没件信号）——靠 5min 自动轮询重拍+人工兜底，不算漏检
+      parts: [{ x: 220, y: 280, w: 200, h: 160, gray: 235 }],
+    });
+    const r = await ve2.analyzeBedPlate('TEST-A', occF);
+    assert.strictEqual(r.empty, false, `白件漏检：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
+  check('差分：基准空板 vs 黑件照 → 判有件（暗块特征）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const blkF = await synthBed(path.join(tmp, `v133-blk-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.55),
+      parts: [{ x: 200, y: 380, w: 150, h: 80, gray: 30 }],
+    });
+    const r = await ve2.analyzeBedPlate('TEST-A', blkF);
+    assert.strictEqual(r.empty, false, `黑件漏检：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
+  check('无基准：空板照 → 绝不放行（灰区或保守有件，安全语义锚）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const f = await synthBed(path.join(tmp, `v133-nobase-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.55) });
+    const r = await ve2.analyzeBedPlate('TEST-NOBASE', f);
+    // v133b：合成图暗背景占比高会触发否决器保守误报「有件」（真机已验证只抓真件）——
+    // 无基准路径的安全底线=绝不 empty:true 自动放行
+    assert.notStrictEqual(r.empty, true, `无基准竟放行：${r.note}`);
+  });
+
+  check('无基准+强有件证据 → 几何否决器判有件（安全拒绝不放行）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const f = await synthBed(path.join(tmp, `v133-veto-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.5),
+      parts: [{ x: 200, y: 280, w: 200, h: 160, gray: 235 }], // 大白件（blob 高）
+    });
+    const r = await ve2.analyzeBedPlate('TEST-NOBASE2', f);
+    assert.strictEqual(r.empty, false, `强有件证据未被否决器抓住：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
+  // ============ releaseExternalVisual 流程 ============
+  check('无闸 → held:false', async () => {
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.held, false);
+    assert.ok(r.error && r.error.includes('无取件闸'));
+  });
+
+  check('非 external 闸（有预约单）→ 拒绝并指路单据流程', async () => {
+    dispatcher.receiptHold.set(21, 'R-EXT-V-1');
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.held, true);
+    assert.ok(String(r.error).includes('非机端直打闸'), `error=${r.error}`);
+    dispatcher.receiptHold.delete(21);
+  });
+
+  check('拍照失败 → 闸保持转人工（fail-closed）', async () => {
+    dispatcher.receiptHold.set(21, 'external-testa');
+    snapFail = true;
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.held, true, '闸保持');
+    assert.strictEqual(r.judged, false);
+    assert.ok(dispatcher.receiptHold.has(21), '闸未被误摘');
+    snapFail = false;
+    dispatcher.receiptHold.delete(21);
+  });
+
+  check('板空 → 自动放行（releaseHold 语义+闸清）', async () => {
+    dispatcher.receiptHold.set(21, 'external-testb');
+    verdictStub = async () => ({ empty: true, features: {}, note: '干净板面（stub）' });
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.released, true, '板空放行');
+    assert.strictEqual(dispatcher.receiptHold.has(21), false, '闸清');
+    assert.ok(!dispatcher.externalBusy.has(21), 'externalBusy 同步清（v131b 摘闸路径）');
+    verdictStub = null;
+  });
+
+  check('板上有件 → 闸保持+判定详情', async () => {
+    dispatcher.receiptHold.set(21, 'external-testc');
+    verdictStub = async () => ({ empty: false, features: {}, note: '板面有件（stub）' });
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.held, true, '闸保持');
+    assert.strictEqual(r.judged, true);
+    assert.ok(String(r.error).includes('有件'), `error=${r.error}`);
+    assert.ok(dispatcher.receiptHold.has(21), '闸未被误摘');
+    verdictStub = null;
+    dispatcher.receiptHold.delete(21);
+  });
+
+  check('灰区 → 闸保持转人工', async () => {
+    dispatcher.receiptHold.set(21, 'external-testd');
+    verdictStub = async () => ({ empty: null, features: {}, note: '灰区（stub）' });
+    const r = await dispatcher.releaseExternalVisual(21, '测试员');
+    assert.strictEqual(r.held, true);
+    assert.ok(String(r.error).includes('灰区'), `error=${r.error}`);
+    assert.ok(dispatcher.receiptHold.has(21), '闸保持');
+    verdictStub = null;
+    dispatcher.receiptHold.delete(21);
+  });
+
+  for (const [name, fn] of checks) {
+    try { await fn(); console.log(`✓ ${name}`); pass++; }
+    catch (err) { console.error(`✗ ${name}\n  ${err.message}`); fail++; }
+  }
+  console.log(`\nexternal 闸视觉放行+多特征判定单测: ${pass} 通过 / ${fail} 失败`);
+  if (fail) process.exit(1);
+}
+main().catch((err) => { console.error(err); process.exit(1); });

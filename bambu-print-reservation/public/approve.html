@@ -274,10 +274,47 @@ function renderQueuePool(qd, records) {
   });
   // v126：视觉待办即使无排队单也要出（闸保持单不在队列段）——无排队单时藏列表段但保住卡片
   const pendCount = renderVisualPending(qd, records);
-  if (!rows.length && !pendCount) { card.style.display = 'none'; return; }
+  // v132 external 闸待办（机端直打件）：无对应预约单——「确认取件」按钮走不通，
+  // 走「📸 视觉放行」（拍板面→多特征拟合判定→板空自动放行/有件保持）
+  const externalHolds = (qd && qd.receiptHold || []).filter((h) => String(h.recordId || '').startsWith('external-'));
+  let extHtml = '';
+  if (externalHolds.length) {
+    const items = externalHolds.map((h) => {
+      const pr = printers.find((p) => String(p.id) === String(h.printerId)) || {};
+      return `<div class="qitem"><div class="qhead"><b>🔧 ${esc(pr.name || `机 ${h.printerId}`)} 机端直打件待确认</b></div>
+      <div class="qline"><span class="lbl">状态</span>机端直打任务结束，板面待人工确认（无预约单，走视觉放行）</div>
+      <div class="actions"><button class="mini primary" onclick="externalVisualRelease(${Number(h.printerId)}, '${esc(pr.name || '')}')">📸 拍板面判定放行</button></div>
+      <div class="qline" id="ext-verdict-${Number(h.printerId)}" style="color:var(--sub)"></div></div>`;
+    }).join('');
+    extHtml = `<div class="qhead" style="margin-top:14px"><b>🔧 机端直打待办</b> <span class="sub">（${externalHolds.length} 台）</span></div>${items}`;
+  }
+  if (!rows.length && !pendCount && !externalHolds.length) { card.style.display = 'none'; return; }
   card.style.display = 'block';
   $('queuePoolList').style.display = rows.length ? 'block' : 'none';
   if (rows.length) $('queuePoolCount').textContent = `（${rows.length} 单排队 · 机子释放/取件放行/存储恢复后自动开打）`;
+  // external 闸卡片挂载（排队池列表后）
+  const extHost = $('externalHoldHost') || (() => {
+    const d = document.createElement('div');
+    d.id = 'externalHoldHost';
+    $('queuePoolList').parentNode.appendChild(d);
+    return d;
+  })();
+  extHost.innerHTML = extHtml;
+}
+
+/** v132 external 闸视觉放行（曼波令多特征拟合）：拍板面→判定→板空自动放行/有件保持 */
+async function externalVisualRelease(printerId, printerName) {
+  if (!confirm(`拍 ${printerName || '该机'} 当前板面做多特征判定？\n板空=自动放行队列；有件/灰区=闸保持。`)) return;
+  try {
+    const r = await fetch(`/api/dispatch/external/visual-release`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ printerId }),
+    });
+    const d = await r.json();
+    const slot = $(`ext-verdict-${printerId}`);
+    if (slot) slot.innerHTML = esc(d.error || (d.released ? '✅ 板面干净——已放行队列' : d.verdict ? `判定：${d.verdict.note}` : d.judged === false ? '判定未完成' : ''));
+    loadAll(); // 刷新闸/队列
+  } catch (err) { alert(`视觉放行失败：${err.message}`); }
 }
 
 /**
