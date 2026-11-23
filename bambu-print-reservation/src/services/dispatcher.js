@@ -331,6 +331,26 @@ function storeSafe(fn, label) {
   }
 }
 
+/**
+ * 给指定用户发飞书私信（v134 曼波令「点了取件但事实上没取的人也发个警告——
+ * 是取件人不是打印人」）：userId 是本系统 authStore 用户 id。未绑定飞书/用户不存在
+ * 静默跳过（页面/plaza 可见）。fire-and-forget 永不阻塞主流程。
+ */
+function notifyUserDm(userId, text, label = 'dm-user') {
+  setImmediate(() => {
+    try {
+      const user = require('./authStore').getUserById(userId);
+      const openId = user && user.feishuOpenId;
+      if (!openId) return;
+      const { sendTextToUser } = require('../feishu/bot');
+      sendTextToUser(openId, `${text}\n—— 打印预约机器人`).catch((err) =>
+        console.warn(`[DM] ${label} 发送失败:`, err.message));
+    } catch (err) {
+      console.warn(`[DM] ${label} 组装失败:`, err.message);
+    }
+  });
+}
+
 // ============================================================
 // 队列/打印中状态持久化（2026-09-13 口径：重启不丢队列）
 // 文件放项目外数据目录（DISPATCH_STATE_FILE，默认项目根 .dispatch-state.json），
@@ -520,15 +540,9 @@ class Dispatcher {
       }, 5 * 60 * 1000);
       setTimeout(() => { this.sweepExternalVisualWatch().catch((err) => console.error('[分发] external 闸视觉轮询首轮失败:', err.message)); }, 120 * 1000);
     }
-    // v128 视觉轮询（曼波令「每15分钟读一次画面」）：auto-pickup 持闸机板面 diff →
-    // 更新 visualClear → 与门（visual AND manual）双满足自动开打；样本落 diffLog
-    if (!this.visualWatchTimer) {
-      this.visualWatchTimer = setInterval(() => {
-        this.visualWatch().catch((err) => console.error('[分发] 视觉轮询失败:', err.message));
-      }, 15 * 60 * 1000);
-      // 首轮延迟 90s（等机队 MQTT 连接稳定后再拍第一轮）
-      setTimeout(() => { this.visualWatch().catch((err) => console.error('[分发] 视觉轮询首轮失败:', err.message)); }, 90 * 1000);
-    }
+    // v134：v128 visualWatch 定时器退役——releaseGate 从未有写入点（核查两代实锤），
+    // visualWatch 遍历空 Map 空转；其职责（持闸机自动视觉判定）已由 v133 external 轮询
+    // + v134 sweepVisualPending 2min 首拍不限次重判全面接管。方法本体保留（测试引用）
     // 队列兜底推进（2026-10-16 曼波真单卡滞修复）：事件驱动的匹配在「状态恢复但事件缺失」
     // （FAILED→IDLE 恢复、重连后首报文、报文丢包）下会静默停摆——队列非空时每分钟补一轮；
     // 匹配侧有串行闸与多重门控，空转只读无副作用
@@ -2233,14 +2247,23 @@ class Dispatcher {
       pending.confirmSnap = snap.path;
       if (ve.hasBaseline(printerName)) {
         try {
-          const verdict = await ve.compareWithBaseline(printerName, snap.path);
-          pending.diffPct = verdict.diffPct;
+          // v134（曼波令「主动放行是主力」）：多特征差分为主判据（compareWithBaseline
+          // 像素 diff 只作 cautious 旁证）；差分失败退回像素判定
+          let verdict = null;
+          try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+          if (!verdict || verdict.empty === null) {
+            verdict = await ve.compareWithBaseline(printerName, snap.path);
+          }
+          pending.diffPct = (verdict.features && verdict.features.pixelDiff) ?? verdict.diffPct;
           pending.note = verdict.note;
-          if (verdict.empty === true) {
-            // 或门视觉分支：确认即判板空 → 即时放行（不等 15 分钟轮询）
-            release(`视觉判板空 diff ${verdict.diffPct}%`);
+          if (verdict.empty === true && verdict.cautious) {
+            // 判空但像素大变（板位漂移/盲区异物）：不直摘——进待核由自动轮询二连确认
+            console.warn(`[分发] 确认即判 cautious：${recordId}（${verdict.note}）——进视觉待核二连确认`);
+          } else if (verdict.empty === true) {
+            // 或门视觉分支：确认即判板空 → 即时放行（程序自主，不等轮询）
+            release(`视觉判板空 ${verdict.note.replace(/^板空（|）$/g, '')}`);
             try { ve.saveBaseline(printerName, fs.readFileSync(snap.path)); } catch { /* 自校准失败不阻塞 */ }
-            plaza.append({ event: '视觉取件确认', title: `${printerName} 确认取件时板面已空（diff ${verdict.diffPct}%）——队列自动继续` });
+            plaza.append({ event: '视觉取件确认', title: `${printerName} 确认取件时板面判定干净（特征差分）——队列自动继续` });
             return { held: true, printerId, queueResumed: true, visualPending: false };
           }
           pending.occupied = verdict.empty === false; // false=有件；null=灰区不提醒只待核
@@ -2259,6 +2282,15 @@ class Dispatcher {
       // 「确认了但没取」第一现场（H2D 11-22 实案）：即时 DM 申请人
       storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
         `📦 取件核对未通过：${printerName} 板面经摄像头判定**还有件未取**——请取件后重新点确认（reviewer 也会在审批台复核）。`), 'visual-confirm');
+      // v134（曼波令「点了取件但事实上没取，警告的是取件人不是打印人」）：警告确认人
+      // ——确认动作是他点的，要么没看板要么顺手乱点；单据回执人如实记录
+      const rec = reservationStore.get(recordId);
+      const ackUserId = rec && rec.receipt && rec.receipt.byId;
+      if (ackUserId) {
+        notifyUserDm(ackUserId,
+          `⚠️ 取件确认警告：你在 ${printerName} 上点了「确认取件」（单 ${recordId}），但摄像头判定板面**还有件未取走**——请确认你是否真的取到了自己的件；如未取，请到机器旁取件后重新确认。误点确认会让后面排队的人误以为可以开打。`, 'visual-ack-warn');
+        console.warn(`[分发] 取件人警告 DM：${recordId} 确认人 userId=${ackUserId}（板面有件）`);
+      }
     }
     this.visualPending.set(recordId, pending);
     this.persistState();
@@ -2420,10 +2452,14 @@ class Dispatcher {
     for (const [recordId, p] of [...this.visualPending.entries()]) {
       const age = now - p.at;
       const remindCount = p.remindCount || 0;
-      // v127 自动重拍重判（曼波令自动化链路）：30 分钟重拍板面 → 重新 diff →
-      // 判「板空」则自动摘闸放行；仍「有件」才 DM 提醒（最多 3 次）
-      if (age > 30 * 60 * 1000 && remindCount < 3 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
-        p.remindCount = remindCount + 1;
+      // v127 自动重拍重判（曼波令自动化链路）：30 分钟重拍板面 → 重新判定 →
+      // 判「板空」则自动摘闸放行；仍「有件」才 DM 提醒。
+      // v134（曼波令「程序自动识别并通知放行」「视觉主动放行是主力」）：①重判**不限次**
+      // ——DM 提醒保留 3 次上限（remindCount 满后不再发私信但继续重拍，板空即放行）；
+      // ②确认后 **2 分钟即首拍**（30 分钟太钝——确认动作本身就该立刻被程序复核）
+      const dmCapped = remindCount >= 3;
+      if (age > 2 * 60 * 1000 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
+        if (!dmCapped) p.remindCount = remindCount + 1;
         p.lastRemindAt = now;
         const fleetState = printerManager.getApiStates().find((x) => String(x.id) === String(p.printerId)) || {};
         const client = printerManager.getClient(p.printerId);
@@ -2436,6 +2472,19 @@ class Dispatcher {
           const ve = require('./visualEvidence');
           let verdict = null;
           try { verdict = await ve.compareWithBaseline(p.printerName, r.path); } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
+          // v134：R 系闸重判接多特征差分（compareWithBaseline 只看像素 diff——板位漂移
+          // 会误判有件把自动放行锁死；analyzeBedPlate 差分才是主判据，像素仅旁证）
+          if (p.printerName && ve.hasBaseline(p.printerName)) {
+            try {
+              const v2 = await ve.analyzeBedPlate(p.printerName, r.path);
+              if (v2.empty !== null) verdict = { ...v2, diffPct: (v2.features && v2.features.pixelDiff) ?? verdict.diffPct };
+            } catch { /* 差分失败退回像素判定 */ }
+          }
+          if (verdict.empty === true && verdict.cautious) {
+            // cautious（判空但像素大变）：不计放行，保留待核下轮重验（自动轮询天然二连）
+            console.warn(`[分发] 视觉重判 cautious：${recordId}（${verdict.note}）——保留待核，下轮重验`);
+            return;
+          }
           if (verdict.empty === true) {
             // 板空：自动摘闸放行 + 基准照自校准
             this.receiptHold.delete(p.printerId);
@@ -2449,9 +2498,18 @@ class Dispatcher {
             console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，基准照已更新`);
             plaza.append({ event: '视觉取件确认', title: `${p.printerName} 板面已确认取走——滞留单自动放行` });
           } else if (verdict.empty === false) {
-            console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）——DM 提醒申请人（第 ${p.remindCount} 次）`);
-            storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
-              `📦 取件提醒：${p.printerName} 上的打印件（${recordId}）经摄像头复查**还在板上**（已提醒 ${p.remindCount}/3 次）——请尽快取件，板上件会影响后续打印。`), 'visual-auto');
+            console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）${dmCapped ? '（DM 已达上限，继续重判盯梢）' : `——DM 提醒申请人（第 ${p.remindCount} 次）`}`);
+            if (!dmCapped) {
+              storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+                `📦 取件提醒：${p.printerName} 上的打印件（${recordId}）经摄像头复查**还在板上**（已提醒 ${p.remindCount}/3 次）——请尽快取件，板上件会影响后续打印。`), 'visual-auto');
+            }
+            // v134（曼波令）：复查仍有件=确认人当初点的确认与事实不符——再次警告确认人
+            const recAck = reservationStore.get(recordId);
+            const ackId = recAck && recAck.receipt && recAck.receipt.byId;
+            if (ackId && p.remindCount === 1) { // 第 1 次复查警告一次即可（后续提醒走申请人）
+              notifyUserDm(ackId,
+                `⚠️ 取件确认警告：你确认过的 ${p.printerName} 单 ${recordId}，摄像头复查**板上还有件**——请回机器旁核实（若件不是你的/已取走请忽略本提醒，reviewer 会人工复核）。`, 'visual-ack-warn');
+            }
           } else {
             console.warn(`[分发] 视觉重判灰区：${recordId}（${verdict.note}）——保持人工判定`);
           }
@@ -2576,6 +2634,12 @@ class Dispatcher {
         console.log(`[视觉轮询] ${printerName} 判定完成：empty=${verdict.empty}`);
         st.lastVerdictAt = Date.now();
         if (verdict.empty === true) {
+          // v134 cautious（曼波令「主动放行是主力，程序自己处理」）：判空但像素大变
+          // （板位漂移/盲区异物）——该帧不计入 streak，下轮重新累计（天然二连确认）
+          if (verdict.cautious) {
+            console.warn(`[视觉轮询] ${printerName} 判空但 cautious（${verdict.note}）——本帧不计入放行计数，下轮重验`);
+            continue;
+          }
           st.streak += 1;
           console.log(`[视觉轮询] ${printerName} 板空（${verdict.note}）——连续第 ${st.streak} 次${st.streak >= 2 ? '，达阈值自动放行' : '，再确认一次即放行'}`);
           if (st.streak >= 2) {
@@ -2877,6 +2941,7 @@ const dispatcher = new Dispatcher();
 
 module.exports = dispatcher;
 module.exports.sendFailureReport = sendFailureReport; // v116 单测/人工触发口
+module.exports.notifyUserDm = notifyUserDm; // v134 取件人警告 DM
 module.exports.setQueueUrgent = dispatcher.setQueueUrgent.bind(dispatcher); // v125 排队池置顶
 module.exports.colorDistance = colorDistance;
 module.exports.materialMatch = materialMatch;

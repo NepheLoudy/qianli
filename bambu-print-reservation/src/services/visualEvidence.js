@@ -443,14 +443,19 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   let empty = null;
   // v133c 校准（合成图+真机双验证）：像素 diff 在板高度变化下全图错位爆炸（板低位→高位
   // 实测 23.7%），**拿掉触发权**——特征差分是唯一主判据（板还是那块板，特征统计稳定）。
-  // pixelDiff 降级为日志警示（判空但像素大变=板位漂移或盲区异物，留观察）。
+  // v134 曼波令「视觉主动放行是主力，程序自己处理」：判空但像素大变（>8%）=板位漂移
+  // 或盲区异物——降级为「保守放行」：empty=true 但标 cautious，调用方首拍后需要二连
+  // 确认（自动轮询天然做二连），不做仅凭此帧的摘闸。日志保留。
   const occupiedHit = dEdge >= occEdge || dBright >= occBlob || dDark >= occBlob;
   const emptyOk = dEdge <= empEdge && dBright <= empBlob && dDark <= empBlob;
-  if (occupiedHit) empty = false;
-  else if (emptyOk) {
+  let cautious = false;
+  if (occupiedHit) {
+    empty = false;
+  } else if (emptyOk) {
     empty = true;
     if (pixelDiff != null && pixelDiff > 8) {
-      console.warn(`[视觉] ${printerName || '?'} 判空但像素 diff ${pixelDiff}%（>8%）——板位漂移或盲区异物，建议人工看一眼快照`);
+      cautious = true;
+      console.warn(`[视觉] ${printerName || '?'} 判空但像素 diff ${pixelDiff}%（>8%）——cautious（二连确认要求）`);
     }
   }
   const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff };
@@ -462,7 +467,7 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
-  return { empty, features, note };
+  return { empty, features, note, cautious };
 }
 
 /** 特征样本落盘（v133 拟合数据集，JSONL per printer） */

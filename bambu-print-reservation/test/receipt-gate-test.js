@@ -135,6 +135,32 @@ async function main() {
     assert.ok(after.history.some((h) => /视觉核对判定已取走/.test(h.note || '')), 'history 落视觉判定轨迹');
   }]);
 
+  checks.push(['v134 取件人警告：确认时判有件 → DM 警告确认人（receipt.byId）而非仅申请人', async () => {
+    // 用户 A 确认取件（回执落 byId）→ 判有件 → notifyUserDm 应命中 A 的 openId
+    const authStore = require('../src/services/authStore');
+    const user = authStore.register({ username: 'ackwarn', password: 'test-pass-123', displayName: '确认人甲' });
+    authStore.setFeishuOpenId(user.id, 'ou_test-ackwarn-openid');
+    const sent = [];
+    const botCache = require.resolve('../src/feishu/bot');
+    require(botCache);
+    require.cache[botCache].exports.sendTextToUser = async (openId, text) => { sent.push({ openId, text }); return {}; };
+    const rec = store.create({ applicant: '申请人乙', fileName: 'w.3mf', filePath: '/tmp/w.3mf', selection: { temp_class: 't50' }, submittedBy: null });
+    for (const st of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, st, `流转→${st}`);
+    store.acknowledgeReceipt(rec.id, { displayName: '确认人甲', id: user.id }); // 回执落 byId
+    dispatcher.receiptHold.set('p1', rec.id);
+    snapResult = { ok: true, path: confirmFile };
+    visualImpl.compareWithBaseline = async () => ({ empty: false, diffPct: 20, note: '有件' });
+    const ack = await dispatcher.acknowledgeReceipt(rec.id);
+    assert.strictEqual(ack.visualPending, true);
+    await new Promise((r) => setTimeout(r, 80)); // notifyUserDm setImmediate 异步
+    const warn = sent.find((s) => s.openId === 'ou_test-ackwarn-openid');
+    assert.ok(warn, '确认人收到警告 DM');
+    assert.ok(/取件确认警告/.test(warn.text), `text=${warn.text.slice(0, 60)}`);
+    assert.ok(/还有件未取走/.test(warn.text), '警告内容含板面有件事实');
+    dispatcher.visualPending.delete(rec.id);
+    dispatcher.receiptHold.delete('p1');
+  }]);
+
   checks.push(['回执：幂等再回执 held:false', async () => {
     dispatcher.receiptHold.set('p1', 'R-RT-1');
     const ack1 = await dispatcher.acknowledgeReceipt('R-RT-1', { skipVisual: true });
