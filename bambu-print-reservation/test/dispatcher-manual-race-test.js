@@ -110,12 +110,11 @@ function taskOf(rid, appNo) {
   check('第二路 dispatch 抛「正在有任务分发中」', secondErr.includes('正在有任务分发中'), secondErr);
   check('被拒任务未离开队列（重试由后续触发）', !dispatcher.queue.some((t) => t.recordId === 'rC'));
 
-  console.log('\n== 3. manualDispatch 分发中判定 ==');
-  let manualErr = '';
-  try {
-    await dispatcher.manualDispatch('rB', 'P1');
-  } catch (err) { manualErr = err.message; }
-  check('manualDispatch 抛「正在有任务分发中」', manualErr.includes('正在有任务分发中'), manualErr);
+  console.log('\n== 3. manualDispatch 分发中判定（v136：入队列排队而非拒绝） ==');
+  const manualOut = await dispatcher.manualDispatch('rB', 'P1').catch((err) => ({ error: err.message }));
+  check('manualDispatch 分发中→入队列排队（queued 标记）', manualOut.queued === true, JSON.stringify(manualOut));
+  check('排队任务入队（闸释放后自动开打）', dispatcher.queue.some((t) => t.recordId === 'rB'),
+    JSON.stringify(dispatcher.queue.map((t) => t.recordId)));
 
   console.log('\n== 4. 链路完成：闸门释放，排队任务继续分发 ==');
   downloadGate.resolve(Buffer.from('file'));

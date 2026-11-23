@@ -2820,11 +2820,10 @@ class Dispatcher {
       (p) => p.name === printerName || String(p.id) === String(printerName)
     );
     if (!printer) throw new Error(`未找到打印机「${printerName}」`);
-    // 审查修复（v62）：回执闸对人工直发同样生效——自动匹配把闸当硬条件，人工绕过
-    // 会让新件打在未清板的板上（防撞板目的落空）；确要强发先 release 取件闸
-    if (this.receiptHold.has(printer.id)) {
-      throw new Error(`「${printer.name}」正在等待上一单的取件回执（回执闸挂起）——请先在页面确认取件或手工放行，再人工直发`);
-    }
+    // v136（P1S 006 放弃池恢复实案）：入口闸检查撤除——回执闸/打印中不再拒绝人工指定，
+    // 统一走后半段「入队列排队」分支（闸摘自动开打）。防撞板语义不丢：排队单不会绕过
+    // 闸直接打（matchPrinter 候选过滤仍挡持闸机），只是不再让人工恢复卡死在时序尴尬里
+    // 审查修复（v62）原语义保留在：自动匹配层闸硬条件 + v136 排队分支文案
 
     let task = this.queue.find((t) => t.recordId === recordId || t.applicationNo === recordId);
     let fromGivenUp = false;
@@ -2912,15 +2911,27 @@ class Dispatcher {
     }
 
     // 防覆盖在打任务：人工分发不走 matching 串行段，直接 dispatch 会顶掉 printing 映射，
-    // 原任务永远无法写「已完成/失败」；分发中（下载/上传 await 链）同样不可指定（2026-09-13 竞态修复）
+    // 原任务永远无法写「已完成/失败」；分发中（下载/上传 await 链）同样不可指定（2026-09-13 竞态修复）。
+    // v136（P1S 006 实案）：目标机「打印中/持闸/分发中」不再拒绝——入队列走 v113 排队语义
+    //（打印中排队/持闸排队：闸摘或打完自动接续），放弃池恢复不再因时序尴尬被挡
     const busyTask = this.printing.get(printer.id);
-    if (busyTask) {
-      throw new Error(
-        `${printer.name} 正在打印「${busyTask.applicationNo || busyTask.fileName || busyTask.recordId}」，请等其完成后再指定`
-      );
-    }
-    if (this.dispatching.has(printer.id)) {
-      throw new Error(`${printer.name} 正在有任务分发中（文件下载/上传），请稍候再试`);
+    const holdPending = this.receiptHold.has(printer.id);
+    const dispatchingNow = this.dispatching.has(printer.id);
+    if (busyTask || holdPending || dispatchingNow) {
+      const why = busyTask
+        ? `正在打印「${busyTask.applicationNo || busyTask.fileName || busyTask.recordId}」`
+        : holdPending
+          ? '等待上一单取件确认（回执闸挂起）'
+          : '正在分发中（文件上传）';
+      this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
+      if (fromGivenUp) this.givenUp.delete(task.recordId);
+      task.dispatchRetries = 0;
+      task.assignedPrinter = printer.name; // 指定即权威：只等这台
+      if (!this.queue.some((t) => t.recordId === task.recordId)) this.queue.push(task);
+      this.persistState();
+      this.trigger('queue-sweep');
+      console.log(`[分发] ${task.applicationNo || task.recordId} 人工指定 ${printer.name}（${why}）——入队列排队，闸摘/打完自动开打`);
+      return { manualOnly: false, queued: true, message: `${printer.name} ${why}——${task.applicationNo || task.recordId} 已入队列排队，闸摘/打印完成自动开打` };
     }
 
     this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
