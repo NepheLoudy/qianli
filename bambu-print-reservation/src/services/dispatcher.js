@@ -2558,6 +2558,7 @@ class Dispatcher {
       try {
         const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
         const printerName = fleetState.name || `printer=${pid}`;
+        console.log(`[视觉轮询] ${printerName} 开始拍板面…`);
         let snap = null;
         try {
           snap = await require('./cameraSnapshots').snapshot(
@@ -2566,11 +2567,13 @@ class Dispatcher {
             printerManager.getClient(pid),
           );
         } catch (err) { snap = { ok: false, error: err.message }; }
+        console.log(`[视觉轮询] ${printerName} 拍照${snap.ok ? `完成 ${snap.path}` : `失败：${snap.error}`}`);
         if (!snap.ok) {
           console.warn(`[视觉轮询] ${printerName} external 闸抽帧失败：${snap.error}——下轮再试`);
           continue;
         }
         const verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
+        console.log(`[视觉轮询] ${printerName} 判定完成：empty=${verdict.empty}`);
         st.lastVerdictAt = Date.now();
         if (verdict.empty === true) {
           st.streak += 1;
