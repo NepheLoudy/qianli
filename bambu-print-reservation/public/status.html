@@ -809,6 +809,132 @@ function hydrateVitals(printers) {
     .catch(() => { /* 历史拉取失败静默——下一轮再试，本地点还在 */ });
 }
 
+// ---------- v135 当前件切片预览（曼波令「切片图像预览也要在状态页看到」） ----------
+// 数据源 /api/printers/:id/job-preview（reviewer+）：缩略图（3mf plate png）+ 层截面滑杆
+// （复用审批台同款渲染：bounds 定标+Y 翻转+网格）。按机缓存（文件不变不重拉）；
+// 5s 重渲染只更新滑杆位置标注，canvas 不重绘（滑杆拖动才重画）
+const __jobPrevCache = new Map(); // printerId → {meta, at, thumbLoaded, userLayer}
+
+function jobPreviewCell(p) {
+  return `<div class="jobprev" id="jobprev-${p.id}">
+    <div class="detail" style="margin:2px 0 4px">📋 当前件切片预览 <span id="jpMeta${p.id}">加载中…</span></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start">
+      <div id="jpThumb${p.id}" style="width:150px;height:150px;background:#0c1016;border:1px solid var(--line2);border-radius:4px;display:flex;align-items:center;justify-content:center"><span class="detail">…</span></div>
+      <div style="flex:1;min-width:220px">
+        <canvas id="jpCanvas${p.id}" width="320" height="240" style="width:100%;height:auto;display:block;background:#0c1016;border:1px solid var(--line2);border-radius:4px"></canvas>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:4px">
+          <span class="detail" style="white-space:nowrap">层</span>
+          <input type="range" id="jpLayer${p.id}" min="0" max="0" value="0" style="flex:1" disabled>
+          <span class="detail" id="jpLabel${p.id}" style="white-space:nowrap;font-family:var(--mono)"></span>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** 渲染单层截面（gcode mm 坐标 → canvas；bounds 定标 + Y 翻转 + 10mm 网格） */
+function drawJobLayer(p, meta, i, segs) {
+  const cv = document.getElementById(`jpCanvas${p.id}`);
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const pad = 12;
+  const [x0, y0, x1, y1] = meta.bounds || [0, 0, 256, 256];
+  const sx = (cv.width - pad * 2) / Math.max(1, x1 - x0);
+  const sy = (cv.height - pad * 2) / Math.max(1, y1 - y0);
+  const s = Math.min(sx, sy);
+  const ox = pad + (cv.width - pad * 2 - (x1 - x0) * s) / 2;
+  const oy = pad + (cv.height - pad * 2 - (y1 - y0) * s) / 2;
+  // 10mm 网格
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  for (let gx = Math.ceil(x0 / 10) * 10; gx <= x1; gx += 10) {
+    ctx.beginPath(); ctx.moveTo(ox + (gx - x0) * s, oy); ctx.lineTo(ox + (gx - x0) * s, oy + (y1 - y0) * s); ctx.stroke();
+  }
+  for (let gy = Math.ceil(y0 / 10) * 10; gy <= y1; gy += 10) {
+    ctx.beginPath(); ctx.moveTo(ox, oy + (gy - y0) * s); ctx.lineTo(ox + (x1 - x0) * s, oy + (gy - y0) * s); ctx.stroke();
+  }
+  // 刀轨（青色）
+  ctx.strokeStyle = '#00e0ff';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (const [ax, ay, bx, by] of (segs || [])) {
+    ctx.moveTo(ox + (ax - x0) * s, oy + (y1 - ay) * s); // Y 翻转（gcode 坐标向上）
+    ctx.lineTo(ox + (bx - x0) * s, oy + (y1 - by) * s);
+  }
+  ctx.stroke();
+  const label = document.getElementById(`jpLabel${p.id}`);
+  if (label) label.textContent = `${i + 1}/${meta.count} · Z=${(meta._layerZ && meta._layerZ[i] != null) ? meta._layerZ[i].toFixed(2) : '?'}mm`;
+}
+
+async function hydrateJobPreview(p) {
+  if (!['打印中', '暂停', '准备中'].includes(p.status)) return;
+  const cached = __jobPrevCache.get(p.id);
+  // 缓存 60s（打印中文件的层元数据不变；层进度标注每轮单独刷）；
+  // thumbLoaded/userLayer 随缓存走——5s 整页重绘后恢复渲染态（不重拉缩略图/不丢拖动层）
+  const state = cached || {};
+  let meta = cached && Date.now() - cached.at < 60000 ? cached.meta : null;
+  if (!meta) {
+    try {
+      const res = await fetch(`/api/printers/${p.id}/job-preview`);
+      if (res.status === 401) { location.reload(); return; }
+      meta = await res.json();
+      __jobPrevCache.set(p.id, { meta, at: Date.now(), thumbLoaded: false, userLayer: null });
+    } catch { return; }
+  }
+  const host = document.getElementById(`jobprev-${p.id}`);
+  if (!host) return; // 重绘后 DOM 换代，下轮再挂
+  const metaEl = document.getElementById(`jpMeta${p.id}`);
+  const thumbEl = document.getElementById(`jpThumb${p.id}`);
+  const slider = document.getElementById(`jpLayer${p.id}`);
+  if (!meta.available) {
+    if (metaEl) metaEl.textContent = `不可用（${meta.reason || '无切片数据'}）`;
+    return;
+  }
+  if (metaEl) metaEl.textContent = `${meta.applicationNo || ''} · ${meta.fileName || ''} · ${meta.count} 层`;
+  if (thumbEl && meta.thumbnail && !state.thumbLoaded) {
+    thumbEl.innerHTML = `<img src="${meta.thumbnail}" alt="切片缩略图" style="max-width:100%;max-height:100%;object-fit:contain" onerror="this.parentNode.innerHTML='<span class=\\'detail\\'>缩略图不可用</span>'">`;
+    state.thumbLoaded = true;
+  }
+  if (slider && meta.count > 0) {
+    slider.max = meta.count - 1;
+    slider.disabled = false;
+    // 默认层=当前打印层（贴机端进度）；拖动后跟随用户选择（重绘后从缓存恢复）
+    if (state.userLayer != null) {
+      slider.value = state.userLayer;
+    } else {
+      const cur = Math.max(0, Math.min(meta.count - 1, (meta.layerNum || 1) - 1));
+      slider.value = cur;
+    }
+    // 层元数据缓存（z 值列表拉一次）
+    if (!meta._layerZ) {
+      try {
+        const lr = await fetch(`/api/reservations/${encodeURIComponent(meta.recordId)}/slice-layers`);
+        if (lr.ok) {
+          const ld = await lr.json();
+          meta._layerZ = (ld.layers || []).map((l) => l.z);
+        }
+      } catch { /* z 值缺失只影响标注 */ }
+    }
+    const i = Number(slider.value) || 0;
+    try {
+      const segRes = await fetch(`/api/reservations/${encodeURIComponent(meta.recordId)}/slice-layer?i=${i}`);
+      if (segRes.ok) {
+        const seg = await segRes.json();
+        drawJobLayer(p, meta, i, seg.segments);
+      }
+    } catch { /* 截面拉取失败静默——下轮重试 */ }
+    slider.oninput = () => {
+      state.userLayer = Number(slider.value) || 0;
+      const ii = Number(slider.value) || 0;
+      fetch(`/api/reservations/${encodeURIComponent(meta.recordId)}/slice-layer?i=${ii}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((seg) => { if (seg) drawJobLayer(p, meta, ii, seg.segments); })
+        .catch(() => {});
+    };
+  }
+}
+
 function cardHtml(p) {
   const temps = [
     p.nozzleTemp != null ? `<div class="temp">喷嘴 <b>${p.nozzleTemp}°</b>${p.nozzleTargetTemp != null ? ` <span class="detail">/${p.nozzleTargetTemp}°</span>` : ''}</div>` : '',
@@ -858,6 +984,7 @@ function cardHtml(p) {
       <div class="viz-gauge-cell">${Viz.gauge(p.progress || 0, { label: `${Math.round(p.progress || 0)}%`, sub: p.remainingMinutes ? `剩 ${Viz._fmt.fmtMins(p.remainingMinutes)}` : (p.status || '') })}</div>
       <div class="viz-spark-cell" id="spark-${p.id}"><div class="viz-skeleton" style="height:64px">温度曲线采样中</div></div>
     </div>
+    ${['打印中', '暂停', '准备中'].includes(p.status) ? jobPreviewCell(p) : ''}
     ${showSummary ? `<div class="temps">${temps || '<span class="detail">温度未上报</span>'}</div>` : ''}
     ${showSummary ? amsSection(p) : ''}
     ${devParts || extras ? `<div class="devLine"><span>${devParts}${devParts && extras ? ' · ' : ''}${extras}</span></div>` : ''}
@@ -888,6 +1015,7 @@ async function loadFleet(force = false) {
   FLEET = printers;
   $('fleet').innerHTML = printers.map(cardHtml).join('');
   hydrateVitals(printers); // v64 生命体征墨线（历史缓存 + 本地最新点）
+  for (const p of printers) hydrateJobPreview(p); // v135 当前件切片预览
   // h264 会话保持：5s 重渲染会重画 DOM——活会话不重建（解码器动态寻址新画布，
   // 下一帧自动续画），只复活真正死掉的会话；v56 修复：原实现每轮删掉重建，
   // 旧 WS 不关 → 每 5s 泄漏一条 WS+RTSPS 会话，打满 LIVE555 会话额后新会话被拒

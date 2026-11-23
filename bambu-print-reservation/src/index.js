@@ -1909,6 +1909,64 @@ app.get('/api/printers/available', requireUser(), (req, res) => {
   }
 });
 
+// v135 当前件切片预览（曼波令「切片图像预览也要在状态页看到」）：找该机在打任务对应的
+// 预约单（dispatch printing 池按 printerId 反查 recordId → 单据；机端直打/历史单无单据
+// 时按 subtaskName 文件名匹配最近单）→ 复用切片分层链返回 层元数据+缩略图地址。
+// 权限 reviewer+（切片链既有口径：/slice-layers、/thumbnail 同门槛）
+app.get('/api/printers/:id/job-preview', requireUser('reviewer'), async (req, res) => {
+  try {
+    const printerId = Number(req.params.id);
+    const state = printerManager.getPrinterState(printerId);
+    if (!state) return res.status(404).json({ error: '打印机不存在' });
+    const dispatcher = require('./services/dispatcher');
+    // ①在册任务直查（printing 池 → recordId）
+    let recordId = null;
+    try {
+      const snap = dispatcher.getPrintingSnapshot();
+      const hit = snap.find((t) => t.printer === state.name);
+      if (hit) recordId = hit.recordId || null;
+    } catch { /* 快照失败走文件名匹配 */ }
+    // ②快照 DTO 无 recordId（getPrintingSnapshot 未透出）→ 状态层补查
+    if (!recordId) {
+      try {
+        const printing = [...dispatcher.printing.entries()].find(([pid]) => String(pid) === String(printerId));
+        if (printing) recordId = printing[1].recordId;
+      } catch { /* 引擎内部态不可达 */ }
+    }
+    // ③文件名匹配兜底（机端直打/续打残留）：按 subtaskName/currentJob 匹配最近单据
+    const wantFile = String(state.subtaskName || state.currentJob || '').trim();
+    if (!recordId && wantFile) {
+      const store = require('./services/reservationStore');
+      const recs = store.list().filter((r) => (r.fileName || '').trim() === wantFile);
+      if (recs.length) recordId = recs[recs.length - 1].id; // 最近一单
+    }
+    if (!recordId) return res.json({ printer: state.name, available: false, reason: '当前任务无对应预约单（机端直打或非系统派单）' });
+    const rec = await reservationService.getReservationById(recordId);
+    if (!rec) return res.json({ printer: state.name, available: false, reason: `单据 ${recordId} 不存在` });
+    const layers = getSliceLayers(rec);
+    const thumbOk = !rec.fileCleaned && rec.filePath && /\.3mf$/i.test(rec.fileName || '');
+    if (!layers && !thumbOk) return res.json({ printer: state.name, available: false, reason: '单据文件不可读（已清理或非切片产物）' });
+    const bounds = layers && layers.length ? layers.reduce((acc, l) => {
+      const [a, b, c, d] = l.bounds;
+      return [Math.min(acc[0], a), Math.min(acc[1], b), Math.max(acc[2], c), Math.max(acc[3], d)];
+    }, [Infinity, Infinity, -Infinity, -Infinity]) : null;
+    res.json({
+      printer: state.name,
+      available: true,
+      recordId,
+      applicationNo: rec.applicationNo || recordId,
+      fileName: rec.fileName,
+      thumbnail: thumbOk ? `/api/reservations/${encodeURIComponent(recordId)}/thumbnail` : null,
+      count: layers ? layers.length : 0,
+      bounds,
+      layerNum: Number(state.layerNum) || 0,
+      totalLayers: Number(state.totalLayers) || (layers ? layers.length : 0),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // 真机联调核对面（admin）：raw state 报文全量 + 连接/新鲜度元信息——AMS 报文形状、
 // gcodeState 序列等「待真机核对」假设出错时，用它区分「报文假设错了」还是「解析错了」
 app.get('/api/printers/:id/debug', requireUser('admin'), (req, res) => {
