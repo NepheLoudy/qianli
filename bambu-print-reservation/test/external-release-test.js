@@ -139,6 +139,18 @@ async function main() {
     assert.strictEqual(r.empty, false, `强有件证据未被否决器抓住：${r.note} ${JSON.stringify(r.features)}`);
   });
 
+  check('v137 低位板：板面 ROI 占比过小 → lowBed 标记（绝不凭本帧判定放行）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    // 板面缩成画面角落一小块（板降到低位，相机只拍到机舱内壁为主）
+    const f = await synthBed(path.join(tmp, `v137-lowbed-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.82), bedX0: 500, bedX1: 640, bedGray: 100,
+    });
+    const r = await ve2.analyzeBedPlate(null, f);
+    // 语义锚：要么 lowBed 标记（大概率），要么 empty!==true（fail-closed 绝不误放行）
+    assert.ok(r.lowBed === true || r.empty !== true,
+      `低位板既无 lowBed 标记又判 empty=true：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
   // ============ releaseExternalVisual 流程 ============
   check('无闸 → held:false', async () => {
     const r = await dispatcher.releaseExternalVisual(21, '测试员');

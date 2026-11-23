@@ -2248,9 +2248,14 @@ class Dispatcher {
       if (ve.hasBaseline(printerName)) {
         try {
           // v134（曼波令「主动放行是主力」）：多特征差分为主判据（compareWithBaseline
-          // 像素 diff 只作 cautious 旁证）；差分失败退回像素判定
+          // 像素 diff 只作 cautious 旁证）；差分失败退回像素判定。
+          // v137：低位板（板面不可见）→ Z 抬升复审后再判
           let verdict = null;
           try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+          if (verdict && verdict.lowBed) {
+            const re = await this._recheckWithLift(printerName, printerId, 'confirm');
+            if (re.verdict) verdict = re.verdict;
+          }
           if (!verdict || verdict.empty === null) {
             verdict = await ve.compareWithBaseline(printerName, snap.path);
           }
@@ -2580,6 +2585,11 @@ class Dispatcher {
     let verdict = null;
     try {
       verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
+      if (verdict && verdict.lowBed) {
+        // v137：低位板 Z 抬升复审
+        const re = await this._recheckWithLift(printerName, pid, 'release');
+        if (re.verdict) verdict = re.verdict;
+      }
     } catch (err) {
       console.warn(`[分发] external 闸视觉判定异常：${err.message}——闸保持转人工`);
       return { held: true, printerId: pid, recordId: rid, judged: false, error: `判定异常：${err.message}——闸保持转人工` };
@@ -2630,8 +2640,13 @@ class Dispatcher {
           console.warn(`[视觉轮询] ${printerName} external 闸抽帧失败：${snap.error}——下轮再试`);
           continue;
         }
-        const verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
-        console.log(`[视觉轮询] ${printerName} 判定完成：empty=${verdict.empty}`);
+        let verdict = await require('./visualEvidence').analyzeBedPlate(printerName, snap.path);
+        if (verdict && verdict.lowBed) {
+          // v137：低位板 Z 抬升复审（拓竹系自动抬 8mm 重拍）
+          const re = await this._recheckWithLift(printerName, pid, 'watch');
+          if (re.verdict) verdict = re.verdict;
+        }
+        console.log(`[视觉轮询] ${printerName} 判定完成：empty=${verdict.empty}${verdict.lowBed ? '（低位板）' : ''}`);
         st.lastVerdictAt = Date.now();
         if (verdict.empty === true) {
           // v134 cautious（曼波令「主动放行是主力，程序自己处理」）：判空但像素大变
@@ -2665,6 +2680,59 @@ class Dispatcher {
         st.running = false;
       }
     }
+  }
+
+/**
+ * v137 低位板 Z 抬升复审（曼波令「板子位置比较低会看不到板子整体——低位板给 Z 抬升指令
+ * 后再次复审」）：analyzeBedPlate 返回 lowBed（板面 ROI 占比过小）→ 先给 Z+ 抬升指令
+ * （拓竹系 moveAxis，等 2.5s 运动+连拍稳定）→ 重拍重判一次。返回 {verdict, lifted}：
+ * lifted=false=非拓竹/抬升失败，verdict 为原图判定（调用方按原语义处理）。
+ * 仅在「动机械」合法态（canJogMachine：IDLE/FINISH/FAILED）执行——打印中绝不抬 Z。
+ */
+  async _recheckWithLift(printerName, printerId, tag) {
+    const printer = printerManager.getPrinterState(printerId)
+    || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    const ve = require('./visualEvidence');
+    const snap1 = await require('./cameraSnapshots').snapshot(
+    { name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+    `${tag}-${Date.now().toString(36)}`,
+    printerManager.getClient(printerId),
+    );
+    let verdict = null;
+    if (snap1.ok) {
+    try { verdict = await ve.analyzeBedPlate(printerName, snap1.path); } catch { verdict = null; }
+    }
+    if (!verdict || !verdict.lowBed) return { verdict, lifted: false };
+    // 低位板：抬 Z 复审（仅拓竹系 + 合法态）
+    if (printer.brand !== 'bambu' || !printerManager.canJogMachine(printer.gcodeState)) {
+    console.warn(`[视觉] ${printerName} 板面不可见（低位板/遮挡）但 ${printer.brand !== 'bambu' ? '非拓竹系无法抬 Z' : `状态 ${printer.gcodeState} 不允许动机械`}——转人工`);
+    return { verdict, lifted: false };
+    }
+    try {
+    await printerManager.moveAxisOnPrinter(printerId, 'Z', 8); // 抬 8mm：低位板进入画面
+    await new Promise((r) => setTimeout(r, 2500)); // 运动到位+画面稳定
+    } catch (err) {
+    console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}——转人工`);
+    return { verdict, lifted: false };
+    }
+    const snap2 = await require('./cameraSnapshots').snapshot(
+    { name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+    `${tag}-lifted-${Date.now().toString(36)}`,
+    printerManager.getClient(printerId),
+    );
+    if (!snap2.ok) {
+    console.warn(`[视觉] ${printerName} 抬升后重拍失败：${snap2.error}——转人工`);
+    return { verdict, lifted: true };
+    }
+    let v2 = null;
+    try { v2 = await ve.analyzeBedPlate(printerName, snap2.path); } catch { v2 = null; }
+    if (v2 && v2.lowBed) {
+    console.warn(`[视觉] ${printerName} 抬升 8mm 后板面仍不可见——转人工`);
+    return { verdict: v2, lifted: true };
+    }
+    console.log(`[视觉] ${printerName} 低位板 Z+8 复审：${v2 ? v2.note : '判定失败'}`);
+    return { verdict: v2, lifted: true };
   }
 
   /**

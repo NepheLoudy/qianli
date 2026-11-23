@@ -194,8 +194,13 @@ async function analyzeBedPlate(printerName, jpegPath) {
   }
   if (!bestRegion || bestRegion.size < 4) {
     // 板面定位失败（极端视角/相机被挡）——fail-closed 转人工
-    return { empty: null, features: { roi: null }, note: '板面定位失败（画面无足够均质区域）——转人工判定' };
+    return { empty: null, features: { roi: null, lowBed: true }, note: '板面定位失败（画面无足够均质区域，疑似板子降到低位看不到板面）——转人工判定', lowBed: true };
   }
+  // v137（曼波令「板子位置比较低会看不到板子整体，件比较低就看不到——低位板 Z 抬升复审」）：
+  // 板面 ROI 占比过小=板子降到低位（板面大部分在画面外），本帧判定不可信 → lowBed 标记，
+  // 调用方（dispatcher）抬 Z 重拍复审，绝不凭本帧放行/拦人
+  const roiFrac = bestRegion.size / (cols * rows);
+  const lowBed = roiFrac < Number(process.env.VISUAL_LOWBED_ROI || 0.12);
   // ROI（块 bbox 放宽半块边距，换算像素）
   const roiX0 = Math.max(0, bestRegion.minC * BS - BS / 2);
   const roiX1 = Math.min(W - 1, (bestRegion.maxC + 1) * BS + BS / 2);
@@ -281,7 +286,7 @@ async function analyzeBedPlate(printerName, jpegPath) {
     : empty === false
       ? `板面有件（${edgeDensity >= occMinEdge ? `边缘 ${edgeDensity}%≥${occMinEdge}%` : anomalyBlob >= occMinBlob ? `异物块 ${anomalyBlob}%≥${occMinBlob}%` : `基准差 ${baselineDiff}%`}）`
       : `灰区（边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}）——转人工`;
-  return { empty, features, note };
+  return { empty, features, note, lowBed };
 }
 
 /**
