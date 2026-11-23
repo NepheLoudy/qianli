@@ -686,8 +686,13 @@ class Dispatcher {
             );
           } else if (terminalClear) {
             console.log(`[分发] ${printer.name} ${prev}→IDLE 为上一单终态清除（非中断），任务 ${ghost.applicationNo || ghost.recordId} 继续观察`);
-          } else if (isHumanCancelFailReason(printer.failReason)) {
-            // 幽灵收尾同样尊重人工取消码（直回空闲但残留取消码时不当失败重排）
+          } else if (isHumanCancelFailReason(printer.failReason) || isHumanCancelFailReason(printer.printError)) {
+            // 幽灵收尾同样尊重人工取消码（直回空闲但残留取消码时不当失败重排）。
+            // v133e（P1S R20261123-002/006 实案）：老世代（P1/A1）机端屏幕停止不上报
+            // fail_reason，人因码落在 print_error 位图（0x0300C000 实测）——idle 分支
+            // 此前只查 failReason（failed 分支热修61 早是双通道），机端停止被当幽灵
+            // 失败无限重排，30 分钟熔断进放弃池。与 failed 分支（:605）同口径双通道。
+            console.log(`[分发] ${printer.name} 机端人工停止（人因码 failReason=${printer.failReason || '-'}/printError=${printer.printError || '-'}）→ 按取消收尾，不回排队`);
             this.humanTerminateTask(ghost, printer).catch((err) =>
               console.error('[分发] 人工终止收尾失败:', err.message)
             );
@@ -2544,8 +2549,9 @@ class Dispatcher {
    * 与人工📸按钮互为双通道：自动通道先到先得，按钮对已放行闸幂等（无闸返回 held:false）。
    */
   async sweepExternalVisualWatch() {
-    for (const [pid, rid] of [...this.receiptHold.entries()]) {
-      if (!String(rid).startsWith('external-')) continue;
+    const targets = [...this.receiptHold.entries()].filter(([, rid]) => String(rid).startsWith('external-'));
+    console.log(`[视觉轮询] 心跳：external 闸 ${targets.length} 台（${targets.map(([, r]) => r).join(',') || '无'}）`);
+    for (const [pid, rid] of targets) {
       const st = this._externalWatchState.get(pid) || { streak: 0, lastVerdictAt: 0, lastRemindAt: 0 };
       if (st.running) continue;
       st.running = true;
