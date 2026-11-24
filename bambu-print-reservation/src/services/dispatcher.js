@@ -488,6 +488,12 @@ class Dispatcher {
     this.externalBusy = new Map();
     // v133 自动视觉轮询状态：printerId → {streak, lastVerdictAt, lastRemindAt, running}
     this._externalWatchState = new Map();
+    // v139 灯常闭策略（曼波令「开灯-拍照-关灯必触发+人工开灯半小时自动关」）：
+    //   _visualLightBusy：视觉拍照开灯中的机器（30min 巡检跳过——不打架核心）
+    //   _manualLightOn：printerId → 首次发现人工开灯时刻（检测报文 lights.chamber>0；
+    //     视觉开灯不记入——拍完即关，不占 30min 计时）
+    this._visualLightBusy = new Set();
+    this._manualLightOn = new Map();
     this.humanStops = new Map();  // printerId → {at, reason}：系统发起的停止意图（failed/idle 事件消费）
     this.inFlight = [];           // 分发进行中的任务（已出队未入 printing；落盘携带，重启重回队列）
     this.dispatching = new Set(); // 正在分发中的 printerId（人工指定 vs 自动匹配互斥闸门；
@@ -523,6 +529,7 @@ class Dispatcher {
         try { this.sweepStorageHold(); } catch (err) { console.error('[分发] 存储熔断解除巡检失败:', err.message); }
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用对账失败:', err.message); }
+        try { this.sweepChamberLights(); } catch (err) { console.error('[灯巡检] 失败:', err.message); }
       }, 10 * 60 * 1000);
       // v131b（008 撞机窗口实案）：部署重启后 manager 状态真空期+对账首轮要等 10 分钟
       // ——外部占用补登记延迟即撞板窗口（008 在重启后 1 分钟提交直发 H2D 实锤）。
@@ -749,12 +756,7 @@ class Dispatcher {
     plaza.append({ event: '机端直打收尾', title: `${printer.name} 机端直打${how}——板面待取件确认，队列闸已自动挂上（确认取件/视觉判定/TTL 可摘）` });
     // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
     setImmediate(() => {
-      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(printer.id)) || {};
-      require('./cameraSnapshots').snapshot(
-        { name: printer.name, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-        'base-complete',
-        printerManager.getClient(printer.id),
-      ).then((r) => {
+      this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
         if (r.ok) {
           this._lastBaseSnaps.set(printer.id, r.path);
           console.log(`[分发] 外部任务板面基准照已拍：${printer.name} → ${r.path}`);
@@ -1821,13 +1823,7 @@ class Dispatcher {
     this.receiptHoldAt.set(printer.id, Date.now());
     // v126 视觉证据：挂闸瞬间异步拍「板上件」基准照（供人工看图判定取件；失败留痕不阻塞）
     setImmediate(() => {
-      const client = printerManager.getClient(printer.id);
-      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(printer.id)) || {};
-      require('./cameraSnapshots').snapshot(
-        { name: printer.name, host: fleetState.host || printer.host, accessCode: fleetState.accessCode || printer.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-        'base-complete',
-        client,
-      ).then((r) => {
+      this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
         if (r.ok) {
           this._lastBaseSnaps.set(printer.id, r.path); // v130：per-printer 基准照（全局单值会跨机串照）
           const held = this.receiptHold.get(printer.id);
@@ -2236,11 +2232,7 @@ class Dispatcher {
     };
     let snap = null;
     try {
-      snap = await require('./cameraSnapshots').snapshot(
-        { name: printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-        `confirm-${recordId}`,
-        printerManager.getClient(printerId),
-      );
+      snap = await this._snapWithLight(printerId, printerName, `confirm-${recordId}`);
     } catch (err) { snap = { ok: false, error: err.message }; }
     const ve = require('./visualEvidence');
     if (snap.ok) {
@@ -2525,11 +2517,7 @@ class Dispatcher {
     const printerName = fleetState.name || `printer=${pid}`;
     let snap = null;
     try {
-      snap = await require('./cameraSnapshots').snapshot(
-        { name: printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-        `external-release-${Date.now().toString(36)}`,
-        printerManager.getClient(pid),
-      );
+      snap = await this._snapWithLight(pid, printerName, 'external-release');
     } catch (err) { snap = { ok: false, error: err.message }; }
     if (!snap.ok) {
       console.warn(`[分发] external 闸视觉放行拍照失败：${printerName} ${snap.error}——闸保持转人工`);
@@ -2585,11 +2573,7 @@ class Dispatcher {
         console.log(`[视觉轮询] ${printerName} 开始拍板面…`);
         let snap = null;
         try {
-          snap = await require('./cameraSnapshots').snapshot(
-            { name: printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-            `watch-${Date.now().toString(36)}`,
-            printerManager.getClient(pid),
-          );
+          snap = await this._snapWithLight(pid, printerName, 'watch');
         } catch (err) { snap = { ok: false, error: err.message }; }
         console.log(`[视觉轮询] ${printerName} 拍照${snap.ok ? `完成 ${snap.path}` : `失败：${snap.error}`}`);
         if (!snap.ok) {
@@ -2663,16 +2647,76 @@ class Dispatcher {
  * lifted=false=非拓竹/抬升失败，verdict 为原图判定（调用方按原语义处理）。
  * 仅在「动机械」合法态（canJogMachine：IDLE/FINISH/FAILED）执行——打印中绝不抬 Z。
  */
+  /**
+   * v139 带灯快照（曼波令「识别流程必触发：开灯-拍照-关灯」）：
+   * 开腔灯 → 等 1.5s 曝光稳定 → 拍照 → 关灯（finally，拍照抛错也关）。
+   * 拓竹系才执行灯控（闪铸无灯控接口 fail-open 照拍）；开灯失败照拍不阻塞。
+   * busy 标记期间 30min 巡检不碰该机灯（不打架核心）。
+   */
+  async _snapWithLight(printerId, printerName, tag) {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    const shoot = () => require('./cameraSnapshots').snapshot(
+      { name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+      `${tag}-${Date.now().toString(36)}`,
+      printerManager.getClient(printerId),
+    );
+    if (fleet.brand !== 'bambu') return shoot(); // 闪铸无灯控：现状直拍
+    this._visualLightBusy.add(printerId);
+    let lit = false;
+    try {
+      await printerManager.lightControlOnPrinter(printerId, true, 'chamber_light');
+      lit = true;
+      await new Promise((r) => setTimeout(r, 1500)); // 曝光稳定
+    } catch (err) {
+      console.warn(`[视觉] ${printerName} 开腔灯失败（照拍）：${err.message}`);
+    }
+    try {
+      return await shoot();
+    } finally {
+      // 拍完立即关灯（常闭策略）；关灯失败留给 30min 巡检兜底
+      if (lit) {
+        try { await printerManager.lightControlOnPrinter(printerId, false, 'chamber_light'); } catch (err) {
+          console.warn(`[视觉] ${printerName} 关腔灯失败（巡检兜底）：${err.message}`);
+        }
+      }
+      this._visualLightBusy.delete(printerId);
+    }
+  }
+
+  /**
+   * v139 灯常闭巡检（曼波令「所有机子灯常闭，人工开灯检测到后半小时也关闭」）：
+   * 10 分钟节奏（挂 receiptTtlTimer）：拓竹机报文 lights.chamber > 0（开）且非视觉 busy
+   * → 记录首次发现时刻；超 30 分钟 → 自动关灯+清记录。视觉开灯不记入（拍完即关）。
+   * 与取件检查不打架：_visualLightBusy 保护 + 视觉关灯后 sweep 见 off 自动清记录。
+   */
+  sweepChamberLights(now = Date.now()) {
+    for (const st of printerManager.getApiStates()) {
+      if (st.brand !== 'bambu') continue; // 闪铸无灯控
+      const pid = Number(st.id);
+      if (this._visualLightBusy.has(pid)) continue; // 视觉拍照中——不打架
+      const chamberOn = Number(st.lights && st.lights.chamber) > 0;
+      if (chamberOn && !this._manualLightOn.has(pid)) {
+        this._manualLightOn.set(pid, now);
+        console.log(`[灯巡检] ${st.name} 检测到人工开灯——30 分钟后自动关闭（灯常闭策略）`);
+      } else if (!chamberOn && this._manualLightOn.has(pid)) {
+        this._manualLightOn.delete(pid); // 已关（人工自己关/视觉关）——清记录
+      } else if (chamberOn && now - this._manualLightOn.get(pid) > 30 * 60 * 1000) {
+        printerManager.lightControlOnPrinter(pid, false, 'chamber_light')
+          .then(() => {
+            this._manualLightOn.delete(pid);
+            console.log(`[灯巡检] ${st.name} 人工开灯超 30 分钟——已自动关闭（灯常闭策略）`);
+          })
+          .catch((err) => console.warn(`[灯巡检] ${st.name} 自动关灯失败：${err.message}`));
+      }
+    }
+  }
+
   async _recheckWithLift(printerName, printerId, tag) {
     const printer = printerManager.getPrinterState(printerId)
     || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     const ve = require('./visualEvidence');
-    const snap1 = await require('./cameraSnapshots').snapshot(
-    { name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
-    `${tag}-${Date.now().toString(36)}`,
-    printerManager.getClient(printerId),
-    );
+    const snap1 = await this._snapWithLight(printerId, printerName, tag);
     let verdict = null;
     if (snap1.ok) {
     try { verdict = await ve.analyzeBedPlate(printerName, snap1.path); } catch { verdict = null; }
@@ -2690,11 +2734,7 @@ class Dispatcher {
     console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}——转人工`);
     return { verdict, lifted: false };
     }
-    const snap2 = await require('./cameraSnapshots').snapshot(
-    { name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
-    `${tag}-lifted-${Date.now().toString(36)}`,
-    printerManager.getClient(printerId),
-    );
+    const snap2 = await this._snapWithLight(printerId, printerName, `${tag}-lifted`);
     if (!snap2.ok) {
     console.warn(`[视觉] ${printerName} 抬升后重拍失败：${snap2.error}——转人工`);
     return { verdict, lifted: true };

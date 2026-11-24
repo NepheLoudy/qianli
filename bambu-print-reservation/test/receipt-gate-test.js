@@ -76,7 +76,7 @@ async function main() {
     assert.strictEqual(ack.queueResumed, false, '待核期间队列不放行');
     assert.strictEqual(dispatcher.receiptHold.get('p1'), 'R-RT-1', '闸保持');
     assert.ok(dispatcher.visualPending.has('R-RT-1'), 'visualPending 有待核条目');
-    assert.strictEqual(snapCalls[snapCalls.length - 1], 'confirm-R-RT-1', '确认时拍了当前照');
+    assert.ok(String(snapCalls[snapCalls.length - 1]).startsWith('confirm-R-RT-1'), '确认时拍了当前照（tag 前缀匹配——v139 带时间戳后缀）');
     // 清理待核态进入下一条
     dispatcher.visualPending.delete('R-RT-1');
   }]);

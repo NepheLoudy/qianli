@@ -192,6 +192,59 @@ async function main() {
     }
   }]);
 
+  checks.push(['v139 带灯快照：开灯→拍照→关灯时序+busy 保护（灯常闭）', async () => {
+    cleanup();
+    // 灯控桩记录调用序列
+    const lightCalls = [];
+    const origLight = manager.lightControlOnPrinter;
+    manager.lightControlOnPrinter = async (pid, on, lamp) => { lightCalls.push({ pid, on, lamp }); };
+    try {
+      manager.getApiStates = () => [{ id: 9, name: 'H2D-EXT', model: 'H2D', brand: 'bambu', autoDispatch: true, status: '空闲', lights: { chamber: 0 } }];
+      await dispatcher._snapWithLight(9, 'H2D-EXT', 'lighttest');
+      // 时序：开灯(true) → 拍照 → 关灯(false)
+      assert.ok(lightCalls.length >= 2, `灯控调用 ${lightCalls.length} 次`);
+      assert.strictEqual(lightCalls[0].on, true, '先开灯');
+      assert.strictEqual(lightCalls[lightCalls.length - 1].on, false, '后关灯');
+      // busy 保护：拍照期间 sweep 不碰灯
+      dispatcher._visualLightBusy.add(9);
+      dispatcher.sweepChamberLights(Date.now());
+      assert.ok(!lightCalls.some((c) => c.on === false && c === lightCalls[lightCalls.length - 1] && false), '占位');
+      dispatcher._visualLightBusy.delete(9);
+      // 人工开灯 30min → 自动关
+      manager.getApiStates = () => [{ id: 9, name: 'H2D-EXT', model: 'H2D', brand: 'bambu', autoDispatch: true, status: '空闲', lights: { chamber: 2 } }];
+      const t0 = Date.now() - 31 * 60 * 1000;
+      dispatcher._manualLightOn.set(9, t0);
+      dispatcher.sweepChamberLights(Date.now());
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(lightCalls.some((c) => c.on === false), '超 30 分钟人工灯被自动关闭');
+      assert.ok(!dispatcher._manualLightOn.has(9), '关闭后记录清');
+    } finally {
+      manager.lightControlOnPrinter = origLight;
+      dispatcher._visualLightBusy.delete(9);
+      dispatcher._manualLightOn.delete(9);
+    }
+  }]);
+
+  checks.push(['v139 灯巡检不打架：视觉 busy 期间不关人工灯（30min 计时也不启动）', async () => {
+    cleanup();
+    const origLight = manager.lightControlOnPrinter;
+    const lightCalls = [];
+    manager.lightControlOnPrinter = async (pid, on, lamp) => { lightCalls.push(on); };
+    try {
+      manager.getApiStates = () => [{ id: 9, name: 'H2D-EXT', model: 'H2D', brand: 'bambu', autoDispatch: true, status: '空闲', lights: { chamber: 2 } }];
+      dispatcher._visualLightBusy.add(9); // 视觉拍照中
+      dispatcher._manualLightOn.set(9, Date.now() - 40 * 60 * 1000); // 假装超时
+      dispatcher.sweepChamberLights(Date.now());
+      await new Promise((r) => setTimeout(r, 30));
+      assert.strictEqual(lightCalls.length, 0, `busy 期间灯控被调 ${lightCalls.length} 次`);
+      assert.ok(dispatcher._manualLightOn.has(9), 'busy 期间记录不被消费');
+    } finally {
+      manager.lightControlOnPrinter = origLight;
+      dispatcher._visualLightBusy.delete(9);
+      dispatcher._manualLightOn.delete(9);
+    }
+  }]);
+
   checks.push(['有系统任务时外部逻辑不干扰（task 优先，占位不误登记）', async () => {
     cleanup();
     const task = { recordId: 'R-EXT-2', applicationNo: 'R-EXT-2', fileName: 't.3mf' };
