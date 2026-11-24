@@ -2570,6 +2570,23 @@ class Dispatcher {
       try {
         const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
         const printerName = fleetState.name || `printer=${pid}`;
+        // v140（曼波令「视觉闸模块是非打印工作状态才触发」——X1C 直打 85% 实案）：打印
+        // 工作态（打印中/准备/切片/暂停）板上有件天经地义——取件判定跳过（提醒是错的，
+        // 且该机对队列本就不可见）。同时：external 闸在打印开始后即过时（新打印覆盖板面，
+        // 旧「等取件」语义失效）→ 清闸。R 系闸不清（系统单闸等确认/视觉/TTL 独立语义），
+        // 仅跳过判定。
+        const workStates = ['打印中', '准备中', '切片中', '暂停'];
+        if (workStates.includes(String(fleetState.status || ''))) {
+          if (String(rid).startsWith('external-')) {
+            const out = this.releaseHold(pid);
+            this._externalWatchState.delete(pid);
+            plaza.append({ event: '过时闸清理', title: `${printerName} 开始新打印（${fleetState.subtaskName || '未知文件'}）——上一单直打闸已过时自动清除` });
+            console.warn(`[分发] 🔁 ${printerName} 打印工作态（${fleetState.status}）——过时 external 闸 ${out.recordId} 清除，判定跳过`);
+          } else {
+            console.log(`[视觉轮询] ${printerName} 打印工作态（${fleetState.status}）——单据闸 ${rid} 判定跳过（板上有件属正常）`);
+          }
+          continue;
+        }
         console.log(`[视觉轮询] ${printerName} 开始拍板面…`);
         let snap = null;
         try {
