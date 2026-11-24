@@ -1719,10 +1719,19 @@ function renderQueueBar(queue, printing) {
   const segs = [];
   for (const p of printing) {
     const mins = Number(p.remainingMinutes) > 0 ? Number(p.remainingMinutes) : (Number(p.estMinutes) > 0 ? Number(p.estMinutes) : 30);
-    segs.push({ name: `在打 ${p.printer || ''} ${p.applicationNo || ''}`, minutes: mins, estimate: !(Number(p.remainingMinutes) > 0), urgent: false });
+    segs.push({
+      shortName: `▶ ${p.printer || ''} ${p.applicationNo || ''}`,
+      name: `在打 ${p.printer || ''} ${p.applicationNo || ''} ${p.fileName || p.subtaskName || ''}`,
+      minutes: mins, estimate: !(Number(p.remainingMinutes) > 0), urgent: false,
+      progress: Number(p.progress) || 0,
+    });
   }
   for (const t of queue) {
-    segs.push({ name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}`, minutes: Number(t.estMinutes) > 0 ? Number(t.estMinutes) : 45, estimate: !(Number(t.estMinutes) > 0), urgent: !!t.isUrgent });
+    segs.push({
+      shortName: `#${(t.applicationNo || t.recordId || '').slice(-3)} ${t.isUrgent ? '⚡' : ''}`.trim(),
+      name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}`,
+      minutes: Number(t.estMinutes) > 0 ? Number(t.estMinutes) : 45, estimate: !(Number(t.estMinutes) > 0), urgent: !!t.isUrgent,
+    });
   }
   const tlHtml = segs.length ? `<div class="viz-card viz-grid" style="margin:8px 0"><h4>Queue Timeline · 队列时间带</h4>${Viz.timeline(segs)}</div>` : '';
   const lines = queue.slice(0, 4).map(t =>

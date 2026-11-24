@@ -220,27 +220,34 @@
 
   // ---------- 7. 队列 ETA 时间带 ----------
   /**
-   * segments: [{name, minutes, estimate(bool), urgent}]——顺序队列；
-   * 渲染成横向带，段宽∝分钟；estimate 段画斜纹（估算语义）。
+   * segments: [{name, minutes, estimate(bool), urgent, progress(0-100 可选，在打段)}]——顺序队列；
+   * v141 重设计（曼波令「队列时间带渲染和功能设计都要修复」）：
+   *   · 段内两行：首行段名（打印机/单号，ellipsis 不硬截），次行时长
+   *   · 在打段进度填充（已打部分深色打底，直观「这一段跑完多少」）
+   *   · 时间轴两端标注：左「现在」，右「预计 HH:MM 清空」
+   *   · 窄段（占比<12%）只显示时长，段名进 title 悬停
    */
   function timeline(segments, opts = {}) {
     const S = (segments || []).filter((s) => s && s.minutes > 0);
-    const box = opts.container;
     if (!S.length) return '<div class="viz-empty viz-empty-box">队列空——打印机闲着，来一单？</div>';
     const total = S.reduce((s, x) => s + x.minutes, 0);
     const rows = S.map((s, i) => {
       const pct = (s.minutes / total) * 100;
       const cls = `viz-tl-seg ${s.urgent ? 'viz-tl-urgent' : ''} ${i === 0 ? 'viz-tl-now' : ''} ${s.estimate ? 'viz-tl-est' : ''}`;
-      const title = `${esc(s.name)}｜≈${fmtMins(s.minutes)}${s.estimate ? '（粗估）' : ''}`;
-      // 窄段（占比 <9%）只显示分钟——长名塞进去会把布局挤爆（v81 实测修复）
-      const narrow = pct < 9;
+      const title = `${esc(s.name)}｜剩余 ≈${fmtMins(s.minutes)}${s.estimate ? '（粗估）' : ''}${Number.isFinite(s.progress) ? `｜已打 ${Math.round(s.progress)}%` : ''}`;
+      const narrow = pct < 12;
+      // 在打段进度填充（已打比例打底深色）
+      const progBg = Number.isFinite(s.progress) && s.progress > 0
+        ? `<div class="viz-tl-prog" style="width:${Math.min(100, s.progress).toFixed(0)}%"></div>` : '';
+      const head = narrow ? '' : esc(s.shortName || s.name);
       return `<div class="${cls}" style="flex:${Math.max(0.5, s.minutes).toFixed(1)}" title="${title}">` +
-        `<span class="viz-tl-name">${narrow ? '' : esc((i === 0 ? '▶ ' : '') + s.name).slice(0, 15)}</span>` +
+        progBg +
+        `<span class="viz-tl-name">${i === 0 ? '<b>▶</b> ' : ''}${head}</span>` +
         `<span class="viz-tl-min">${fmtMins(s.minutes)}</span></div>`;
     }).join('');
     const eta = new Date(Date.now() + total * 60000);
     const hh = `${String(eta.getHours()).padStart(2, '0')}:${String(eta.getMinutes()).padStart(2, '0')}`;
-    return `<div class="viz-tl">${rows}</div><div class="viz-tl-foot">总排空 ≈ <b>${fmtMins(total)}</b>｜预计 <b>${hh}</b> 清空（斜纹 = 无预估时长的粗估段）</div>`;
+    return `<div class="viz-tl-axis"><span>现在</span><span>预计 <b>${hh}</b> 清空</span></div><div class="viz-tl">${rows}</div><div class="viz-tl-foot">总排空 ≈ <b>${fmtMins(total)}</b>｜斜纹 = 无预估时长的粗估段｜悬停看单据详情</div>`;
   }
 
   // ---------- 8. 线框模拟舱 ----------

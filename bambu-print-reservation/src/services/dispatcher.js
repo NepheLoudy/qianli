@@ -2169,6 +2169,8 @@ class Dispatcher {
         startedAt: task.startedAt,
         remainingMinutes: Number(state?.remainingMinutes) > 0 ? Number(state.remainingMinutes) : null, // 实时剩余（ETA 用）
         estMinutes: Number(task.estMinutes) > 0 ? Number(task.estMinutes) : null,
+        progress: Number(state?.progress) || 0, // v141 时间带在打段进度填充
+        subtaskName: state?.subtaskName || '', // v141 悬停细节
       };
     });
   }
