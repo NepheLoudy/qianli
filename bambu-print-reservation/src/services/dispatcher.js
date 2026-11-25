@@ -255,15 +255,16 @@ function buildAmsMapping(task, printer, fileMeta) {
   // 占位（随便选的），按它映射=打出废料。特种槽只能走提单「特种耗材开关」手动指定
   let specialSlots = [];
   try { specialSlots = require('./specialSlotsStore').get(printer.name); } catch { /* 无清单不隔离 */ }
-  // v142（曼波令「林心怡的单老被分发到左喷嘴，左喷嘴接外挂没料导致卡死」）双护栏：
-  //   ①外挂料盘（external:true，ams_id 254/255=左/右喷嘴）不参与自动映射——左喷嘴接
-  //     外挂且外挂常无料，自动映射命中它=卡死；外挂只走提单/审批手动指定（prefTray）
-  //   ②余量护栏：机端报了余量（remain 非 null）且 <=0 的空槽不参与映射——选了也中途缺料
+  // v142（曼波令「林心怡的单老被分发到左喷嘴，左喷嘴接外挂没料导致卡死」）护栏：
+  // 外挂料盘（external:true，ams_id 254/255=左/右喷嘴）不参与自动映射——左喷嘴接
+  // 外挂且外挂常无料，自动映射命中它=卡死；外挂只走提单/审批手动指定（prefTray）。
+  // v143c（曼波纠正「X1C 有 PETG 你识别有问题」）：余量排除撤除——remain=-1/0 是
+  // 「未知」语义（RFID 缺失/第三方料盘/机端未估算），不是「空」！X1C AMS 2/3 PETG
+  // 实际有料但 remain=-1 被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除。
   const trays = (printer.ams || []).filter((t) => t.type
     && trayAllowed(t, task.materialExclude)
     && !specialSlots.includes(t.slot)
-    && !t.external
-    && !(t.remain != null && Number(t.remain) <= 0));
+    && !t.external);
   // v97 用户指定色（仅 hex 通道；色名不参与直通映射）——对首条用料生效，多色件其余随文件
   const userHex = parseHexColor(task && task.color);
   const colorNotes = [];

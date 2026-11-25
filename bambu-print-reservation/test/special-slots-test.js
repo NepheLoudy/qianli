@@ -82,15 +82,17 @@ check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错转人工（�
     { filaments: [{ type: 'PLA', colorHex: '161616' }] },
   );
   assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 0, slot_id: 2 }], '黑色件映射到 AMS 红 74% 槽（同耗材降级）而非外挂左盘');
-  // v142 余量护栏：remain<=0 空槽不参与映射
-  assert.throws(() => buildAmsMapping(
+  // v143c 曼波纠正：remain=-1/0 是「未知」不是「空」——X1C AMS 2/3 PETG remain=-1
+  // 实际有料被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除
+  const fm2 = buildAmsMapping(
     { color: '', materialExclude: [] },
-    { name: 'H2D', ams: [
-      { slot: 'AMS 0·槽0', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 0, remain: 0 },
-      { slot: 'AMS 0·槽2', type: 'PLA', colorHex: 'C12E1F', amsId: 0, trayId: 2, remain: 74 },
+    { name: 'X1C', ams: [
+      { slot: 'AMS 0·槽0', type: 'HIPS', colorHex: 'C1C1C1', amsId: 0, trayId: 0, remain: -1 },
+      { slot: 'AMS 0·槽2', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 2, remain: -1 },
     ] },
     { filaments: [{ type: 'PETG', colorHex: 'C1C1C1' }] },
-  ), /转人工/, '唯一同材料槽余量 0 → 抛错转人工（选了也中途缺料）');
+  );
+  assert.deepStrictEqual(fm2.amsMapping2, [{ ams_id: 0, slot_id: 2 }], 'remain=-1（未知）槽照常参与映射——PETG 件落 PETG 槽');
 });
 
 check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提单 prefTray 全链 + 观察台/预约台 UI', () => {

@@ -70,7 +70,6 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
   const _fam = (t) => String(t || '').toUpperCase().replace(/-(CF|HT|HF|GF|W|T)$/, '');
   const _cover = (p) => (p.ams || []).some((t) => t.type
     && !t.external
-    && !(t.remain != null && Number(t.remain) <= 0)
     && (() => { const wt = _fam(materialType); const tt = String(t.type).toUpperCase();
       return !wt || tt === wt || _fam(tt) === wt; })());
   if (!candidates || !candidates.length) return null;
