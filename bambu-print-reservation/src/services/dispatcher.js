@@ -261,10 +261,14 @@ function buildAmsMapping(task, printer, fileMeta) {
   // v143c（曼波纠正「X1C 有 PETG 你识别有问题」）：余量排除撤除——remain=-1/0 是
   // 「未知」语义（RFID 缺失/第三方料盘/机端未估算），不是「空」！X1C AMS 2/3 PETG
   // 实际有料但 remain=-1 被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除。
-  const trays = (printer.ams || []).filter((t) => t.type
+  // v145b（曼波令「A1mini 卡审批」——R20261126-002 实案）：外挂排除**只适用于有 AMS
+  // 的机器**（H2D：AMS 主供料+外挂是可能没料的额外路径）；纯外挂机（A1mini/P1S 无
+  // AMS，外挂=唯一供料）外挂排除=全供料排除=机器废掉。判定：存在非外挂 AMS 槽才排外挂
+  const _allTrays = (printer.ams || []).filter((t) => t.type
     && trayAllowed(t, task.materialExclude)
-    && !specialSlots.includes(t.slot)
-    && !t.external);
+    && !specialSlots.includes(t.slot));
+  const hasAmsTray = _allTrays.some((t) => !t.external);
+  const trays = hasAmsTray ? _allTrays.filter((t) => !t.external) : _allTrays;
   // v97 用户指定色（仅 hex 通道；色名不参与直通映射）——对首条用料生效，多色件其余随文件
   const userHex = parseHexColor(task && task.color);
   const colorNotes = [];
@@ -771,7 +775,10 @@ class Dispatcher {
         if (r.ok) {
           this._lastBaseSnaps.set(printer.id, r.path);
           console.log(`[分发] 外部任务板面基准照已拍：${printer.name} → ${r.path}`);
-        } else console.warn(`[分发] 外部任务板面基准照失败：${r.error}`);
+        } else {
+          this._lastBaseSnaps.delete(printer.id); // v145（审查 P2）：拍失败清旧照——防跨任务残留照冒充
+          console.warn(`[分发] 外部任务板面基准照失败：${r.error}`);
+        }
       }).catch((e) => console.warn('[分发] 外部基准照异常:', e.message));
     });
     this.trigger('receipt-ack'); // 触发匹配：队列单选持闸机入队排队（v105 held 语义），闸摘自动开打
@@ -1046,6 +1053,7 @@ class Dispatcher {
         this.receiptHoldAt.delete(pid); // v99：TTL 计时源同步清
         this.releaseGate.delete(pid); // v130：三 Map 同步清
         this.externalBusy.delete(pid); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
+        this._externalWatchState.delete(pid); // v145（审查 P1）：轮询状态跨闸残留清
         this.visualPending.delete(recordId); // v130：单取消后待核态同步清
       }
     }
@@ -1779,6 +1787,10 @@ class Dispatcher {
           require('./reservation').notifyApplicantDm(task.recordId,
             `⏸ 你的打印件暂缓：${printer.name} 的存储盘掉挂载了（疑似 U 盘/SD 卡被拔）。\n本单已安全排队，机器恢复后自动继续打印。`);
         }
+        // v145（审查工位 P0）：dispatchLocked 入口已把任务移出队列（:1566），此分支此前
+        // 只挂熔断不回队——单据写「排队中」、DM 承诺「恢复后自动继续」，引擎队列里却没有
+        // 这单（known 拦重入队+熔断解除扫空队列=任务黑洞，唯一出口人工直发）。补回队：
+        if (!this.queue.some((t) => t.recordId === task.recordId)) this.queue.push(task);
         this.persistState();
         return;
       }
@@ -2247,6 +2259,7 @@ class Dispatcher {
       this.receiptHoldAt.delete(printerId);
       this.releaseGate.delete(printerId);
       this.externalBusy.delete(printerId); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
+      this._externalWatchState.delete(printerId); // v145（审查 P1）：轮询 streak/liftTotal 跨闸残留清
       this.persistState();
       this.trigger('receipt-ack');
       console.log(`[分发] 回执取件（${by}）：${recordId}（printer=${printerId}）——闸清，队列继续`);
@@ -2387,6 +2400,8 @@ class Dispatcher {
       this.receiptHoldAt.delete(pending.printerId);
       this.releaseGate.delete(pending.printerId); // v130 补：脏闸残留会误导 visualWatch/_autoGateOpen
       this.externalBusy.delete(pending.printerId); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
+      this._externalWatchState.delete(pending.printerId); // v145（审查 P1）：轮询状态跨闸残留清
+      this._clearPickupCodesFor(recordId); // v145（审查 P2）：迟到回码不消费
       this.persistState();
       this.trigger('receipt-ack');
       console.log(`[分发] 视觉判定已取：${recordId}（判定人 ${judgedBy || '?'}）——闸清，队列继续`);
@@ -2438,6 +2453,19 @@ class Dispatcher {
   sweepVisualPending(now = Date.now()) {
     if (!this.visualPending.size) return;
     for (const [recordId, p] of [...this.visualPending.entries()]) {
+      // v145（审查 P1②）：归属复核——闸已被替换（holdQueue 换闸/他人单据）或换成 manual-
+      // 运维闸时，本 pending 的自动放行**不得触碰当前闸**（越权摘 manual- 闸=运维压闸被
+      // 静默推翻）。pending 已无意义，清掉跳过
+      const curHold = this.receiptHold.get(Number(p.printerId));
+      if (curHold !== recordId) {
+        console.warn(`[分发] 视觉待核归属失效：${recordId}（机闸现为 ${curHold || '无'}）——待核态清除，不再自动放行`);
+        this.visualPending.delete(recordId);
+        continue;
+      }
+      if (String(curHold).startsWith('manual-')) {
+        this.visualPending.delete(recordId);
+        continue;
+      }
       const age = now - p.at;
       const remindCount = p.remindCount || 0;
       // v127 自动重拍重判（曼波令自动化链路）：30 分钟重拍板面 → 重新判定 →
@@ -2474,6 +2502,11 @@ class Dispatcher {
             return;
           }
           if (verdict.empty === true) {
+            // v145（审查 P1②）：异步回调二次复核——快照到回调执行之间闸可能已被替换
+            if (this.receiptHold.get(Number(p.printerId)) !== recordId) {
+              console.warn(`[分发] 视觉重判回调时闸已非本单（${recordId}）——放弃自动放行`);
+              return;
+            }
             // 板空：自动摘闸放行 + 基准照自校准
             this.receiptHold.delete(p.printerId);
             this.receiptHoldAt.delete(p.printerId);
@@ -2512,6 +2545,14 @@ class Dispatcher {
    *  matchPrinter 的 receiptHold.has(数值 id) 查不到，人工置闸对匹配层不可见。 */
   holdQueue(printerId, recordId) {
     const pid = Number(printerId);
+    // v145（审查 P1①）：换闸联动清旧 rid 关联——被替换的闸若挂着 visualPending（确认判
+    // 有件的待核态），消费侧 resolveVisual/sweepVisualPending 按 pending.printerId 无条件
+    // 删「当前闸」，会把新挂的闸（含 manual- 运维闸）误摘掉。旧关联先清，新闸干净落地
+    const prevRid = this.receiptHold.get(pid);
+    if (prevRid && prevRid !== recordId) {
+      this.visualPending.delete(prevRid);
+      this._externalWatchState.delete(pid);
+    }
     this.receiptHold.set(pid, recordId || ('manual-' + Date.now().toString(36)));
     // 人工置闸不记 TTL 计时（运维主动意图不被自动放行清掉，见 sweepReceiptHoldTtl）
     this.receiptHoldAt.delete(pid);
@@ -2520,16 +2561,29 @@ class Dispatcher {
     return { held: true, printerId: pid, recordId: this.receiptHold.get(pid) };
   }
 
+  /**
+   * v145（审查 P2）：摘闸时同步清该单取件码——闸已被 watch/TTL/确认等非取件码通道
+   * 放行后，迟到回码不再消费（否则会对已开打新任务的机器发 cleanPrintError 清屏指令）
+   */
+  _clearPickupCodesFor(recordId) {
+    for (const [c, v] of this.pickupCodes) {
+      if (v.recordId === recordId) this.pickupCodes.delete(c);
+    }
+  }
+
   /** 清闸（运维口）：取件完成/清板完毕后放行该机队列 */
   releaseHold(printerId) {
     const pid = Number(printerId);
     const rid = this.receiptHold.get(pid);
     if (!rid) return { held: false };
+    this._externalWatchState.delete(pid); // v145（审查 P1）：摘闸统一清视觉轮询状态——streak/liftTotal 跨闸残留会击穿「两连板空才放行」防线
     this.receiptHold.delete(pid);
     this.receiptHoldAt.delete(pid); // v99：TTL 计时源同步清
     this.releaseGate.delete(pid); // v130：三 Map 同步清（卫生修复）
     this.externalBusy.delete(pid); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
+    this._externalWatchState.delete(pid); // v145（审查 P1）：轮询状态跨闸残留清
     this.visualPending.delete(rid); // v130：运维清闸后待核态同步清
+    this._clearPickupCodesFor(rid); // v145（审查 P2）：迟到回码不消费
     this.persistState();
     this.trigger('receipt-ack');
     console.log(`[分发] 人工清闸：printer=${pid}（原 ${rid}）——队列恢复`);
@@ -3079,12 +3133,15 @@ class Dispatcher {
     const busyTask = this.printing.get(printer.id);
     const holdPending = this.receiptHold.has(printer.id);
     const dispatchingNow = this.dispatching.has(printer.id);
-    if (busyTask || holdPending || dispatchingNow) {
+    const extBusy = this.externalBusy.has(Number(printer.id)); // v145（审查 P2）：直打中的机不可直派
+    if (busyTask || holdPending || dispatchingNow || extBusy) {
       const why = busyTask
         ? `正在打印「${busyTask.applicationNo || busyTask.fileName || busyTask.recordId}」`
         : holdPending
           ? '等待上一单取件确认（回执闸挂起）'
-          : '正在分发中（文件上传）';
+          : dispatchingNow
+            ? '正在分发中（文件上传）'
+            : '正在机端直打中（外部占用）';
       this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
       if (fromGivenUp) this.givenUp.delete(task.recordId);
       task.dispatchRetries = 0;

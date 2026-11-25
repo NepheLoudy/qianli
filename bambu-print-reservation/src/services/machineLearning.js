@@ -68,10 +68,18 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
   // 候选机 AMS 必须有「有料+非外挂+材料 exact/family 匹配」的槽才可自动打——否则 v142
   // 映射层必然抛错转人工（选了也白选）。族匹配：剥 -CF/-HT 等基底后缀比对（PETG-CF↔PETG）
   const _fam = (t) => String(t || '').toUpperCase().replace(/-(CF|HT|HF|GF|W|T)$/, '');
-  const _cover = (p) => (p.ams || []).some((t) => t.type
-    && !t.external
-    && (() => { const wt = _fam(materialType); const tt = String(t.type).toUpperCase();
-      return !wt || tt === wt || _fam(tt) === wt; })());
+  // v145b（曼波令 A1mini 卡审批实案）：外挂排除只适用于有 AMS 的机器——纯外挂机
+  // （A1mini/P1S 无 AMS，外挂=唯一供料）外挂算数，否则纯外挂机全被判「无覆盖」误伤
+  const _cover = (p) => {
+    const trays = (p.ams || []).filter((t) => t.type
+      && !(t.remain != null && false) // 占位：余量不参与（v143c 已定稿）
+      );
+    const hasAms = trays.some((t) => !t.external);
+    const pool = hasAms ? trays.filter((t) => !t.external) : trays;
+    const wt = _fam(materialType);
+    return pool.some((t) => { const tt = String(t.type).toUpperCase();
+      return !wt || tt === wt || _fam(tt) === wt; });
+  };
   if (!candidates || !candidates.length) return null;
   // ① 同型号优先（热修63 归一口径）
   let same = candidates.filter((p) => modelMatch(machineModel, p.model));
