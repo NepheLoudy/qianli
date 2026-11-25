@@ -159,11 +159,11 @@ class FlashforgeClient {
       } else {
         this.serviceHalfDead = false;
       }
-      // v129 健康告警（曼波令架构修复）：连续 5 次轮询失败 → plaza 播报一次（30 分钟节流）
+      // v129 健康告警（曼波令架构修复）：连续 5 次轮询失败 → plaza 播报一次（仅恰好在第 5 次触发，无周期重报；2026-11-25 审查批订正注释与实现一致）
       if (this.consecutiveErrors === 5) {
         console.error(`[闪铸] ⚠️ ${this.config.name} Web 服务连续 ${this.consecutiveErrors} 次无响应——疑似半死，建议断电重启`);
         try {
-          const plaza = require('./plaza');
+          const plaza = require('../services/plaza'); // 2026-11-25 审查批修 P1：原 './plaza' 解析到 src/printer/plaza.js（不存在），MODULE_NOT_FOUND 被静默吞=死钩子
           plaza.append({ event: '打印机服务异常', title: `${this.config.name} Web 服务疑似半死（连续无响应）——分发将失败，建议断电重启` });
         } catch { /* 播报失败不阻塞轮询 */ }
       }

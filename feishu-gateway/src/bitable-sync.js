@@ -17,6 +17,8 @@ const { resolveDataDir } = require('./data-dir');
 // - 只观察不影响转发：任何失败 console.warn 后保留签名待下轮重试
 // ============================================================
 
+// 键名 PLAZA_ 前缀是历史遗留（沿用广场 base 凭据写「网关日活跃」表）——不受动态广场停写开关
+// PLAZA_ENABLED 管辖，广场停写后本同步保持活跃（2026-11-25 审查批厘清；键名保留，改名需动部署侧 .env 故不做）
 const APP_TOKEN = process.env.PLAZA_BITABLE_APP_TOKEN || '';
 const TABLES = {
   daily: process.env.PLAZA_BITABLE_DAILY_TABLE || '',

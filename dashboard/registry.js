@@ -83,7 +83,7 @@ module.exports = {
         { id: 'test-duty', label: '值日分支 stub 测试', cmd: 'node scripts/stub-test-duty-branch.js', cwd: 'server' }, // 脚本在 server/scripts（依赖 server/src 相对路径）
         { id: 'test-ddl-leader', label: '负责人群整合播报 stub 测试', cmd: 'node scripts/stub-test-ddl-leader.js', cwd: 'server' },
       ],
-      notes: 'v113 审批群裸词「接取」转发（2026-09-25）：交付卡领取回路，matchApprovalTake 放行（容忍尾部标点），转发载荷带 senderName/senderId 供 approval-bot 登记接取人；关键词自动回答表 .local.json 私有覆盖（真实回答不上传 git）；抽奖配置 .local.json 同口径守卫；2026-09-14 起 /help 不展示运维指令（/status /test-ddl /keywords /autoreply /history 仍可用）；DDL 播报事件写入动态广场（机器人项目看板）；负责人群「逾期+临期」整合卡（LEADER_WEBHOOK_URL/LEADER_CHAT_ID + 卡头 @章子赫，全空当日不发，webhook 只出布尔不出原文）：2026-09-22 起随 12:05 主播报发送，2026-10-13 拆为独立 10:00 定时（LEADER_CRON_SCHEDULE，独立当日标记，手动补发 /api/bot/test-leader-broadcast）；2026-09-25 v112 起 p2p 图片/文件 fire-and-forget 转发票采集（approval-bot /api/invoice/collect，X-API-Token，60s 超时，回执由 approval-bot 私聊发）',
+      notes: 'v113 审批群裸词「接取」转发（2026-09-25）：交付卡领取回路，matchApprovalTake 放行（容忍尾部标点），转发载荷带 senderName/senderId 供 approval-bot 登记接取人；关键词自动回答表 .local.json 私有覆盖（真实回答不上传 git）；抽奖配置 .local.json 同口径守卫；2026-09-14 起 /help 不展示运维指令（/status /test-ddl /keywords /autoreply /history 仍可用）；DDL 播报事件原经 plaza.js 写动态广场（机器人项目看板；2026-09-20 起机器人停写：PLAZA_ENABLED 默认关，广场改用户自维护）；负责人群「逾期+临期」整合卡（LEADER_WEBHOOK_URL/LEADER_CHAT_ID + 卡头 @章子赫，全空当日不发，webhook 只出布尔不出原文）：2026-09-22 起随 12:05 主播报发送，2026-10-13 拆为独立 10:00 定时（LEADER_CRON_SCHEDULE，独立当日标记，手动补发 /api/bot/test-leader-broadcast）；2026-09-25 v112 起 p2p 图片/文件 fire-and-forget 转发票采集（approval-bot /api/invoice/collect，X-API-Token，60s 超时，回执由 approval-bot 私聊发）',
     },
     {
       id: 'bambu',
@@ -161,7 +161,7 @@ module.exports = {
         { m: 'GET', p: '/api/tickets/workload-by-person', d: '未结单工单按人展开（open_id 粒度，负载视角不做路由过滤；hub /api/hub/workload 聚合数据源）' },
         { m: 'GET', p: '/api/tickets/unclosed-by-group', d: '未结单工单按负责人组别分桶（pm-robot DDL 分栏「未结单工单」取数端点，五桶口径见 ticket-bot README）' },
       ],
-      notes: '多人接单批次已随 v61（f6f73e2）推送：出站 fetch 15s 超时、审批人解析失败不缓存自愈、接单队列复用全量记录、静默积压挪址 QUIET_BACKLOG_FILE；v64 起同群并发接单串行化（补充负责人合并写不再互相覆盖）；v65 起搬运人员口径=补充负责人全员（指定负责人公示即绑定入补充负责人，专项搬运废止；指定负责人本身不再直接入看板）；v66 起接单类消息按群实时队列门禁（无单群静默，不再回无待接单提示）；工单播报/接单/结单/审批自动通过事件写入动态广场（机器人项目看板）',
+      notes: '多人接单批次已随 v61（f6f73e2）推送：出站 fetch 15s 超时、审批人解析失败不缓存自愈、接单队列复用全量记录、静默积压挪址 QUIET_BACKLOG_FILE；v64 起同群并发接单串行化（补充负责人合并写不再互相覆盖）；v65 起搬运人员口径=补充负责人全员（指定负责人公示即绑定入补充负责人，专项搬运废止；指定负责人本身不再直接入看板）；v66 起接单类消息按群实时队列门禁（无单群静默，不再回无待接单提示）；工单播报/接单/结单/审批自动通过事件原经 plaza.js 写动态广场（机器人项目看板；2026-09-20 起机器人停写：PLAZA_ENABLED 默认关，广场改用户自维护）',
     },
     {
       id: 'duty',
@@ -217,11 +217,11 @@ module.exports = {
       localRun: { script: 'src/index.js', cwd: '', env: {} },
       quickActions: [
         { id: 'install', label: 'npm install', cmd: 'npm install', cwd: '' },
-        { id: 'test', label: '全量 stub 测试（23 套）', cmd: 'npm run test', cwd: '' },
+        { id: 'test', label: '全量 stub 测试（25 套）', cmd: 'npm run test', cwd: '' },
         { id: 'table-check', label: '表格字段校验', cmd: 'npm run table:check', cwd: '' },
         { id: 'plaza-tables', label: '动态广场建表（幂等）', cmd: 'node scripts/create-plaza-tables.js', cwd: '' },
       ],
-      notes: '表格已接线（机器人项目看板库·值日看板表，字段经 DUTY_FIELD_* 映射）；名册自动读通讯录（64 人全员入册，open_id 直取，whitelist.json 为排除名单——权威在部署目标侧，push 有备份+守卫，见顶层 AGENTS「运行时数据保护」）；值日完成/请假事件写入动态广场；接口 GET /api/duty/brief、GET /api/duty/policy、GET /api/duty/roster、GET|POST /api/duty/whitelist、POST /api/chat/command（转发载荷带 messageId，消息级幂等全路径生效；返回 {reply}）、/api/bot/test-*、POST /api/bot/rebalance（v37 排班重排：默认 dryRun 预览、confirm=true 执行，先自动全量备份到数据目录 backup/；X-API-Token）。v48（2026-10-07）ZKLink 打卡时长周报归并：独立仓 zklink-attendance-bot（v139 开仓，:3017）当日归并进 src/zklink/——复用应用身份（APP_ID/SECRET）做云文档留档、复用 DUTY_BOARD_WEBHOOK_URL 分发、复用 gateTask 触发体系；时长口径（2026-10-18 曼波定）=飞书考勤「打卡结果」平台上下班配对为主档（工作日边界 06:00 切天，跨天班次计起始日，单边卡标缺卡；import/http 兜底档仍用原始流水两两配对旧口径）；数据源 ZKLINK_DATA_SOURCE 现役=feishu 档（飞书考勤打卡结果 API 全自动，名单以飞书考勤组成员为准），import 兜底（ZKLink 网页端考勤组导出→POST /api/attendance/import），http 直拉待凭据校准（node scripts/zklink-probe.js）；v63 周报短卡（只发合计+留档链接）；v71 三档及格线自动勾选（核心45/正式35/梯队20，档位真源=27赛季花名册「三级认定」列）；打卡 state/exports/archive 在部署目标 duty-bot-data/zklink/（ZKLINK_STATE_FILE 等 .env 键）；wiki 留档 token=NFUSwCfififBDtkzGBDcFI0Bnih（曼波指定，.env 存放不进 git）',
+      notes: '表格已接线（机器人项目看板库·值日看板表，字段经 DUTY_FIELD_* 映射）；名册自动读通讯录（64 人全员入册，open_id 直取，whitelist.json 为排除名单——权威在部署目标侧，push 有备份+守卫，见顶层 AGENTS「运行时数据保护」）；值日完成/请假（及代班）事件原经 plaza.js 写动态广场（2026-09-20 起机器人停写：PLAZA_ENABLED 默认关，广场改用户自维护）；接口 GET /api/duty/brief、GET /api/duty/policy、GET /api/duty/roster、GET|POST /api/duty/whitelist、POST /api/chat/command（转发载荷带 messageId，消息级幂等全路径生效；返回 {reply}）、/api/bot/test-*、POST /api/bot/rebalance（v37 排班重排：默认 dryRun 预览、confirm=true 执行，先自动全量备份到数据目录 backup/；X-API-Token）。v48（2026-10-07）ZKLink 打卡时长周报归并：独立仓 zklink-attendance-bot（v139 开仓，:3017）当日归并进 src/zklink/——复用应用身份（APP_ID/SECRET）做云文档留档、复用 DUTY_BOARD_WEBHOOK_URL 分发、复用 gateTask 触发体系；时长口径（2026-10-18 曼波定）=飞书考勤「打卡结果」平台上下班配对为主档（工作日边界 06:00 切天，跨天班次计起始日，单边卡标缺卡；import/http 兜底档仍用原始流水两两配对旧口径）；数据源 ZKLINK_DATA_SOURCE 现役=feishu 档（飞书考勤打卡结果 API 全自动，名单以飞书考勤组成员为准），import 兜底（ZKLink 网页端考勤组导出→POST /api/attendance/import），http 直拉待凭据校准（node scripts/zklink-probe.js）；v63 周报短卡（只发合计+留档链接）；v71 三档及格线自动勾选（核心45/正式35/梯队20，档位真源=27赛季花名册「三级认定」列）；打卡 state/exports/archive 在部署目标 duty-bot-data/zklink/（ZKLINK_STATE_FILE 等 .env 键）；wiki 留档 token=NFUSwCfififBDtkzGBDcFI0Bnih（曼波指定，.env 存放不进 git）',
     },
     {
       id: 'dashboard',
