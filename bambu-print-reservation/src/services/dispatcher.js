@@ -547,15 +547,10 @@ class Dispatcher {
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用首轮对账失败:', err.message); }
       }, 45 * 1000);
     }
-    // v133 自动视觉轮询（曼波令「识别与放行还是有迟滞——迭代拍照拟合」）：external 闸
-    // 每 5 分钟自动拍板面差分判定——连续 2 次板空自动放行（不再等人点按钮），判有件
-    // 节流提醒取件。人工📸按钮保留双通道
-    if (!this._externalWatchTimer) {
-      this._externalWatchTimer = setInterval(() => {
-        this.sweepExternalVisualWatch().catch((err) => console.error('[分发] external 闸视觉轮询失败:', err.message));
-      }, 5 * 60 * 1000);
-      setTimeout(() => { this.sweepExternalVisualWatch().catch((err) => console.error('[分发] external 闸视觉轮询首轮失败:', err.message)); }, 120 * 1000);
-    }
+    // v146（曼波裁决「我要的就是下一个人发单时才触发——机器不知道我什么时候取件」）：
+    // v133 的 5 分钟主动轮询退役（空转拍照+灰区循环无意义）——取件验收改为**发单触发**：
+    // 有人发单被闸挡住排队时触发一次验收（_acceptanceOnDispatch，板空即放行该单直接开打）。
+    // sweepVisualPending（确认后复核）与 _sweepExternal（直打对账）保留
     // v134：v128 visualWatch 定时器退役——releaseGate 从未有写入点（核查两代实锤），
     // visualWatch 遍历空 Map 空转；其职责（持闸机自动视觉判定）已由 v133 external 轮询
     // + v134 sweepVisualPending 2min 首拍不限次重判全面接管。方法本体保留（测试引用）
@@ -756,6 +751,34 @@ class Dispatcher {
    * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸走 TTL 自动放行
    * 语义（external- 前缀非 manual-），确认取件/视觉判定/24h TTL 三通道可摘。
    */
+  /**
+   * v146 失败/取消收尾挂闸（曼波裁决「失败/取消也走视觉模块」）：板上常有残件/半成品，
+   * 挂 external- 闸让机器对自动匹配不可见，清板后走发单触发验收板空自动放行。
+   * 与 completeTask 置闸的成功路径对称——成功/失败/取消三态闭环。
+   */
+  _gateResidueAfterStop(printer, task, reason) {
+    const fileShort = String(task.fileName || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w一-龥.-]/g, '') || 'job';
+    const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    this.receiptHold.set(printer.id, holdId);
+    this.receiptHoldAt.set(printer.id, Date.now());
+    this._logExternalJob(printer.name, task.fileName, `gate:${reason}`, task.startedAt);
+    this.persistState();
+    console.log(`[分发] 🔎 ${printer.name} ${reason}收尾——板面可能残留半成品，取件闸挂上（清板后发单验收板空自动放行）`);
+    plaza.append({ event: '残板闸', title: `${printer.name} ${reason}——板面可能残留半成品已自动挂闸，请清板；清板后发单即自动验收放行` });
+    // 板上残件基准照（视觉判定数据源；失败残件也值得留档）
+    setImmediate(() => {
+      this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
+        if (r.ok) {
+          this._lastBaseSnaps.set(printer.id, r.path);
+          console.log(`[分发] 残板基准照已拍：${printer.name} → ${r.path}`);
+        } else {
+          this._lastBaseSnaps.delete(printer.id);
+          console.warn(`[分发] 残板基准照失败：${r.error}`);
+        }
+      }).catch((e) => console.warn('[分发] 残板基准照异常:', e.message));
+    });
+  }
+
   _settleExternal(printer, external, how) {
     this.externalBusy.delete(printer.id);
     // v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：holdId 带文件短名
@@ -831,6 +854,15 @@ class Dispatcher {
         this.externalBusy.delete(pid);
         console.log(`[分发] 🔎 ${st.name} FAILED 挂态已解除（现状态 ${status || st.gcodeState || '?'}）——空转标记洗掉，机器恢复对自动分发可见`);
         continue;
+      }
+      // v146：持 external- 闸的机器进入打印工作态 = 旧闸过时（新打印覆盖板面）——
+      // 清闸（原 v140 逻辑在已退役的轮询里，挪到对账保住这条语义）
+      const staleHold = this.receiptHold.get(pid);
+      if (staleHold && String(staleHold).startsWith('external-')
+        && ['打印中', '准备中', '切片中', '暂停'].includes(status)) {
+        const out = this.releaseHold(pid);
+        plaza.append({ event: '过时闸清理', title: `${st.name} 开始新打印（${st.subtaskName || '未知文件'}）——上一单直打闸已过时自动清除` });
+        console.warn(`[分发] 🔁 ${st.name} 打印工作态——过时 external 闸 ${out.recordId} 清除（对账通道）`);
       }
       if (this.printing.has(pid) || this.receiptHold.has(pid)) continue;
       if (status === '打印中') {
@@ -1377,6 +1409,11 @@ class Dispatcher {
           task._holdWaitLoggedAt = now;
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」等待取件回执放行——本单排队中，闸摘后自动开打`);
         }
+        // v146（曼波裁决「下一个人发单时才触发视觉验收」）：发单被闸挡住即触发一次板面
+        // 验收（板空自动放行本单随即开打；有件提醒取件）——机器不知道用户何时取件，
+        // 主动轮询已退役，发单是取件后最自然的验收时机
+        this._acceptanceOnDispatch(printerId, task.recordId).catch((err) =>
+          console.error('[视觉验收] 发单触发失败:', err.message));
         return null;
       }
       // v113/v119 忙机排队语义：指定机「打印中」或「FAILED 挂态（待重启）」= 本单排队
@@ -1995,6 +2032,10 @@ class Dispatcher {
     if (this.printing.get(printer.id) !== task) return;
     this.printing.delete(printer.id);
     printerManager.updateState(printer.id, { activeTask: null });
+    // v146（曼波裁决「失败/取消也走视觉模块」）：人工取消收尾挂闸——板上常有半成品
+    // 残件，机器不得立即对队列开新件（撞残件）。external- 闸走发单触发验收/确认/TTL
+    // 可摘：清板后下个发单验收板空自动放行
+    this._gateResidueAfterStop(printer, task, '人工取消');
 
     if (isLocalTask(task)) {
       storeSafe(() => reservationStore.updateStatus(
@@ -2030,6 +2071,9 @@ class Dispatcher {
     if (this.printing.get(printer.id) !== task) return;
     this.printing.delete(printer.id);
     printerManager.updateState(printer.id, { activeTask: null });
+    // v146（曼波裁决）：失败收尾挂闸——断料/堵料/跌件后板上常有残件，重排单在验收
+    // 放行前不会直打（matchPrinter 排除持闸机）；清残件后发单验收板空即自动接续
+    this._gateResidueAfterStop(printer, task, `失败：${String(reason || '').slice(0, 40)}`);
     // v116 报错群播（曼波令）：系统判定的打印失败（机端故障/幽灵失败/stale 异常）→
     // 3D 打印群报告——人因终止走 humanTerminateTask 不经此，不会误报
     sendFailureReport(
@@ -2651,6 +2695,72 @@ class Dispatcher {
    * 无任何程序通道，只能干等 24h TTL。现全量接管（人工📸按钮/取件码回码/确认按钮
    * 仍是先到先得的并行通道，互不冲突）。
    */
+  /**
+   * v146 发单触发验收（曼波裁决「下一个人发单时才触发——机器不知道我什么时候取件」）：
+   * 新单被闸挡住排队时触发一次视觉验收——
+   *   板空 → releaseHold 放行 + plaza（该单随即开打）；
+   *   有件 → 闸保持 + DM 申请人/警告确认人（节流）；
+   *   灰区/低位板不可判 → 闸保持（梯度抬 Z 复审先行），下个发单再试。
+   * 按 recordId 去重（同单多轮匹配只触发一次）；打印工作态跳过（v140 状态门）。
+   * 主动轮询已退役——验收的持续兜底：确认按钮/取件码/TTL。
+   */
+  async _acceptanceOnDispatch(printerId, recordId) {
+    const pid = Number(printerId);
+    const st = this._externalWatchState.get(pid) || {};
+    if (st.running || st.lastAcceptFor === recordId) return;
+    st.running = true;
+    st.lastAcceptFor = recordId;
+    this._externalWatchState.set(pid, st);
+    try {
+      const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
+      const printerName = fleetState.name || `printer=${pid}`;
+      const workStates = ['打印中', '准备中', '切片中', '暂停'];
+      if (workStates.includes(String(fleetState.status || ''))) return; // v140 状态门
+      if (!String(this.receiptHold.get(pid) || '').startsWith('external-')) {
+        // R 系闸：单据闸的取件验收仅在有有效空板基准时做（差分可靠），否则交人工/TTL
+        if (!require('./visualEvidence').hasBaseline(printerName)) return;
+      }
+      console.log(`[视觉验收] ${printerName} 发单触发板面验收（单 ${recordId}）…`);
+      let snap = null;
+      try {
+        snap = await this._snapWithLight(pid, printerName, 'accept');
+      } catch (err) { snap = { ok: false, error: err.message }; }
+      if (!snap.ok) { console.warn(`[视觉验收] ${printerName} 拍照失败：${snap.error}`); return; }
+      const ve = require('./visualEvidence');
+      let verdict = null;
+      try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+      if (verdict && verdict.lowBed) {
+        const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, false);
+        if (re.verdict) verdict = re.verdict;
+      }
+      const noBase = !ve.hasBaseline(printerName);
+      if (verdict && verdict.empty === false && noBase) {
+        // 无基准判「有件」不可信（几何对内壁画像误报）——梯度抬 Z 复审后再下结论
+        const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, true);
+        if (re.verdict) verdict = re.verdict;
+      }
+      if (!verdict) { console.warn('[视觉验收] 判定失败——闸保持'); return; }
+      if (verdict.empty === true && !verdict.cautious) {
+        const out = this.releaseHold(pid);
+        this._externalWatchState.delete(pid);
+        plaza.append({ event: '发单触发验收放行', title: `${printerName} 板面判定干净（${verdict.note}）——取件闸自动放行，新单立即开打` });
+        console.log(`[分发] ✅ 发单触发验收放行：${printerName}——${out.recordId} 闸摘，队列继续`);
+      } else if (verdict.empty === false) {
+        plaza.append({ event: '发单验收有件', title: `${printerName} 板面有件未取（发单验收）——请先取件，取走后再发单或走确认/TTL` });
+        console.log(`[视觉验收] ${printerName} 板面有件——闸保持`);
+        if (!String(this.receiptHold.get(pid) || '').startsWith('external-')) {
+          storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
+            `📦 取件提醒：${printerName} 板面经摄像头判定**还有件未取**——请先取件（取走后重发/等下轮验收即自动开打）。`), 'accept-dm');
+        }
+      } else {
+        console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下个发单再试`);
+      }
+    } finally {
+      st.running = false;
+      this._externalWatchState.set(pid, st);
+    }
+  }
+
   async sweepExternalVisualWatch() {
     const targets = [...this.receiptHold.entries()];
     const extCount = targets.filter(([, r]) => String(r).startsWith('external-')).length;
@@ -3149,6 +3259,8 @@ class Dispatcher {
       if (!this.queue.some((t) => t.recordId === task.recordId)) this.queue.push(task);
       this.persistState();
       this.trigger('queue-sweep');
+      if (holdPending) this._acceptanceOnDispatch(Number(printer.id), task.recordId).catch((err) =>
+        console.error('[视觉验收] 人工发单触发失败:', err.message));
       console.log(`[分发] ${task.applicationNo || task.recordId} 人工指定 ${printer.name}（${why}）——入队列排队，闸摘/打完自动开打`);
       return { manualOnly: false, queued: true, message: `${printer.name} ${why}——${task.applicationNo || task.recordId} 已入队列排队，闸摘/打印完成自动开打` };
     }

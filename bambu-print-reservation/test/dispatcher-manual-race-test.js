@@ -36,7 +36,8 @@ const stubs = {
     downloadApprovalAttachment: () => downloadGate.promise,
   },
   [path.join(ROOT, 'src/feishu/bot.js')]: {
-    sendMessage: async () => ({}),    buildJobFailedCard: () => ({}),
+    sendMessage: async () => ({}),
+    buildJobFailedCard: () => ({}),
     buildJobCancelledCard: () => ({}),
     buildQueueCard: () => ({}),
     buildMaterialMissingCard: () => ({}),
@@ -317,6 +318,9 @@ function taskOf(rid, appNo) {
   check('重复丢弃报错（幂等护栏）', dismissErr.includes('放弃池中没有'), dismissErr);
 
   console.log('\n== 7. 状态白名单放行：「已通过」单人工直发照常工作 ==');
+  dispatcher.receiptHold.clear(); // v146 前序场景闸残留会让直发走 v136 排队分支（新语义）
+  dispatcher.receiptHoldAt.clear();
+  dispatcher._externalWatchState.clear();
   reservationRecords = [
     { record_id: 'rOK', fields: { 申请编号: '2026OK', 申请状态: '已通过', 切片文件: [{ name: 'ok.3mf', file_token: 'tok_ok' }] } },
   ];
