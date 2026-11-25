@@ -1,0 +1,135 @@
+/**
+ * 报错码语义表（v147/v148，曼波令「报错码与实际问题匹配——群通知给具体问题描述而不是
+ * 发个错误码」+「区分打印前机端自报错 vs 打印途中报错，按类自动处理」）：
+ *   - describe(code) → { phase, desc, action }：拓竹 fail_reason/print_error 十进制位图
+ *     + 段级 fallback（高 16 位分段：0x03xx=人因/运动控制、0x05xx=口径/文件/存储、
+ *     0x07xx/12xx=AMS、0x0Cxx=AI 摄像头——调研工位官方 wiki 核实）
+ *   - describeHms(attr, code) → 同结构：HMS 码走「段-码」十六进制键（0300-8015 形态）
+ *   - phase：before=打印前机端自拒（调平/口径/文件/AMS——无实际消耗）｜during=打印途中
+ *     （断料/堵料/跌件/热异常——有消耗）｜human=人因（停止/取消）｜unknown=待真机核对
+ *   - 建议动作：before→不重排转人工｜during→按失败重排｜human→取消收尾不重排
+ *
+ * ⚠ 命名空间警告（调研工位核实）：HMS 十六进制码（0300-8015 形态）与 fail_reason/
+ * print_error 十进制位图是**两套编码**，同形值语义不同（0300-8015 断料 HMS ≠
+ * 0x03008015 位图人因停止；0300-400C 取消 ≠ 0500-400C 没插 SD 卡）——入库按各自键空间。
+ * ⚠ remain 式教训同理：本表「待真机核对」条目不作自动处理依据，仅翻译展示。
+ */
+
+// ---------- 拓竹 fail_reason / print_error 十进制位图（A 节：实验室实锤+段规则） ----------
+const DEC_CODES = {
+  50348044: { phase: 'human', desc: '打印已取消——有人在机器屏幕或 App 上取消了任务', action: 'human-terminate' },
+  50331653: { phase: 'human', desc: '机端人工停止（A1/P1 老世代停止指纹 0x03000005）——非硬件故障', action: 'human-terminate' },
+  83902535: { phase: 'before', desc: '喷嘴口径不匹配（0x05004047）——切片文件口径与机器实装喷嘴不符，机端秒拒', action: 'no-retry' },
+  70001: { phase: 'during', desc: '打印异常中止（具体原因看机器屏幕）', action: 'retry' },
+};
+
+// 段级 fallback（高位 16 位）：未收录的具体码按段给通用描述
+const SEG_FALLBACK = [
+  { test: (v) => (v & 0xffff0000) === 0x03000000, phase: 'human', desc: '运动控制/人因段错误（0x03 段——含人工停止、暂停、仓门、调平类）' },
+  { test: (v) => (v & 0xffff0000) === 0x05000000, phase: 'before', desc: '文件/口径/存储段错误（0x05 段——切片文件、喷嘴口径、SD 卡类）' },
+  { test: (v) => (v & 0xffff0000) === 0x07000000 || (v & 0xffff0000) === 0x12000000, phase: 'during', desc: 'AMS 供料段错误（0x07/0x12 段——料盘/送料/回抽类）' },
+  { test: (v) => (v & 0xffff0000) === 0x0c000000, phase: 'during', desc: 'AI 摄像头检测段（0x0C 段——首层/拉丝检测类）' },
+];
+
+// ---------- 拓竹 HMS 码（十六进制「段-码」键，官方 wiki 全表节选） ----------
+// phase: before=打印前机端自拒 / during=打印途中 / human=人因 / unknown=待真机核对
+const HMS_HEX = {
+  // —— 打印前类（调平/归位/口径/文件/存储/环境——机端自拒，无消耗）——
+  '0300-4002': { phase: 'before', desc: '自动调平失败，打印中止', action: '人工清热床异物/重做调平后重发' },
+  '0300-4000': { phase: 'before', desc: 'Z 轴归位失败，打印中止', action: '人工检查 Z 限位/丝杆' },
+  '0300-4009': { phase: 'before', desc: 'XY 归位失败', action: '人工检查皮带/限位' },
+  '0300-400A': { phase: 'before', desc: '机械振动校准失败', action: '重发一次可试，再败转人工' },
+  '0300-400E': { phase: 'before', desc: '电机自检失败', action: '人工跑自检程序' },
+  '0300-4005': { phase: 'before', desc: '喷嘴风扇转速异常', action: '人工检查风扇堵转/线材' },
+  '0500-4038': { phase: 'before', desc: '切片文件喷嘴口径与机器不符，文件无法打印', action: '改口径重新切片重传' },
+  '0500-4037': { phase: 'before', desc: '文件与打印机型号不兼容', action: '用对应机型配置重新切片' },
+  '0500-8036': { phase: 'before', desc: '切片文件与机型不匹配', action: '核对机型预设后重传' },
+  '0500-4014': { phase: 'before', desc: '切片失败', action: '检查切片参数重传' },
+  '0500-4002': { phase: 'before', desc: '文件路径/文件名不支持', action: '重命名重传' },
+  '0500-4003': { phase: 'before', desc: '打印文件解析失败（文件损坏）', action: '重新导出/上传' },
+  '0500-400B': { phase: 'before', desc: '文件下载失败（网络异常）', action: '查网络后重传' },
+  '0500-400C': { phase: 'before', desc: '没插 SD 卡', action: '插卡重发' },
+  '0500-4008': { phase: 'before', desc: '任务启动失败', action: '重启机器后重发' },
+  '0500-4006': { phase: 'before', desc: '存储空间不足', action: '清理 SD 卡后重发' },
+  '0500-C010': { phase: 'before', desc: 'SD 卡读写异常', action: '换卡或格式化 FAT32' },
+  '0500-403A': { phase: 'before', desc: '环境温度过低（<10°C）机器拒绝动作', action: '保温/转人工' },
+  '0300-8011': { phase: 'before', desc: '热板与切片 G-code 不匹配（没放官方带标记热板/放错板）', action: '换正确热板后重发' },
+  '0C00-8009': { phase: 'before', desc: '找不到热板定位标记（没放官方板/板放偏）', action: '摆正带标记热板后重发' },
+  '0300-8019': { phase: 'before', desc: '没放热板', action: '放板重发' },
+  '12FF-4001': { phase: 'before', desc: '禁用了 AMS 但 AMS 里还挂着料（应从料架走料）', action: '卸 AMS 料改挂料架后重发' },
+  // —— 打印中类（断料/堵料/跌件/热异常/AI 检测——有消耗）——
+  '0300-8015': { phase: 'during', desc: '断料（料已耗尽），换料后可续打', action: '换料续打；不行按失败重排' },
+  '0300-8004': { phase: 'during', desc: '断料（料盘侧）', action: '换料续打' },
+  '0300-8016': { phase: 'during', desc: '喷嘴堵料（挤出异常检测）', action: '人工通喷嘴后续打或重排' },
+  '0300-4006': { phase: 'during', desc: '喷嘴堵塞，打印中止', action: '必须人工通/换喷嘴，任务重排' },
+  '0300-8008': { phase: 'during', desc: '喷嘴温度异常，打印中止', action: '人工检查加热棒/热敏，重排' },
+  '0300-8009': { phase: 'during', desc: '热床温度异常', action: '人工检查热床接线，重排', unknown: true },
+  '0300-800F': { phase: 'during', desc: '仓门/顶盖被打开，打印自动暂停', action: '关门后机器上点继续；久无人则重排' },
+  '0300-8005': { phase: 'during', desc: '挤出机前盖（工具头罩）脱落', action: '装回前盖后继续' },
+  '0300-8002': { phase: 'during', desc: '首层检测发现首层缺陷', action: '查实物决定续打或停，默认重排' },
+  '0300-8003': { phase: 'during', desc: 'AI 检测到拉丝缺陷（spaghetti）', action: '看摄像头确认；真失败停+重排' },
+  '0C00-8042': { phase: 'during', desc: 'AI 打印监控检测到缺陷（警告，不自动停）', action: '看摄像头确认，可下调 AI 灵敏度' },
+  '0C00-8005': { phase: 'during', desc: '废料斗堵料堆积，有撞件风险', action: '停机清废料斗' },
+  '0300-800D': { phase: 'during', desc: '模型跌落/挤出异常检测', action: '摄像头确认；跌件即停+重排' },
+  '0300-8014': { phase: 'during', desc: '喷嘴被料粘住或热板没装好', action: '清喷嘴/重放热板后继续' },
+  '0300-8017': { phase: 'during', desc: '热床有异物', action: '清理后继续' },
+  '0300-8000': { phase: 'unknown', desc: '未知原因暂停', action: '看屏点继续；持续挂起转人工' },
+  '0300-8001': { phase: 'human', desc: '用户手动暂停了打印', action: '找操作人确认；超时无人理则重排' },
+  '0300-400D': { phase: 'during', desc: '断电续打恢复失败', action: '人工决定清残料重打或续打' },
+  // —— AMS/料道类（打印中换料/回抽）——
+  '0300-4008': { phase: 'during', desc: 'AMS 换料失败', action: '人工查 AMS 料道后继续/重排' },
+  '07FF-8011': { phase: 'during', desc: 'AMS 断料（弹重试形态）', action: '补料后点重试' },
+  '07FF-8010': { phase: 'during', desc: 'AMS 辅助电机过载/料盘卡死（缠料）', action: '理料盘查卡料后重试' },
+  '07FF-8004': { phase: 'during', desc: '料回抽失败（卡在 AMS 或工具头）', action: '查卡料点重试' },
+  '07FF-8015': { phase: 'during', desc: '回抽失败：料可能断在挤出机里', action: '人工拆检挤出机断料' },
+  '07FF-8007': { phase: 'during', desc: '挤出失败：挤出机堵或料卡', action: '通挤出机后重试' },
+  '07FF-8003': { phase: 'during', desc: '从挤出机退料失败（堵/断料）', action: '查堵点/断料后重试' },
+  '07FF-8005': { phase: 'during', desc: 'AMS 送料失败（料头没剪平/料盘卡）', action: '剪平料头重插、点重试' },
+  '07FF-8006': { phase: 'during', desc: '送料到工具头失败', action: '查 PTFE 管/料盘' },
+  '07FF-8016': { phase: 'during', desc: '挤出机出料不正常', action: '查喷嘴；缺陷可接受可续打' },
+  '07FF-8001': { phase: 'during', desc: 'AMS 剪料失败/切刀卡住', action: '拉出切刀把手后重试' },
+};
+
+// ---------- 闪铸 Flashforge（Creator 5 HTTP/IFS 通道，社区固件文档） ----------
+const FLASHFORGE_CODES = {
+  '1': { phase: 'before', desc: '序列号/检查码不对（机器可能重新生成过检查码）', action: '找管理员重取 SN/检查码' },
+  '2': { phase: 'before', desc: '机器正忙（打印中又传任务）', action: '等 ready 再发（分发层已有熔断）' },
+  '3': { phase: 'before', desc: '要打的文件不在机器上', action: '重新上传后再发' },
+  '-1': { phase: 'before', desc: '请求参数错误', action: '修请求本身，不重试' },
+  '-2': { phase: 'before', desc: '机器没开「仅局域网模式」，API 拒答', action: '机器上开 LAN-only 后再派单' },
+  E0100: { phase: 'during', desc: '料站第 1 通道进料超时（缺料/卡料）', action: '换料/理料后重试' },
+  E0101: { phase: 'during', desc: '料站第 2 通道进料超时（缺料/卡料）', action: '换料/理料后重试' },
+  E0104: { phase: 'during', desc: '料站通道退料超时（换料中断）', action: '理料后重试' },
+  E0108: { phase: 'during', desc: '送料到挤出机失败（料传感器超时）', action: '查进料路径后重试' },
+  E0109: { phase: 'during', desc: '计米器堵转（缠料/卡料）', action: '必须人工理料，重排任务' },
+};
+
+/** 拓竹 HMS 查询：attr/code 为机端报文十进制原值 → 「段-码」hex 键 */
+function describeHms(attr, code) {
+  const attrHex = (Number(attr) || 0).toString(16).padStart(4, '0').slice(-4);
+  const codeHex = (Number(code) || 0).toString(16).padStart(4, '0').slice(-4);
+  return HMS_HEX[`${attrHex}-${codeHex}`] || null;
+}
+
+/** 十进制位图查询：具体码 → 段级 fallback（0x03 人因段等） */
+function describe(code) {
+  const key = Number(code);
+  if (Number.isFinite(key) && DEC_CODES[key]) return DEC_CODES[key];
+  if (Number.isFinite(key) && key > 0) {
+    for (const seg of SEG_FALLBACK) {
+      if (seg.test(key)) return { phase: seg.phase, desc: `${seg.desc}（码 ${key}，段级通用描述）`, action: '按阶段处理，具体看屏' };
+    }
+  }
+  const s = String(code || '').trim();
+  if (s && FLASHFORGE_CODES[s]) return FLASHFORGE_CODES[s];
+  return null;
+}
+
+/** 群通知文案：裸码 → 「码（人话描述｜阶段）」；未收录码原样返回 */
+function describeText(code) {
+  const d = describe(code);
+  if (!d) return String(code || '');
+  return `${code}（${d.desc}｜${d.phase === 'before' ? '打印前' : d.phase === 'during' ? '打印途中' : d.phase === 'human' ? '人因' : '待核对'}）`;
+}
+
+module.exports = { describe, describeText, describeHms, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
