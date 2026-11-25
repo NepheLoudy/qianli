@@ -687,6 +687,7 @@ class Dispatcher {
             // v131：外部占用开始（机端「再次打印」/Studio 直打）——系统纳入监控，
             // 选机层按忙机排队；完成/异常由 finish/failed/idle 的 external 分支收尾置闸
             this.externalBusy.set(printer.id, { at: Date.now(), file, event: 'start' });
+            this._logExternalJob(printer.name, file, 'start', Date.now());
             console.log(`[分发] 🔎 外部占用登记：${printer.name} 机端直打「${file}」（非系统派单）——队列单将自动排队`);
             plaza.append({ event: '机端直打', title: `${printer.name} 开始机端直打「${file}」（非系统派单）——系统纳入监控，队列单将自动排队` });
           }
@@ -753,12 +754,17 @@ class Dispatcher {
    */
   _settleExternal(printer, external, how) {
     this.externalBusy.delete(printer.id);
-    const holdId = `external-${Date.now().toString(36)}`;
+    // v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：holdId 带文件短名
+    // （页面/日志可读）+ 收尾落 JSONL（plaza 在 PLAZA_ENABLED!=1 时静默，直打历史此前
+    // 完全无持久化痕迹——v131 前的直打更是零感知）
+    const fileShort = String(external.file || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w\u4e00-\u9fa5.-]/g, '') || 'job';
+    const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
     this.receiptHold.set(printer.id, holdId);
     this.receiptHoldAt.set(printer.id, Date.now());
+    this._logExternalJob(printer.name, external.file, `finish:${how}`, external.at);
     this.persistState();
     console.log(`[分发] 🔎 机端直打${how}：${printer.name}（${external.file || '未知文件'}）——板面待人工确认，取件闸自动挂上`);
-    plaza.append({ event: '机端直打收尾', title: `${printer.name} 机端直打${how}——板面待取件确认，队列闸已自动挂上（确认取件/视觉判定/TTL 可摘）` });
+    plaza.append({ event: '机端直打收尾', title: `${printer.name} 机端直打${how}「${external.file || '未知文件'}」——板面待取件确认，队列闸已自动挂上（确认取件/视觉判定/TTL 可摘）` });
     // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
     setImmediate(() => {
       this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
@@ -769,6 +775,30 @@ class Dispatcher {
       }).catch((e) => console.warn('[分发] 外部基准照异常:', e.message));
     });
     this.trigger('receipt-ack'); // 触发匹配：队列单选持闸机入队排队（v105 held 语义），闸摘自动开打
+  }
+
+  /**
+   * v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：机端直打生命周期
+   * JSONL 持久化——start（登记/对账补登记）/finish（收尾置闸，带用时）。append-only
+   * 与视觉样本同模式；PLAZA_ENABLED!=1 静默时的唯一持久痕迹。失败不阻塞主流程。
+   */
+  _logExternalJob(printerName, file, event, startedAt) {
+    try {
+      const fsMod = require('fs');
+      const dir = process.env.EXTERNAL_JOBS_FILE
+        ? require('path').dirname(process.env.EXTERNAL_JOBS_FILE)
+        : path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_external-jobs');
+      fsMod.mkdirSync(dir, { recursive: true });
+      const outFile = process.env.EXTERNAL_JOBS_FILE || path.join(dir, 'external-jobs.jsonl');
+      fsMod.appendFileSync(outFile, JSON.stringify({
+        ts: new Date().toISOString(),
+        printer: printerName,
+        file: file || null,
+        event, // start | finish:完成/异常结束/中断回空闲
+        startedAt: startedAt ? new Date(startedAt).toISOString() : null,
+        durationMin: startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 60000)) : null,
+      }) + '\n');
+    } catch { /* 记录失败不阻塞主流程 */ }
   }
 
   /**
@@ -800,6 +830,7 @@ class Dispatcher {
         if (!this.externalBusy.has(pid)) {
           const file = String(st.subtaskName || '').trim() || '未知文件';
           this.externalBusy.set(pid, { at: now, file, event: 'reconciled' });
+          this._logExternalJob(st.name, file, 'start', now);
           console.log(`[分发] 🔎 外部占用对账补登记：${st.name} 机端在打「${file}」（系统无在册单）——队列单自动排队`);
           plaza.append({ event: '机端直打', title: `${st.name} 检测到机端直打「${file}」（非系统派单）——系统纳入监控，队列单自动排队` });
         }
