@@ -2561,6 +2561,26 @@ app.post('/api/chat/command', chatCommandGuard, async (req, res) => {
 
 // ---------- 分发引擎 ----------
 
+// v144/v149 机端直打历史（external-jobs.jsonl 反读，登录即可见——直打件没有预约单，
+// 这份清单是「谁在机器上私自打过什么」的唯一持久档案；观察台/审批台直打区块消费）
+app.get('/api/external-jobs', requireUser(), (req, res) => {
+  try {
+    const limit = Math.min(200, Number(req.query.limit) || 50);
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const file = process.env.EXTERNAL_JOBS_FILE
+      || pathMod.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_external-jobs', 'external-jobs.jsonl');
+    if (!fsMod.existsSync(file)) return res.json({ jobs: [] });
+    const lines = fsMod.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    const jobs = lines.slice(-limit * 2).map((l) => {
+      try { return JSON.parse(l); } catch { return null; }
+    }).filter(Boolean).slice(-limit).reverse(); // 最近在前
+    res.json({ jobs });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.get('/api/dispatch/queue', requireUser(), (req, res) => {
   res.json({
     queue: dispatcher.getQueueSnapshot(),

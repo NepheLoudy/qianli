@@ -94,6 +94,11 @@ function toggleTheme() {
       <h2>⏳ 排队池 <span class="sub" id="queuePoolCount"></span></h2>
       <div class="detail" style="margin-bottom:8px">已入队等待的单据 + 各机占用释放点——机子空闲/取件放行/存储恢复后<b>自动开打，无需人工</b>（v113 忙机排队：同型号机忙时单子在这里排队而非转人工）。</div>
       <div id="queuePoolList"></div>
+      <div id="extJobsBox" style="display:none;margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
+        <h3 style="font-size:15px;margin:0 0 6px">🔧 机端直打历史 <span class="sub" id="extJobsCount"></span></h3>
+        <div class="detail" style="margin-bottom:8px">机端「再次打印」/Studio 直打不经系统预约——这份档案是它们<b>唯一的持久记录</b>（v144 起：开始/收尾+用时+撞板警示全落档）。直打件打完会自动挂取件闸走视觉验收。</div>
+        <div id="extJobsList" class="detail" style="font-size:12px"></div>
+      </div>
       <div id="visualPendingBox" style="display:none;margin-top:16px;border-top:1px solid var(--line);padding-top:14px">
         <h3 style="font-size:15px;margin:0 0 6px">📦 视觉取件待办 <span class="sub" id="visualPendingCount"></span></h3>
         <div class="detail" style="margin-bottom:8px">已点「确认取件」但闸保持的待核单——点击确认后请看图核对：基准照（打完时板上件）vs 当前照（确认时板面）。<b>件还在板上会私信提醒申请人</b>，判定后队列才继续。</div>
@@ -198,6 +203,7 @@ async function loadAll() {
     renderPending(pending);
     renderActive(active);
     renderQueuePool(queueData, records); // v114 排队池 UI（曼波令）：队列单 × 机队实况——等什么一目了然
+  renderExtJobs(); // v149 机端直打历史（直打件无预约单——这份档案是唯一持久记录）
   } catch (err) {
     $('pendingList').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
   }
@@ -300,6 +306,27 @@ function renderQueuePool(qd, records) {
     return d;
   })();
   extHost.innerHTML = extHtml;
+}
+
+/** v149 机端直打历史区块（直打件无预约单——external-jobs.jsonl 是唯一持久记录） */
+async function renderExtJobs() {
+  try {
+    const res = await fetch('/api/external-jobs?limit=12');
+    if (!res.ok) return;
+    const d = await res.json();
+    const box = $('extJobsBox');
+    if (!box) return;
+    const jobs = d.jobs || [];
+    if (!jobs.length) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    $('extJobsCount').textContent = `（最近 ${jobs.length} 条）`;
+    $('extJobsList').innerHTML = jobs.map((j) => {
+      const ev = String(j.event || '');
+      const icon = ev === 'start' ? '▶' : ev.startsWith('finish') ? '✔' : ev.startsWith('gate') || ev.startsWith('start:') ? '⚠' : '·';
+      const dur = j.durationMin != null ? `｜用时 ${j.durationMin} 分钟` : '';
+      return `<div>· ${esc(fmtLocalTime(j.ts, true))} ${icon} <b>${esc(j.printer || '?')}</b>「${esc(j.file || '?')}」${esc(ev)}${dur}</div>`;
+    }).join('');
+  } catch { /* 拉取失败静默——下轮再试 */ }
 }
 
 /** v132 external 闸视觉放行（曼波令多特征拟合）：拍板面→判定→板空自动放行/有件保持 */

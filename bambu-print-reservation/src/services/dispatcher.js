@@ -708,6 +708,7 @@ class Dispatcher {
             // 未取，直打撞板风险高。不登记不拦（拦不住机端行为），plaza 高声警示
             console.warn(`[分发] ⚠️ ${printer.name} 取件闸挂起期间开始机端直打「${file}」——板上可能还有未取件，撞板风险！`);
             plaza.append({ event: '持闸机直打警告', title: `⚠️ ${printer.name} 板上未确认取件却又开始机端直打「${file}」——请立即到场确认，撞板风险！` });
+            this._logExternalJob(printer.name, file, 'start:持闸机上直打（撞板风险警示）', Date.now()); // v149：plaza off 时留档
           } else {
             // v131：外部占用开始（机端「再次打印」/Studio 直打）——系统纳入监控，
             // 选机层按忙机排队；完成/异常由 finish/failed/idle 的 external 分支收尾置闸
@@ -2602,6 +2603,8 @@ class Dispatcher {
             try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
             console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，基准照已更新`);
             plaza.append({ event: '视觉取件确认', title: `${p.printerName} 板面已确认取走——滞留单自动放行` });
+            storeSafe(() => reservationStore.appendHistory(recordId,
+              `视觉复查判定板面已清（${verdict.diffPct}%）——取件闸自动放行，队列继续`), 'visual-recheck-history'); // v149：plaza off 时单据留痕
           } else if (verdict.empty === false) {
             console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）${dmCapped ? '（DM 已达上限，继续重判盯梢）' : `——DM 提醒申请人（第 ${p.remindCount} 次）`}`);
             if (!dmCapped) {
@@ -2964,6 +2967,8 @@ class Dispatcher {
       const name = (st && st.name) || `printer=${pid}`;
       console.log(`[分发] 存储熔断解除：${name} sdcard 已恢复（熔断 ${Math.round((Date.now() - info.at) / 60000)} 分钟）——队列恢复`);
       plaza.append({ event: '存储恢复', title: `${name} 存储已恢复，熔断解除——滞留队列自动继续` });
+      storeSafe(() => reservationStore.appendHistory(info.recordId,
+        `存储熔断解除（${name} sdcard 恢复）——滞留单继续自动分发`), 'storage-recover-history'); // v149：plaza off 时单据留痕
     }
   }
 
