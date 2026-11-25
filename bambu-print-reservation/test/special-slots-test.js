@@ -60,18 +60,37 @@ check('分发自动映射：特种槽被排除——普通槽照选', () => {
   specialSlotsStore.set('H2D', []);
 });
 
-check('分发自动映射：全部槽被隔离 → 回落默认槽（自动系统宁可默认也不碰特种槽）', () => {
+check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错转人工（宁可人审不可打废）', () => {
   specialSlotsStore.set('H2D', ['AMS 0·槽1', 'AMS 0·槽2']);
-  const fm = buildAmsMapping(
+  assert.throws(() => buildAmsMapping(
     { color: '', materialExclude: [] },
     { name: 'H2D', ams: [
       { slot: 'AMS 0·槽1', type: 'PETG', colorHex: 'FF0000', amsId: 0, trayId: 1 },
       { slot: 'AMS 0·槽2', type: 'PETG', colorHex: '00FF00', amsId: 0, trayId: 2 },
     ] },
     { filaments: [{ type: 'PETG', colorHex: '00FF00' }] },
-  );
-  assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 0, slot_id: 0 }], '全隔离回落 AMS0·0 告警路径');
+  ), /无同材料有料槽——转人工/, '全隔离不再瞎回落默认槽（可能空槽/跨材料/左喷嘴外挂）');
   specialSlotsStore.set('H2D', []);
+  // v142 外挂盘排除：左喷嘴外挂（external:true amsId 254）绝不进自动映射——
+  // 林心怡实案（PLA 黑件色距最近命中外挂左盘→左喷嘴→外挂无料卡死）
+  const fm = buildAmsMapping(
+    { color: '', materialExclude: [] },
+    { name: 'H2D', ams: [
+      { slot: 'AMS 0·槽2', type: 'PLA', colorHex: 'C12E1F', amsId: 0, trayId: 2, remain: 74 },
+      { slot: '外挂料盘·左', type: 'PLA', colorHex: '161616', external: true, amsId: 254, trayId: 0, remain: null },
+    ] },
+    { filaments: [{ type: 'PLA', colorHex: '161616' }] },
+  );
+  assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 0, slot_id: 2 }], '黑色件映射到 AMS 红 74% 槽（同耗材降级）而非外挂左盘');
+  // v142 余量护栏：remain<=0 空槽不参与映射
+  assert.throws(() => buildAmsMapping(
+    { color: '', materialExclude: [] },
+    { name: 'H2D', ams: [
+      { slot: 'AMS 0·槽0', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 0, remain: 0 },
+      { slot: 'AMS 0·槽2', type: 'PLA', colorHex: 'C12E1F', amsId: 0, trayId: 2, remain: 74 },
+    ] },
+    { filaments: [{ type: 'PETG', colorHex: 'C1C1C1' }] },
+  ), /转人工/, '唯一同材料槽余量 0 → 抛错转人工（选了也中途缺料）');
 });
 
 check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提单 prefTray 全链 + 观察台/预约台 UI', () => {

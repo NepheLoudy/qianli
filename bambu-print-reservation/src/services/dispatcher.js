@@ -202,10 +202,9 @@ function parseHexColor(s) {
 function autoMapEntry(f, trays, prefColorHex = null) {
   const want = String((f && f.type) || '').trim().toUpperCase();
   if (!want) {
-    // v102 曼波令「同耗材降级，不能跨耗材」：材料未知时不许遍历任意槽按色瞎配
-    // （原 pick 对空 want 跳过材料过滤=跨耗材通道）——回落机端默认槽并告警人工核对
-    console.warn('[分发] 用料材料未知，回落 AMS0 槽 0（请人工核对供料槽，跨耗材会拒打/打废料）');
-    return { entry: { ams_id: 0, slot_id: 0 }, level: 'fallback', dist: null, tray: null };
+    // v102「跨耗材不许瞎配」+ v142（曼波令「老是分发到左喷嘴卡死」）：材料未知时不再
+    // 回落默认槽（可能空槽/跨材料/左喷嘴外挂）——直接抛错转人工，宁可人审不可打废
+    throw new Error('文件用料材料未知——无法自动映射供料槽（转人工核对）');
   }
   const target = prefColorHex || (f && f.colorHex ? String(f.colorHex).replace('#', '').toUpperCase() : null);
   const pick = (level) => {
@@ -220,10 +219,9 @@ function autoMapEntry(f, trays, prefColorHex = null) {
   };
   let hit = pick('exact') || pick('family');
   if (!hit) {
-    // v102 曼波令「同耗材降级，不能跨耗材」：材料不匹配时不按首槽瞎配——统一回落
-    // 机端默认槽 AMS0·0 并告警人工把关。材料内颜色降级（exact/family 命中超色差阈值）不受影响
-    console.warn(`[分发] 用料「${(f && f.type) || '未知'}」在本机料位无同材料匹配，回落 AMS0 槽 0（请人工核对供料槽）`);
-    return { entry: { ams_id: 0, slot_id: 0 }, level: 'fallback', dist: null, tray: null };
+    // v142（左喷嘴卡死实案）：无同材料槽不再回落默认槽（AMS0·0 可能空/跨材料/喷嘴错侧）
+    // ——抛错走「分发失败转人工」，轨迹会写明缺料原因
+    throw new Error(`文件用料「${(f && f.type) || '未知'}」在本机 AMS 无同材料有料槽——转人工核对供料`);
   }
   const level = prefColorHex
     ? (hit.dist <= config.dispatch.colorDistanceThreshold ? 'user-exact' : 'user-downgrade')
@@ -257,9 +255,15 @@ function buildAmsMapping(task, printer, fileMeta) {
   // 占位（随便选的），按它映射=打出废料。特种槽只能走提单「特种耗材开关」手动指定
   let specialSlots = [];
   try { specialSlots = require('./specialSlotsStore').get(printer.name); } catch { /* 无清单不隔离 */ }
+  // v142（曼波令「林心怡的单老被分发到左喷嘴，左喷嘴接外挂没料导致卡死」）双护栏：
+  //   ①外挂料盘（external:true，ams_id 254/255=左/右喷嘴）不参与自动映射——左喷嘴接
+  //     外挂且外挂常无料，自动映射命中它=卡死；外挂只走提单/审批手动指定（prefTray）
+  //   ②余量护栏：机端报了余量（remain 非 null）且 <=0 的空槽不参与映射——选了也中途缺料
   const trays = (printer.ams || []).filter((t) => t.type
     && trayAllowed(t, task.materialExclude)
-    && !specialSlots.includes(t.slot));
+    && !specialSlots.includes(t.slot)
+    && !t.external
+    && !(t.remain != null && Number(t.remain) <= 0));
   // v97 用户指定色（仅 hex 通道；色名不参与直通映射）——对首条用料生效，多色件其余随文件
   const userHex = parseHexColor(task && task.color);
   const colorNotes = [];
