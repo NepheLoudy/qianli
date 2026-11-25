@@ -1725,3 +1725,13 @@
 - src/printer/flashforge.js:166 `require('./plaza')` → `require('../services/plaza')`：原路径解析 src/printer/plaza.js（不存在），MODULE_NOT_FOUND 被 :168 try/catch 静默吞——「打印机服务异常」钩子死调用（PLAZA_ENABLED=1 时也永不写入）；修复后钩子可达（开关仍默认关，当前零行为变化）
 - 注释订正：健康告警注释「30 分钟节流」与实现不符，订正为「仅恰好在 consecutiveErrors===5 触发一次、无周期重报」
 - 新增 test/plaza-hooks-test 3 断言（require 路径回归锚 + 默认关 append 静默不外发），npm test 自动发现全量套件全绿
+
+## v143 · 2026-11-25 · feat
+
+**选机材料覆盖+梯度抬 Z 复审（曼波令「板子应该上抬而非下降」）**
+
+- X1C 卡排队实案取证：颠簸大件打完板降最低位——板面完全在相机视野外（固定相机前上俯视物理极限），轮询拿内壁画像几何误判「有件」→闸保持→队列卡死。X1C 从无有效空板基准（11-23 首采时有件被隔离）。
+- 梯度抬 Z 复审（v143b 撤「3 轮转人工」改程序自解决——曼波明确「不要人工兜底」）：_recheckWithLift 加 preVerdict/forceLift/步长 40mm 梯度 2 步共 80mm（X1C 实测 8mm 远不够），每步重拍判 lowBed 可见即正常判定；sweep 无基准判有件→强制抬 Z 复审。
+- 选机材料覆盖（R20261125-004 PETG 实案）：chooseMachineForSliced 第 5 参 materialType；候选机 AMS「有料(remain>0/null)+非外挂+族匹配(-CF 后缀剥离)」覆盖检查，同型号全不覆盖→转人工播报（补料或人工指定），绝不选注定缺料的机器。
+- 004 现状：放弃池（v142 抛错重试耗尽，error 写明缺料原因）——全队 AMS 确无 PETG 有料槽，需补料或人工恢复指定 P1S 外挂（PETG-CF family 可打）。
+- 53 套全绿。

@@ -2636,6 +2636,16 @@ class Dispatcher {
         } else if (verdict.empty === false) {
           if (st.streak > 0) console.log(`[视觉轮询] ${printerName} 板面判有件（${verdict.note}）——放行计数清零`);
           st.streak = 0;
+          // v143b（曼波令「不要人工兜底，板子应该上抬而非下降」）：无基准判「有件」
+          // 不可信（X1C 低位板：板面出画，几何判定对内壁画像误报）——梯度抬 Z 复审
+          //（+40/步，至多 2 步共 80mm；抬后板面进视野即正常判定），程序自己解决不转人工
+          const noBase = !require('./visualEvidence').hasBaseline(printerName);
+          if (noBase && (st.liftTotal || 0) < 80) {
+            const re = await this._recheckWithLift(printerName, pid, 'watch', verdict, true);
+            if (re.verdict) verdict = re.verdict;
+            st.liftTotal = (st.liftTotal || 0) + (re.liftedMm || 0);
+            console.log(`[视觉轮询] ${printerName} 无基准判有件——梯度抬 Z 复审（累计 ${st.liftTotal}mm）：${verdict.note}`);
+          }
           const now = Date.now();
           if (now - st.lastRemindAt > 2 * 60 * 60 * 1000) {
             st.lastRemindAt = now;
@@ -2734,42 +2744,57 @@ class Dispatcher {
     }
   }
 
-  async _recheckWithLift(printerName, printerId, tag) {
+  /**
+   * v137/v143b 梯度抬 Z 复审：板面不可见（lowBed）或无基准判有件（不可信）时——
+   * 拓竹系 + canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不抬）自动上抬 Z 重拍。
+   * v143b 曼波令「不要人工兜底，板子应该上抬」：步长 40mm（X1C 低位板 8mm 不够进视野
+   * 实案），梯度至多 2 步共 80mm，每步重拍重判 lowBed，可见即正常判定。
+   * @param preVerdict 调用方已判定的结果（跳过首拍直接抬）——null 则先拍首帧
+   * @param forceLift 跳过 lowBed 检查强制抬（无基准判有件的不可信帧）
+   */
+  async _recheckWithLift(printerName, printerId, tag, preVerdict = null, forceLift = false) {
     const printer = printerManager.getPrinterState(printerId)
     || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
-    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     const ve = require('./visualEvidence');
+    let verdict = preVerdict;
+    if (!verdict) {
     const snap1 = await this._snapWithLight(printerId, printerName, tag);
-    let verdict = null;
+    verdict = null;
     if (snap1.ok) {
     try { verdict = await ve.analyzeBedPlate(printerName, snap1.path); } catch { verdict = null; }
     }
-    if (!verdict || !verdict.lowBed) return { verdict, lifted: false };
+    }
+    if (!verdict || (!verdict.lowBed && !forceLift)) return { verdict, lifted: false };
     // 低位板：抬 Z 复审（仅拓竹系 + 合法态）
     if (printer.brand !== 'bambu' || !printerManager.canJogMachine(printer.gcodeState)) {
     console.warn(`[视觉] ${printerName} 板面不可见（低位板/遮挡）但 ${printer.brand !== 'bambu' ? '非拓竹系无法抬 Z' : `状态 ${printer.gcodeState} 不允许动机械`}——转人工`);
     return { verdict, lifted: false };
     }
+    let liftedMm = 0;
+    // v143b 梯度：40mm/步，至多 2 步（板低位出画 X1C 实案：8mm 远不够）
+    for (const step of [40, 40]) {
     try {
-    await printerManager.moveAxisOnPrinter(printerId, 'Z', 8); // 抬 8mm：低位板进入画面
+    await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
+    liftedMm += step;
     await new Promise((r) => setTimeout(r, 2500)); // 运动到位+画面稳定
     } catch (err) {
-    console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}——转人工`);
-    return { verdict, lifted: false };
+    console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}`);
+    return { verdict, lifted: liftedMm > 0, liftedMm };
     }
-    const snap2 = await this._snapWithLight(printerId, printerName, `${tag}-lifted`);
-    if (!snap2.ok) {
-    console.warn(`[视觉] ${printerName} 抬升后重拍失败：${snap2.error}——转人工`);
-    return { verdict, lifted: true };
+    const snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
+    if (!snapN.ok) {
+    console.warn(`[视觉] ${printerName} 抬升后重拍失败：${snapN.error}`);
+    return { verdict, lifted: liftedMm > 0, liftedMm };
     }
     let v2 = null;
-    try { v2 = await ve.analyzeBedPlate(printerName, snap2.path); } catch { v2 = null; }
-    if (v2 && v2.lowBed) {
-    console.warn(`[视觉] ${printerName} 抬升 8mm 后板面仍不可见——转人工`);
-    return { verdict: v2, lifted: true };
+    try { v2 = await ve.analyzeBedPlate(printerName, snapN.path); } catch { v2 = null; }
+    if (v2 && !v2.lowBed) {
+    console.log(`[视觉] ${printerName} 抬 Z ${liftedMm}mm 复审：${v2.note}`);
+    return { verdict: v2, lifted: true, liftedMm };
     }
-    console.log(`[视觉] ${printerName} 低位板 Z+8 复审：${v2 ? v2.note : '判定失败'}`);
-    return { verdict: v2, lifted: true };
+    }
+    console.warn(`[视觉] ${printerName} 累计抬 Z ${liftedMm}mm 板面仍不可见——维持原判定下轮再试`);
+    return { verdict, lifted: true, liftedMm };
   }
 
   /**

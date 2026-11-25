@@ -180,6 +180,7 @@ class ReservationService {
           nozzleDiameters: p.nozzleDiameters || null,
           held: holdHas(p.id), // v105：取件闸持闸标记
           state: candStateOf(p), // v113：ready/held/busy（选机内排序+文案）
+          ams: p.ams || [], // v143：材料覆盖检查数据源（有料槽匹配文件用料）
         })),
         store.list(),
         // v101 修复（P0，R20261108-001 实案）：此处裸写 embeddedParams 引用未定义变量——
@@ -187,6 +188,9 @@ class ReservationService {
         // 打回转人工（A面×2/R20261108-001），v99 持闸机排队优化也从未生效。正名：
         // reservation.embeddedParams（本作用域无裸变量）
         (reservation.embeddedParams && reservation.embeddedParams.nozzleDiameters) || null,
+        // v143：文件用料（首条）——选机材料覆盖检查（选了没料的机器只会走到映射抛错）
+        (reservation.embeddedParams && Array.isArray(reservation.embeddedParams.filaments)
+          && reservation.embeddedParams.filaments[0] && reservation.embeddedParams.filaments[0].type) || null,
       );
       if (!choice) {
         // 候选机队为空（全部忙碌/失联）——带上内嵌机型方便人工判断

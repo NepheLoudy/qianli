@@ -63,7 +63,16 @@ function nozzlesCover(fileNozzles, machineNozzles) {
  * @returns {{name:string|null, basis:string, lowConfidence:boolean, noSameModel?:boolean,
  *            machineModel?:string, brandCandidates?:string[]}|null} null=候选机队为空
  */
-function chooseMachineForSliced(machineModel, candidates, records, fileNozzles) {
+function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, materialType) {
+  // v143 材料覆盖（曼波令 X1C PETG 无料实案——R20261125-004 抛错回滚）：
+  // 候选机 AMS 必须有「有料+非外挂+材料 exact/family 匹配」的槽才可自动打——否则 v142
+  // 映射层必然抛错转人工（选了也白选）。族匹配：剥 -CF/-HT 等基底后缀比对（PETG-CF↔PETG）
+  const _fam = (t) => String(t || '').toUpperCase().replace(/-(CF|HT|HF|GF|W|T)$/, '');
+  const _cover = (p) => (p.ams || []).some((t) => t.type
+    && !t.external
+    && !(t.remain != null && Number(t.remain) <= 0)
+    && (() => { const wt = _fam(materialType); const tt = String(t.type).toUpperCase();
+      return !wt || tt === wt || _fam(tt) === wt; })());
   if (!candidates || !candidates.length) return null;
   // ① 同型号优先（热修63 归一口径）
   let same = candidates.filter((p) => modelMatch(machineModel, p.model));
@@ -88,6 +97,21 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles) 
       }
     }
     same = known;
+  }
+  // v143 材料覆盖过滤（同口径 fail-closed：全不覆盖→转人工，绝不选注定缺料的机器）
+  if (same.length && materialType) {
+    const covered = same.filter((p) => _cover(p));
+    if (!covered.length) {
+      return {
+        name: null,
+        noSameModel: true,
+        machineModel,
+        brandCandidates: same.map((p) => p.name),
+        basis: `机型「${machineModel}」同型号机均无「${materialType}」有料供料槽（AMS 空槽/外挂/余量耗尽）——请补料或人工核对料位后手动指定`,
+        lowConfidence: true,
+      };
+    }
+    same = covered;
   }
   if (same.length) {
     // 同型号多台：**就绪度优先（v113）→ 历史成功率 → 最近使用**。
