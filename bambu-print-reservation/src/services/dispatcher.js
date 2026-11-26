@@ -1460,9 +1460,14 @@ class Dispatcher {
       }
       // v113/v119 忙机排队语义：指定机「打印中」或「FAILED 挂态（待重启）」= 本单排队
       // 等待恢复（非故障滞留）——释放/重启后下一轮匹配自动开打。日志节流同滞留口径
+      // v152（003 实案）：**FAILED 挂态分两种**——静止残留（无在打痕迹）按 2026-10-16
+      // 方案 B「同空闲放行」（canDispatchResidueFailed），新任务开打自动顶掉残留；只有
+      // 有在打痕迹的真故障才排队等恢复。此前一刀切排队 → 挂闸机摘闸后停在 FAILED 状态，
+      // 排队单死等一个不会来的「重启恢复」（003 实案：辛弘毅取消后固件不清状态）
       const namedState = printerManager.getApiStates().find((p) => p.name === task.assignedPrinter) || {};
       const busyWaiting = namedState.status === '打印中'
-        || (namedState.status === '故障' && String(namedState.gcodeState || '').toUpperCase() === 'FAILED');
+        || (namedState.status === '故障' && String(namedState.gcodeState || '').toUpperCase() === 'FAILED'
+          && !printerManager.canDispatchResidueFailed(namedState));
       if (!named && busyWaiting) {
         const now = Date.now();
         if (!task._busyWaitLoggedAt || now - task._busyWaitLoggedAt > 10 * 60 * 1000) {
