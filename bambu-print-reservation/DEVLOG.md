@@ -1796,3 +1796,13 @@
 - 三处 plaza-off 落空点补持久痕迹：sweepVisualPending 自动放行补单据 history（闸为何自己开了有痕）、存储恢复补 history（与熔断挂起对称）、持闸机直打警告落 external-jobs.jsonl（撞板警示留档）。
 - GET /api/external-jobs（登录即可见）+审批台「🔧 机端直打历史」区块（最近 12 条，开始/收尾+用时+警示全展示）——直打件无预约单，这份档案是「谁在机器上私自打过什么」的唯一持久记录。
 - 53 套全绿；端点实测返回空档案（新机制，首条记录待下次直打落盘）。
+
+## v150 系列 · 2026-11-27 · fix
+
+**持闸候补验收——触发时机盲区修复（曼波问「A1mini 为什么还卡排队」）**
+
+- 实案：006 指定 A1mini 排队时 A1mini 无闸（发单触发正常跑过）；之后有人机端直打垫片打完挂上 external 闸——006 错过发单触发时机，此后每轮匹配因持闸被挡，验收再也没人触发。
+- 根因两层：①触发点只挂「发单那一刻」（时机盲区）②hold-wait 触发点埋在 matchPrinter 的 `!named` 分支——指定机在候选（已完成态）时走正常匹配被闸挡，触发点不可达。
+- v150：queue-sweep 匹配循环加持闸候补触发（持闸空闲机+非 manual- → _acceptanceOnDispatch）；v150b 修变量名冲突（printerId 裸引用 ReferenceError——catch 只打 message 吞栈 10 小时没发现，v150c/d catch 带栈定位 matchPrinter:1457）；v150e 部署实战验证：C5P/H2D 候补验收触发判有件闸保持，006 放行 A1mini RUNNING。
+- 教训：catch 只打 err.message 吞栈=裸变量 ReferenceError 十小时不可见——catch 必须带 stack（并入工程纪律）。
+- 53 套全绿。

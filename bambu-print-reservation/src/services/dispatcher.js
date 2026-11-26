@@ -1232,7 +1232,7 @@ class Dispatcher {
     Promise.resolve()
       .then(() => this.match(reason))
       .then((progressed) => { dispatched = !!progressed; })
-      .catch((err) => console.error(`[分发] 匹配失败(${reason}):`, err.message))
+      .catch((err) => console.error(`[分发] 匹配失败(${reason}):`, err.message, (err.stack || '').split('\n').slice(0, 4).join(' | ')))
       .finally(() => {
         this.matching = false;
         this.persistState();
@@ -1273,6 +1273,21 @@ class Dispatcher {
       const result = this.matchPrinter(task, available);
 
       if (!result) {
+        // v150（曼波问「A1mini 为什么还卡排队」实案）：持闸机候补语义——任务因目标机
+        // 挂取件闸被挡（非缺料/非忙）时触发一次板面验收：板空自动放行该单随即开打，
+        // 有件则提醒清板。v146 发单触发只在「发单被挡那一刻」跑一次，闸是那之后挂上的
+        // 单（如先审批后直打完成的序列）会错过触发——queue-sweep 每 60s 重试匹配，
+        // 在这里补触发（按 recordId 去重防刷）正好覆盖所有「排队中+持闸挡路」的组合
+        const holdEntry = [...this.receiptHold.entries()]
+          .find(([hpid, hrid]) => {
+            const hst = printerManager.getApiStates().find((x) => String(x.id) === String(hpid));
+            return hst && ['空闲', '已完成'].includes(String(hst.status || ''))
+              && !String(hrid).startsWith('manual-');
+          });
+        if (holdEntry) {
+          this._acceptanceOnDispatch(holdEntry[0], task.recordId).catch((err) =>
+            console.error('[视觉验收] 持闸候补触发失败:', err.message));
+        }
         // 队首匹配不到：不阻塞后续任务，看看后面的任务有没有能匹配的
         const alternate = this.findAnyMatch(available);
         if (!alternate) {
@@ -1439,7 +1454,7 @@ class Dispatcher {
         // v146（曼波裁决「下一个人发单时才触发视觉验收」）：发单被闸挡住即触发一次板面
         // 验收（板空自动放行本单随即开打；有件提醒取件）——机器不知道用户何时取件，
         // 主动轮询已退役，发单是取件后最自然的验收时机
-        this._acceptanceOnDispatch(printerId, task.recordId).catch((err) =>
+        this._acceptanceOnDispatch((printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter) || {}).id, task.recordId).catch((err) =>
           console.error('[视觉验收] 发单触发失败:', err.message));
         return null;
       }

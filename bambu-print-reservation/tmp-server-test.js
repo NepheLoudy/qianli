@@ -1,0 +1,15 @@
+process.chdir('C:/qianli/opt/bambu-print-server');
+module.paths.push('C:/qianli/opt/bambu-print-server/node_modules');
+require('C:/qianli/opt/bambu-print-server/node_modules/dotenv').config({ path: 'C:/qianli/opt/bambu-print-server/.env', quiet: true });
+process.env.RESERVATIONS_STORE_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-' + Date.now() + '.json';
+process.env.DISPATCH_STATE_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-ds-' + Date.now() + '.json';
+process.env.PRINTER_HOSTS = ''; process.env.PRINTER_ACCESS_CODES = '';
+process.env.QUIET_HOURS_DISABLED = '1'; process.env.BOT_WEBHOOK_URL = '';
+process.env.AUTH_STORE_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-a-' + Date.now() + '.json';
+process.env.PROCESS_RULES_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-p-' + Date.now() + '.json';
+process.env.RULE_SUGGESTIONS_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-s-' + Date.now() + '.json';
+process.env.TRAINING_SAMPLES_FILE = 'C:/Users/mechax/AppData/Local/Temp/rt4-t-' + Date.now() + '.json';
+const d = require('C:/qianli/opt/bambu-print-server/src/services/dispatcher.js');
+d.receiptHold.set(2, 'external-test-x1c-abc');
+d.queue.push({ recordId: 'R-X', applicationNo: 'R-X', fileName: 't.gcode.3mf', materialType: 'PETG' });
+d.match('server-repro').then(() => { console.log('match OK'); process.exit(0); }).catch((e) => { console.log('REPRO:', e.message); console.log(e.stack.split('\n').slice(0, 6).join('\n')); process.exit(1); });

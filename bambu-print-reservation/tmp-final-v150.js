@@ -1,0 +1,15 @@
+require('dotenv').config({ path: '.env', quiet: true });
+const { Client } = require('ssh2');
+const conn = new Client();
+conn.on('ready', () => {
+  conn.exec('grep -E "视觉验收|取件闸自动放行|发单验收" /c/Users/mechax/.pm2/logs/bambu-print-server-out.log /c/Users/mechax/.pm2/logs/bambu-print-server-error.log 2>/dev/null | tail -8; echo ===; curl -s -m 8 -H "X-API-Token: $(grep ^API_TOKEN= /c/qianli/opt/bambu-print-server/.env | cut -d= -f2)" http://localhost:3001/api/dispatch/queue > /tmp/q.json 2>/dev/null; grep -o "R20261126-00[0-9]" /tmp/q.json | sort -u', (err, stream) => {
+    if (err) { console.error(err.message); process.exit(1); }
+    let out = '';
+    stream.on('data', (d) => { out += d.toString(); });
+    stream.on('close', () => { console.log(out.trim() || '(none)'); conn.end(); process.exit(0); });
+  });
+}).connect({
+  host: process.env.DEPLOY_HOST, port: Number(process.env.DEPLOY_PORT || 22),
+  username: process.env.DEPLOY_USER, password: process.env.DEPLOY_PASSWORD,
+  readyTimeout: 20000, keepaliveInterval: 5000,
+});
