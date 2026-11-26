@@ -1806,3 +1806,11 @@
 - v150：queue-sweep 匹配循环加持闸候补触发（持闸空闲机+非 manual- → _acceptanceOnDispatch）；v150b 修变量名冲突（printerId 裸引用 ReferenceError——catch 只打 message 吞栈 10 小时没发现，v150c/d catch 带栈定位 matchPrinter:1457）；v150e 部署实战验证：C5P/H2D 候补验收触发判有件闸保持，006 放行 A1mini RUNNING。
 - 教训：catch 只打 err.message 吞栈=裸变量 ReferenceError 十小时不可见——catch 必须带 stack（并入工程纪律）。
 - 53 套全绿。
+
+## v151 · 2026-11-27 · fix
+
+**闸摘补落系统回执——假待办清零（曼波问「为什么还能看到上一单」）**
+
+- 实案：006 件被取走 → 发单触发验收自动放行闸 → 但单据 receipt 无人落（视觉验收走 releaseHold 不落回执）→ 首页行动区过滤条件「已完成+无 receipt」让它永远挂「待取件回执」+确认按钮。
+- 修复：releaseHold 摘闸时单据已完成且无回执 → 补落系统回执（displayName=「视觉验收（板空自动放行）」，byId=system-visual）——板空=件已取走的事实被程序确认，回执如实记录来源。覆盖确认/TTL/发单验收/候补验收全通道（全走 releaseHold）。
+- 006 历史假待办用 API 回执通道补落清掉。53 套全绿。

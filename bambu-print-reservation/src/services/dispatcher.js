@@ -2686,6 +2686,18 @@ class Dispatcher {
     this._externalWatchState.delete(pid); // v145（审查 P1）：轮询状态跨闸残留清
     this.visualPending.delete(rid); // v130：运维清闸后待核态同步清
     this._clearPickupCodesFor(rid); // v145（审查 P2）：迟到回码不消费
+    // v151（曼波问「为什么还能看到上一单待取件回执」）：视觉验收/确认/TTL 闸摘时若单据
+    // 已完成且无人落回执——补落系统回执（板空=件已取走的事实被程序确认了），否则首页
+    // 「需要你行动」区永远挂着「待取件回执」假待办
+    if (!String(rid).startsWith('external-')) {
+      storeSafe(() => {
+        const rec = reservationStore.get(rid);
+        if (rec && rec.status === '已完成' && !rec.receipt) {
+          reservationStore.acknowledgeReceipt(rid, { displayName: '视觉验收（板空自动放行）', id: 'system-visual' });
+          console.log(`[分发] 闸摘补落系统回执：${rid}（板空确认件已取走）`);
+        }
+      }, 'visual-receipt');
+    }
     this.persistState();
     this.trigger('receipt-ack');
     console.log(`[分发] 人工清闸：printer=${pid}（原 ${rid}）——队列恢复`);
