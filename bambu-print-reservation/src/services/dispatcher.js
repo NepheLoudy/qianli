@@ -2838,7 +2838,24 @@ class Dispatcher {
             `📦 取件提醒：你在 ${printerName} 确认过的件经摄像头判定**还在板上**——有新单排队等这块板，请尽快取件（取走后新单验收自动开打）。`, 'accept-prev-warn');
         }
       } else {
-        console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下个发单再试`);
+        // v154（曼波令「视觉模型有问题，进一步迭代」——H2D 003 灰区连 4 轮实案）：
+        // 灰区 = 特征在空板阈值边缘抖动（低位板反光/灯光微变）。**多帧稳定判空**：
+        // 连续 ≥2 轮灰区且三项差分方向一致（都在空板侧小幅波动）→ 自动放行。
+        // 真有件的特征会大幅越线（occupiedHit），不会连续停在阈值边缘。
+        const dEdge = verdict.features ? verdict.features.dEdge : null;
+        const dBright = verdict.features ? verdict.features.dBright : null;
+        const dDark = verdict.features ? verdict.features.dDark : null;
+        const stableEmpty = dEdge != null && Math.abs(dEdge) < 2.5
+          && Math.abs(dBright) < 3 && Math.abs(dDark) < 3; // 三项都在空板侧小幅波动
+        st.grayStreak = (verdict.note && verdict.note.includes('灰区')) ? (st.grayStreak || 0) + 1 : 0;
+        if (st.grayStreak >= 2 && stableEmpty) {
+          const out = this.releaseHold(pid);
+          this._externalWatchState.delete(pid);
+          plaza.append({ event: '灰区稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮灰区且特征稳定在空板侧（多帧一致）——判定已取走，闸自动放行` });
+          console.log(`[分发] ✅ 灰区连判放行：${printerName}——${out.recordId} 闸摘（灰区 ${st.grayStreak} 轮特征稳定），队列继续`);
+        } else {
+          console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下个发单再试${st.grayStreak >= 2 && !stableEmpty ? '（特征漂移超空板侧，不放行）' : `（灰区第 ${st.grayStreak} 轮）`}`);
+        }
       }
     } finally {
       st.running = false;
