@@ -2960,6 +2960,58 @@ class Dispatcher {
   }
 
   /**
+   * v155f 最完全值取图协议（曼波令「不可能是歪的，板子需要抬升/下降一下来取最完全值」）：
+   * X1C/P1S 相机视角下板面只露底边（18%/25%）不是装机歪——是板位高度让板面沉出视野下缘。
+   * 基准采集取「板面最完整帧」：首拍 → lowBed（板面 ROI 占比过小）→ 沿 _recheckWithLift
+   * 同款协议抬 Z（40mm/步×2）每步重拍，取板面可见（非 lowBed）的帧，采完精确归位。
+   * 基准与验收共用「lowBed→抬 Z」协议（v153 验收侧已有），保证两侧取图同态。
+   */
+  async _snapBestView(printerId, printerName, tag) {
+    const ve = require('./visualEvidence');
+    const snap = await this._snapWithLight(printerId, printerName, tag);
+    if (!snap.ok) return snap;
+    let verdict = null;
+    try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+    if (!verdict || !verdict.lowBed) return snap;
+    const printer = printerManager.getPrinterState(printerId)
+      || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    if (printer.brand !== 'bambu' || !printerManager.canJogMachine(printer.gcodeState)) {
+      console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? '非拓竹系无法抬 Z' : `状态 ${printer.gcodeState} 不允许动机械`}——按原帧采（判定侧人工兜底）`);
+      return snap;
+    }
+    console.log(`[视觉] ${printerName} 首拍板面不可见（lowBed）——抬 Z 取最完全帧`);
+    let liftedMm = 0;
+    let best = snap;
+    for (const step of [40, 40]) {
+      try {
+        await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
+        liftedMm += step;
+        await new Promise((r) => setTimeout(r, 2500));
+      } catch (err) {
+        console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}`);
+        break;
+      }
+      const snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
+      if (snapN.ok) best = snapN;
+      let v2 = null;
+      try { v2 = snapN.ok ? await ve.analyzeBedPlate(printerName, snapN.path) : null; } catch { v2 = null; }
+      if (v2 && !v2.lowBed) {
+        console.log(`[视觉] ${printerName} 抬 Z ${liftedMm}mm 后板面可见——取该帧`);
+        break;
+      }
+    }
+    if (liftedMm > 0) {
+      try {
+        await printerManager.moveAxisOnPrinter(printerId, 'Z', -liftedMm);
+        console.log(`[视觉] ${printerName} Z 已精确归位（-${liftedMm}mm）——取图完成`);
+      } catch (err) {
+        console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）：${err.message}`);
+      }
+    }
+    return best;
+  }
+
+  /**
    * v139 灯常闭巡检（曼波令「所有机子灯常闭，人工开灯检测到后半小时也关闭」）：
    * 10 分钟节奏（挂 receiptTtlTimer）：拓竹机报文 lights.chamber > 0（开）且非视觉 busy
    * → 记录首次发现时刻；超 30 分钟 → 自动关灯+清记录。视觉开灯不记入（拍完即关）。
