@@ -2899,19 +2899,23 @@ class Dispatcher {
     }
     try {
       const snap = await shoot();
-      // v155b 黑帧护栏（R20261129 实案：X1C 开灯命令发了但画面恒暗 ~63/255，亮机 H2D 同流程 107-127
-      // ——灯没真亮（命令 no-op/灯珠故障），黑帧上跑差分会出幻觉判定（防幻觉手册：暗画面不可用于板面结论）。
-      // 开灯成功但画面亮度 <75 → 补等 2.5s 曝光重拍一次；仍暗 → 按拍照失败收（调用方统一「拍照失败——闸保持」），
-      // 永不在黑帧上出有件/放行判定。基准照同理拒绝黑帧（X1C 的 standard-empty 基准本身就是暗帧采的）。
+      // v155b/d 黑帧护栏（R20261129 实案两级演进）：开灯后画面亮度异常 → 补拍一次仍暗即拒判
+      // 转人工，永不在黑帧上出有件/放行判定。
+      // v155d 改**基准相对判据**：X1C 实锤命令 ACK+回执 on+灯条物理正常（曼波确认），但相机
+      // 自动曝光补偿把画面恒压 ~63/255（亮机 H2D 同流程 107-127，双灯全开也只 +8）——绝对
+      // 阈值 75 会永久误杀这类机型。改判「当前帧 vs 该机基准亮度」：比值 <0.55（或绝对 <30
+      // 全黑）才算场景异常拒判；X1C 的暗-暗一致差分世界照常工作（基准 v155c 协议重采后同曝光态）。
       if (lit && snap.ok) {
         const luma = await this._meanLuma(snap.path).catch(() => null);
-        if (luma != null && luma < 75) {
+        const baseLuma = await this._baselineLumaCached(printerName).catch(() => null);
+        const darkLimit = baseLuma != null ? Math.max(30, baseLuma * 0.55) : 75;
+        if (luma != null && luma < darkLimit) {
           await new Promise((r) => setTimeout(r, 2500));
           const snap2 = await shoot();
           const luma2 = await this._meanLuma(snap2.path).catch(() => null);
-          if (luma2 != null && luma2 < 75) {
-            console.warn(`[视觉] ${printerName} 开灯后画面仍暗（${luma.toFixed(0)}→${luma2.toFixed(0)}/255）——腔灯故障嫌疑，拒绝黑帧判定（请现场查灯）`);
-            return { ok: false, dark: true, error: `暗帧（开灯后亮度 ${luma2.toFixed(0)}/255）——腔灯疑似故障，视觉判定停用转人工` };
+          if (luma2 != null && luma2 < darkLimit) {
+            console.warn(`[视觉] ${printerName} 开灯后画面仍暗（${luma.toFixed(0)}→${luma2.toFixed(0)}/255，门限 ${darkLimit.toFixed(0)}${baseLuma != null ? `=基准${baseLuma.toFixed(0)}×0.55` : ' 绝对阈值'}）——画面异常，拒绝黑帧判定（请现场查灯/相机）`);
+            return { ok: false, dark: true, error: `暗帧（开灯后亮度 ${luma2.toFixed(0)}/255，基准相对门限 ${darkLimit.toFixed(0)}）——画面异常，视觉判定停用转人工` };
           }
           return snap2;
         }
@@ -2938,6 +2942,21 @@ class Dispatcher {
       n++;
     });
     return n ? sum / n : null;
+  }
+
+  /** v155d：基准照亮度（mtime 缓存）——黑帧护栏的基准相对门限 */
+  async _baselineLumaCached(printerName) {
+    const ve = require('./visualEvidence');
+    const file = ve.baselinePath(printerName);
+    if (!ve.hasBaseline(printerName)) return null;
+    let mtime = 0;
+    try { mtime = require('fs').statSync(file).mtimeMs; } catch { return null; }
+    const hit = this._baseLumaCache && this._baseLumaCache.get(printerName);
+    if (hit && hit.mtime === mtime) return hit.luma;
+    const luma = await this._meanLuma(file);
+    if (!this._baseLumaCache) this._baseLumaCache = new Map();
+    this._baseLumaCache.set(printerName, { mtime, luma });
+    return luma;
   }
 
   /**
