@@ -721,6 +721,7 @@ async function openOverviewDetail(id) {
     ${rec.embeddedParams ? `<div class="qline"><span class="lbl">3mf 内嵌</span><span class="detail">${esc(Object.entries(rec.embeddedParams.params || {}).slice(0, 6).map(([k, v]) => (PARAM_LABELS[k] || k) + '=' + v).join(' · '))}${Object.keys(rec.embeddedParams.params || {}).length > 6 ? ' …' : ''}</span></div>` : ''}
     ${rec.embeddedParams && Array.isArray(rec.embeddedParams.nozzleDiameters) && rec.embeddedParams.nozzleDiameters.length ? `<div class="qline"><span class="lbl">切片喷嘴</span><span class="detail">${esc(rec.embeddedParams.nozzleDiameters.join('/'))}</span></div>` : ''}
     ${rec.embeddedParams && Array.isArray(rec.embeddedParams.sliceWarnings) && rec.embeddedParams.sliceWarnings.length ? `<div class="qline"><span class="lbl" style="color:#e5484d">切片告警</span><span class="detail" style="color:#e5484d">${esc(rec.embeddedParams.sliceWarnings.map((w) => w.msg + (w.errorCode ? `（${w.errorCode}）` : '')).join('；'))}（建议级）</span></div>` : ''}
+    ${Array.isArray(rec.modelPairs) && rec.modelPairs.length ? `<div class="qline"><span class="lbl">实体配对</span><span class="detail">${esc(rec.modelPairs.map((p) => `「${p.sliceObjectName}」↔ ${p.modelFile}${(p.instanceCount || 1) > 1 ? ` ×${p.instanceCount}` : ''}${p.byName ? '' : '（几何拟合' + (p.lowConfidence ? '·低置信' : '') + '）'}`).join('；')}</span></div>` : ''}
     <div style="margin-top:10px"><b class="detail">📜 完整轨迹（${(rec.history || []).length} 条）</b>
       ${histRows ? '<table><thead><tr><th>时间</th><th>流转</th><th>备注</th></tr></thead><tbody>' + histRows + '</tbody></table>' : '<div class="detail">无轨迹记录</div>'}</div>
     <div class="actions" style="justify-content:flex-end"><button class="mini" id="ovDetailClose">关闭</button></div>`;
@@ -889,6 +890,7 @@ async function openPreview(id) {
       ${engineList ? `<div class="detail" style="margin-top:6px"><b>引擎参数</b>：${engineList}</div>` : ''}
       ${fitInfo && fitInfo.appliedRules && fitInfo.appliedRules.length ? `<div class="detail" style="margin-top:4px"><b>依据</b>：${fitInfo.appliedRules.map((x) => esc(x.reason)).join('；')}</div>` : ''}
       ${modelProvenanceTable(rec && rec.modelProvenance)}
+      ${Array.isArray(rec && rec.modelPairs) && rec.modelPairs.length ? `<div class="detail" style="margin-top:6px"><b>实体配对</b>（切片实体 ↔ 源模型）：${esc(rec.modelPairs.map((p) => `「${p.sliceObjectName}」↔ ${p.modelFile}${(p.instanceCount || 1) > 1 ? ` ×${p.instanceCount}` : ''}${p.byName ? '' : `（几何拟合${p.lowConfidence ? '·低置信' : ''}）`}`).join('；'))}</div>` : ''}
       ${fingerprint}
     </div>
     <div class="actions" style="justify-content:flex-end"><button class="mini" id="pvClose">关闭</button></div>`;

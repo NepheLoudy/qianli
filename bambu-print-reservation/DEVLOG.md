@@ -1841,3 +1841,13 @@
 - v154：验收灰区分支加**多帧稳定判空**——连续 ≥2 轮灰区且三项差分（dEdge/dBright/dDark）都在空板侧小幅波动（|dEdge|<2.5、|dBright|/|dDark|<3）→ 判定「板面稳定无变化」自动放行。真有件的特征会大幅越线（occupiedHit 直接判有件），不会连续停在阈值边缘——保守方向不破。
 - grayStreak 随闸状态存 _externalWatchState（有件清零、放行清闸）。
 - 001（曼波前截 PLA 4h35m）人工放行开打 RUNNING。53 套全绿。
+
+## v155 · 2026-11-29 · feat
+
+**复合件实体配对——plate_1.json 名称直配（曼波令「切片里的多个实体一一匹配对应模型」）**
+
+- 曼波连交复合件（一盘多源模型），配对链路全卡在 parse3mfModel——切片复合 3mf 的 3D/3dmodel.model 是空壳（928B 无 object），多源单退化 1:1 按序乱配。
+- **关键发现**：Bambu/Orca 切片产物在 `Metadata/plate_1.json` 内嵌 `bbox_objects`——每实例 {name=**源文件名**, bbox XY, area, id}，「实体↔源文件」切片器早已写好，无需几何指纹猜。gcode 挤出段聚类方案（gcodeEntities.js）经参数扫描实证件间距可低至 2.3mm、粗网格必糊——降级为无 plate_1.json 的第三方切片产物兜底（暂未接线）。
+- 落地：①`modelFeatures.parseSliceObjects`（同名实例聚合 instanceCount）②`multiModelMatch.matchByName/matchSliceSources`（名称直配优先+几何签名兜底，distance() 扩 trianglesKnown 未知维语义）③三调用点接入（训练集录入/训练入库/存量补配）④**实时接线**：多源+切片直通单提单时按名直配落 `modelPairs` 字段（纯名字级零几何解析）⑤审批台总览详情+预览对话框展示「实体配对」。
+- 存量补配（--live --write）：扫描 247 单，17 复合单全部配对、**全部 byName 距离 0**（R20261122~R20261128 批次：三角翼/舵机/板件/6.2 系列等），回读验证 R20261128-002 正确。
+- 53 套全绿 + 新增 plate-pairing-test 9 项（合成 zip 用例 + 002 实案形态）。

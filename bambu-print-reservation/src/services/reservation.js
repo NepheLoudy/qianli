@@ -643,8 +643,12 @@ async function createSampleFromReservation(record, reviewer) {
   if (Array.isArray(record.sourceFile) && record.sourceFile.length) {
     try {
       const mf = require('./modelFeatures');
+      // v155：切片复合 3mf 的 3dmodel.model 是空壳——实体清单优先 plate_1.json
+      // （实体名=源文件名同名直配），无清单才回退 3dmodel/几何指纹
       const parsedSlice = mf.parse3mfModel(buf);
-      const sliceObjs = (parsedSlice && parsedSlice.objects) || [];
+      const sliceObjs = (parsedSlice && parsedSlice.objects && parsedSlice.objects.length)
+        ? parsedSlice.objects
+        : mf.parseSliceObjects(buf);
       const srcList = record.sourceFile;
       const analyzedSrc = [];
       for (const sf of srcList) {
@@ -661,21 +665,30 @@ async function createSampleFromReservation(record, reviewer) {
         }
       }
       if (!analyzedSrc.length) throw new Error('全部源文件解析失败');
-      // 配对：切片 object 签名 × 源文件签名（multiModelMatch；切片无 object 时 1:1 按序）
+      // 配对：名称直配优先 × 几何签名兜底（multiModelMatch；切片无 object 时 1:1 按序）
       let pairs = null;
       if (sliceObjs.length) {
         // v83 修复：切片 object 侧解析不出孔/悬垂（parse3mfModel 产物无此二者），
         // 标记 unknown 让距离函数按可用维归一——此前恒 0 反而惩罚有孔/悬垂模型
+        // v155 续：plate_1.json 实体只有 XY 占地（无 Z 无三角数）——一并按 unknown 归一
         const sig = (f, flags) => ({
-          bboxVolCm3: f.bbox ? (f.bbox.x * f.bbox.y * f.bbox.z) / 1000 : 0,
+          name: f.name,
+          bboxVolCm3: f.bbox
+            ? (f.bbox.z !== undefined
+              ? (f.bbox.x * f.bbox.y * f.bbox.z) / 1000
+              : ((f.areaCm2 || f.bbox.x * f.bbox.y / 100) * 2)) // 占地×2cm 代理
+            : 0,
           triangles: f.triangles || 0,
           holeCount: f.holes ? f.holes.count : 0,
           overhangSeverePct: f.overhang ? f.overhang.severePct : 0,
           ...(flags || {}),
         });
-        pairs = require('./multiModelMatch').matchModels(
-          sliceObjs.map((o) => sig(o, { holesKnown: false, overhangKnown: false })),
-          analyzedSrc.map((a) => sig(a.analyzed || {})),
+        pairs = require('./multiModelMatch').matchSliceSources(
+          sliceObjs.map((o) => sig(o, {
+            holesKnown: false, overhangKnown: false,
+            ...(o.bbox && o.bbox.z === undefined ? { trianglesKnown: false } : {}),
+          })),
+          analyzedSrc.map((a) => sig({ ...a.analyzed, name: a.sf.originalName }, {})),
         );
       }
       const extraction = (() => { try { return require('./slicerExtract').extractFrom3mf(buf); } catch { return null; } })();

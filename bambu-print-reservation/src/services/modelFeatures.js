@@ -256,6 +256,46 @@ function parse3mfModel(buffer) {
   return { objects, skipped };
 }
 
+/**
+ * 已切片 3mf → 盘上实体清单（v155 · plate_1.json 权威源）。
+ * Bambu/Orca 切片产物在 Metadata/plate_1.json 内嵌 bbox_objects：每实例
+ * {name=源文件名, bbox=[x1,y1,x2,y2]mm, area mm², id}——「实体↔源文件」对应关系
+ * 切片器早已写好，无需几何指纹猜（R20261128-002 实证：4 实例 2 源件全带名）。
+ * 同名实例聚合 instanceCount（一盘多件数量）。非切片产物/解析失败返回 []。
+ * 注意：plate_1.json 只有 XY 包围盒（无 Z）——签名匹配场景 bboxVolCm3 只能用
+ * 占地面积代理，名称直配才是本数据的主战场。
+ */
+function parseSliceObjects(buffer) {
+  let zip;
+  try { zip = new AdmZip(buffer); } catch { return []; }
+  const entry = zip.getEntry('Metadata/plate_1.json');
+  if (!entry || entry.header.size > 8 * 1024 * 1024) return [];
+  let data;
+  try { data = JSON.parse(entry.getData().toString('utf8')); } catch { return []; }
+  const list = Array.isArray(data.bbox_objects) ? data.bbox_objects : [];
+  const byName = new Map();
+  for (const o of list) {
+    const b = Array.isArray(o.bbox) && o.bbox.length === 4
+      ? { x: +(o.bbox[2] - o.bbox[0]).toFixed(2), y: +(o.bbox[3] - o.bbox[1]).toFixed(2) }
+      : null;
+    const name = o.name || `object_${o.id}`;
+    if (!byName.has(name)) {
+      byName.set(name, {
+        name,
+        bbox: b,
+        areaCm2: b ? +((b.x * b.y) / 100).toFixed(2) : +(((Number(o.area) || 0) / 100).toFixed(2)),
+        instanceCount: 0,
+        sliceIds: [],
+      });
+    }
+    const e = byName.get(name);
+    e.instanceCount++;
+    if (o.id != null) e.sliceIds.push(o.id);
+    if (!e.bbox && b) { e.bbox = b; e.areaCm2 = +((b.x * b.y) / 100).toFixed(2); }
+  }
+  return [...byName.values()];
+}
+
 /** 面法线（未归一）与有向面积；朝向一致性由调用方按体积符号校正 */
 function faceGeometry(positions, faces, t) {
   const a = faces[t * 3] * 3, b = faces[t * 3 + 1] * 3, c = faces[t * 3 + 2] * 3;
@@ -665,4 +705,4 @@ function suggestFromFeatures(features) {
   return { selection, notes };
 }
 
-module.exports = { analyzeStl, analyze3mf, analyzeStep, analyzeMesh, estimateFromSliced3mf, featuresFromSliced3mf, suggestFromFeatures, fitCircle2d, parseStl, parse3mfModel, parse3mfObjectXml, THRESHOLDS, MAX_TRIANGLES, MAX_BYTES };
+module.exports = { analyzeStl, analyze3mf, analyzeStep, analyzeMesh, estimateFromSliced3mf, featuresFromSliced3mf, suggestFromFeatures, fitCircle2d, parseStl, parse3mfModel, parse3mfObjectXml, parseSliceObjects, THRESHOLDS, MAX_TRIANGLES, MAX_BYTES };

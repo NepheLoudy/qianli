@@ -796,20 +796,32 @@ app.post('/api/training/samples', requireUser(), upload.fields([
 
     // v75 多模型↔切片匹配（一盘多件）：切片逐 object 签名 × 上传模型逐件签名 →
     // 二分图最优配对（multiModelMatch）。单模型时跳过（1:1 无歧义）。
+    // v155：切片复合 3mf 的 3dmodel.model 是空壳——实体清单优先 plate_1.json
+    // （切片器内嵌「实体名=源文件名」权威对应，同名直配），剩余走几何签名兜底
     let matchInfo = null;
     let sliceObjs = null;
+    let sliceObjsIsPlate = false;
     if (modelFiles.length > 1 && sliceBuf) {
       try {
         const parsedSlice = mf.parse3mfModel(sliceBuf);
-        if (parsedSlice && parsedSlice.objects && parsedSlice.objects.length) {
+        sliceObjsIsPlate = !parsedSlice || !parsedSlice.objects || !parsedSlice.objects.length;
+        const plateObjs = sliceObjsIsPlate ? mf.parseSliceObjects(sliceBuf) : [];
+        if (!sliceObjsIsPlate) {
           sliceObjs = parsedSlice.objects;
+        } else if (plateObjs.length) {
+          sliceObjs = plateObjs;
+        }
+        if (sliceObjs && sliceObjs.length) {
           const sliceSigs = sliceObjs.map((o) => ({
             name: o.name,
-            bboxVolCm3: o.bbox ? (o.bbox.x * o.bbox.y * o.bbox.z) / 1000 : 0,
+            bboxVolCm3: o.bbox && o.bbox.z !== undefined
+              ? (o.bbox.x * o.bbox.y * o.bbox.z) / 1000
+              : ((o.areaCm2 || 0) * 2), // plate_1.json 无 Z——占地×2cm 代理（仅兜底匹配用）
             triangles: o.triangles,
             holeCount: o.holes ? o.holes.count : 0,
             overhangSeverePct: o.overhang ? o.overhang.severePct : 0,
             holesKnown: false, overhangKnown: false, // 切片 object 无孔/悬垂解析——距离按可用维归一（v83）
+            ...(sliceObjsIsPlate ? { trianglesKnown: false } : {}), // plate 实体连三角数都没有（v155）
           }));
           const modelSigs = analyzed.map((a) => ({
             name: a.file.originalname,
@@ -818,7 +830,7 @@ app.post('/api/training/samples', requireUser(), upload.fields([
             holeCount: a.features && a.features.holes ? a.features.holes.count : 0,
             overhangSeverePct: a.features && a.features.overhang ? a.features.overhang.severePct : 0,
           }));
-          matchInfo = require('./services/multiModelMatch').matchModels(sliceSigs, modelSigs);
+          matchInfo = require('./services/multiModelMatch').matchSliceSources(sliceSigs, modelSigs);
         }
       } catch (err) {
         console.warn(`[训练集] 多模型匹配失败（全部按独立样本入库，不带配对信息）: ${err.message}`);
@@ -1384,6 +1396,35 @@ app.post('/api/reservations', requireUser(), upload.fields([
     const isSliced = /\.3mf$/i.test(fileName);
     const is3mf = /\.3mf$/i.test(fileName);
 
+    // v155 复合件实体配对（曼波令「切片里的多个实体一一匹配对应模型」）：多源 + 切片
+    // 直通单提单时即按 plate_1.json 实体名直配落档——切片器把「实体名=源文件名」原样
+    // 内嵌（R20261128-002 实证），纯名字级操作零几何解析不拖慢提交；同名歧义/漏配
+    // 留给训练入库的几何签名兜底重判
+    let modelPairs = null;
+    if (Array.isArray(sourceFileMeta) && sourceFileMeta.length >= 2 && isSliced) {
+      try {
+        const plateObjs = require('./services/modelFeatures').parseSliceObjects(fs.readFileSync(file.path));
+        if (plateObjs.length) {
+          const namePairs = require('./services/multiModelMatch').matchByName(
+            plateObjs,
+            sourceFileMeta.map((sf) => ({ name: sf.originalName })),
+          );
+          if (namePairs.length) {
+            modelPairs = namePairs.map((p) => ({
+              sliceObjectName: plateObjs[p.sliceIdx].name,
+              modelFile: sourceFileMeta[p.modelIdx].originalName,
+              instanceCount: plateObjs[p.sliceIdx].instanceCount || 1,
+              byName: true,
+              distance: 0,
+              lowConfidence: false,
+            }));
+          }
+        }
+      } catch (err) {
+        console.warn(`[提单] 实体配对失败（不阻塞提交）: ${err.message}`);
+      }
+    }
+
     // 工况勾选与 3D 标注：**切片直通单同样收集**（2026-10-16 曼波定：切片参数由工况×几何
     // 共同决定——纯 3mf 无标注工况，入库训练无意义；直通单的勾选不作定档，仅作样本底料）
     let selection = {};
@@ -1696,6 +1737,7 @@ app.post('/api/reservations', requireUser(), upload.fields([
       embeddedParams, // 3mf 内嵌参数摘要（审批透明化；需求链路单为 null）
       estMinutes,     // 3mf 内嵌预估时长（队列 ETA；需求链路单为 null）
       sourceFile: sourceFileMeta, // CAD 源文件配对（训练素材，2026-10-27 提单配对批）
+      modelPairs, // v155 复合件实体配对（提单时 plate_1.json 名称直配；无多源为 null）
       modelFeatures,  // STL 几何体检快照（需求链路单；3mf 直通为 null）
     });
 

@@ -137,6 +137,9 @@ const reservationStore = {
       // STEP/STL 源文件配对（2026-10-27 曼波令「两个齐活视为一次训练素材」）：
       // 切片文件提单时补交的 CAD 源，训练入库时提取真网格特征（gcode 估计的升级）
       sourceFile: input.sourceFile || null,
+      // v155 复合件实体配对（提单时 plate_1.json 名称直配）：[{sliceObjectName, modelFile,
+      // instanceCount, byName, distance, lowConfidence}]——审批台展示 + 训练入库复用
+      modelPairs: Array.isArray(input.modelPairs) ? input.modelPairs : null,
       sourceRecordId: input.sourceRecordId || null, // 复刻血缘（2026-11-04）：新单指向源单，关联视图数据源
       // v124 特种槽手动指定（提单侧）：申请人开「特种耗材开关」随单指定的 AMS 槽——
       // {slot: 'AMS 0·槽N'} 形态（approvet 链 resolveTray 校验存在性；审批显式指定可覆盖）
@@ -272,6 +275,17 @@ const reservationStore = {
   },
 
   /** 审批入库样本标记（2026-10-16 曼波令）：{sampleEntry/sampleId/sampleError} 落档，不流转状态 */
+  /** v155a：多模型↔切片配对落档（backfill 脚本/提交链共用）——幂等覆盖 */
+  updateModelPairs(id, modelPairs) {
+    const records = load();
+    const record = records.find((r) => r.id === id);
+    if (!record) throw new Error(`预约不存在: ${id}`);
+    record.modelPairs = Array.isArray(modelPairs) ? modelPairs : [];
+    record.updatedAt = new Date().toISOString();
+    save(records);
+    return { ...record };
+  },
+
   setSample(id, patch = {}) {
     const records = load();
     const record = records.find((r) => r.id === id);
