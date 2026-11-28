@@ -2898,7 +2898,25 @@ class Dispatcher {
       console.warn(`[视觉] ${printerName} 开腔灯失败（照拍）：${err.message}`);
     }
     try {
-      return await shoot();
+      const snap = await shoot();
+      // v155b 黑帧护栏（R20261129 实案：X1C 开灯命令发了但画面恒暗 ~63/255，亮机 H2D 同流程 107-127
+      // ——灯没真亮（命令 no-op/灯珠故障），黑帧上跑差分会出幻觉判定（防幻觉手册：暗画面不可用于板面结论）。
+      // 开灯成功但画面亮度 <75 → 补等 2.5s 曝光重拍一次；仍暗 → 按拍照失败收（调用方统一「拍照失败——闸保持」），
+      // 永不在黑帧上出有件/放行判定。基准照同理拒绝黑帧（X1C 的 standard-empty 基准本身就是暗帧采的）。
+      if (lit && snap.ok) {
+        const luma = await this._meanLuma(snap.path).catch(() => null);
+        if (luma != null && luma < 75) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const snap2 = await shoot();
+          const luma2 = await this._meanLuma(snap2.path).catch(() => null);
+          if (luma2 != null && luma2 < 75) {
+            console.warn(`[视觉] ${printerName} 开灯后画面仍暗（${luma.toFixed(0)}→${luma2.toFixed(0)}/255）——腔灯故障嫌疑，拒绝黑帧判定（请现场查灯）`);
+            return { ok: false, dark: true, error: `暗帧（开灯后亮度 ${luma2.toFixed(0)}/255）——腔灯疑似故障，视觉判定停用转人工` };
+          }
+          return snap2;
+        }
+      }
+      return snap;
     } finally {
       // 拍完立即关灯（常闭策略）；关灯失败留给 30min 巡检兜底
       if (lit) {
@@ -2908,6 +2926,18 @@ class Dispatcher {
       }
       this._visualLightBusy.delete(printerId);
     }
+  }
+
+  /** v155b：抓拍平均亮度（0-255）——黑帧护栏判据 */
+  async _meanLuma(filePath) {
+    const Jimp = require('jimp');
+    const img = await Jimp.read(filePath);
+    let sum = 0, n = 0;
+    img.scan(0, 0, img.bitmap.width, img.bitmap.height, function (x, y, idx) {
+      sum += 0.299 * this.bitmap.data[idx] + 0.587 * this.bitmap.data[idx + 1] + 0.114 * this.bitmap.data[idx + 2];
+      n++;
+    });
+    return n ? sum / n : null;
   }
 
   /**
