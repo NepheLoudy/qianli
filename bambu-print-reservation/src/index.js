@@ -2646,12 +2646,11 @@ app.post('/api/printers/:id/empty-baseline', requireUser('admin'), async (req, r
   try {
     const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
     if (!fleet) return res.status(404).json({ error: '打印机不存在' });
-    const client = printerManager.getClient(fleet.id);
-    const r = await require('./services/cameraSnapshots').snapshot(
-      { name: fleet.name, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
-      'standard-empty-capture',
-      client,
-    );
+    // v155c 基准采集协议（H2D 脏基准+曝光漂移双实案）：统一走 _snapWithLight——
+    // 带腔灯+1.5s 曝光稳定+黑帧拒收（亮度<75 判灯故障不落基准），与验收帧同曝光态。
+    // 此前裸拍不控灯不控时序：基准里带过件（白件实案）、基准曝光态漂离验收帧
+    // → dBright 爆炸假「有件」——基准质量=判定质量的地基
+    const r = await dispatcher._snapWithLight(fleet.id, fleet.name, 'standard-empty-capture');
     if (!r.ok) return res.status(400).json({ error: r.error });
     const saved = require('./services/visualEvidence').saveBaseline(fleet.name, require('fs').readFileSync(r.path));
     res.json({ ok: true, printer: fleet.name, baseline: saved });
