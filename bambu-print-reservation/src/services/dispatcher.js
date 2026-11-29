@@ -2582,13 +2582,11 @@ class Dispatcher {
       if (age > 2 * 60 * 1000 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
         if (!dmCapped) p.remindCount = remindCount + 1;
         p.lastRemindAt = now;
-        const fleetState = printerManager.getApiStates().find((x) => String(x.id) === String(p.printerId)) || {};
-        const client = printerManager.getClient(p.printerId);
-        require('./cameraSnapshots').snapshot(
-          { name: p.printerName, host: fleetState.host, accessCode: fleetState.accessCode, camera: fleetState.camera, brand: fleetState.brand },
-          `recheck-${recordId}`,
-          client,
-        ).then(async (r) => {
+        // v155g：复查拍照统一走 _snapWithLight（带灯+1.5s 曝光稳定+黑帧护栏）——此前裸调
+        // snapshot：取件人关门后腔灯灭，暗帧对亮基准差分误判「有件」（R20261129-003 实案：
+        // kumiko 14:29 真实取件，14:38 暗帧复查误报「还在板上」连发提醒）。与验收/基准/取图
+        // 同一协议，所有板面结论同光源同曝光态。
+        this._snapWithLight(p.printerId, p.printerName, `recheck-${recordId}`).then(async (r) => {
           if (!r.ok) { console.warn(`[分发] 视觉重拍失败: ${r.error}`); return; }
           const ve = require('./visualEvidence');
           let verdict = null;
