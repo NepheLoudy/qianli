@@ -2600,8 +2600,32 @@ class Dispatcher {
             } catch { /* 差分失败退回像素判定 */ }
           }
           if (verdict.empty === true && verdict.cautious) {
-            // cautious（判空但像素大变）：不计放行，保留待核下轮重验（自动轮询天然二连）
-            console.warn(`[分发] 视觉重判 cautious：${recordId}（${verdict.note}）——保留待核，下轮重验`);
+            // cautious（判空但像素大变）：v134 二连确认。v155h 补出口——原实现永远「保留
+            // 待核」无限等（R20261129-003 实案：取件人关门后门位与基准帧不同 → 像素差恒
+            // 56% → 每轮 cautious → 闸死锁）。连续 ≥2 轮 cautious 且差分主判据一致判空
+            // → 场景合法变化（门位/光照），信任多特征判定：摘闸 + 基准自校准吸收新场景。
+            // 单轮 cautious 仍保留待核（保留 v134 对「板位漂移误判空」的防线）。
+            p.cautiousStreak = (p.cautiousStreak || 0) + 1;
+            if (p.cautiousStreak >= 2) {
+              if (this.receiptHold.get(Number(p.printerId)) !== recordId) {
+                console.warn(`[分发] 视觉重判回调时闸已非本单（${recordId}）——放弃自动放行`);
+                return;
+              }
+              this.receiptHold.delete(p.printerId);
+              this.receiptHoldAt.delete(p.printerId);
+              this.releaseGate.delete(p.printerId);
+              this.externalBusy.delete(p.printerId);
+              this.visualPending.delete(recordId);
+              this.persistState();
+              this.trigger('receipt-ack');
+              try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
+              console.log(`[分发] ✅ 视觉重判 cautious 二连判空：${recordId}（${verdict.diffPct}%，连续 ${p.cautiousStreak} 轮）——场景合法变化，摘闸+基准自校准`);
+              plaza.append({ event: '视觉取件确认', title: `${p.printerName} 连续二轮判空（像素漂移=场景变化）——滞留单自动放行` });
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `视觉复查连续二轮判空（像素 ${verdict.diffPct}%，场景合法变化）——取件闸自动放行，基准照已自校准`), 'visual-cautious-history');
+              return;
+            }
+            console.warn(`[分发] 视觉重判 cautious：${recordId}（${verdict.note}）——保留待核，下轮重验（cautious 第 ${p.cautiousStreak} 轮）`);
             return;
           }
           if (verdict.empty === true) {
