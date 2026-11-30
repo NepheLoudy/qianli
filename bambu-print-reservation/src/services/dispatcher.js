@@ -613,20 +613,28 @@ class Dispatcher {
         // v125 机端自动暂停群播（曼波令实案 R20261120-001：HMS 警告触发 PAUSE，通知链
         // 全哑——「暂停」不是 failed 事件）。机端报错自动停机=运维信号 → 3D 打印群报告
         // （sendFailureReport 自带 30 分钟同机同因节流）。任务保持在打印池（暂停可恢复），
-        // 人到机器旁处理即可，恢复继续打不打断队列
+        // 人到机器旁处理即可，恢复继续打不打断队列。
+        // v155i（曼波实案 2026-11-29 H2D 断料暂停 HMS 131073）：报错码接 errorCodes 人话
+        // 翻译 + 可执行动作——「耗材用尽→人工续料后点恢复」直接进群播，不再只报裸码。
         const hmsTail = Array.isArray(printer.hms) && printer.hms.length
           ? printer.hms[printer.hms.length - 1] : null;
         const hmsCode = hmsTail ? String(hmsTail.code || hmsTail.attr || '') : '';
         const progress = Number(printer.progress) || 0;
+        const hmsVal = Number(hmsTail && (hmsTail.code || hmsTail.attr)) || 0;
+        const hmsDesc = hmsVal > 0 ? require('./errorCodes').describeHmsDecimal(hmsVal) : null;
+        const reasonLine = hmsDesc
+          ? `${hmsDesc.desc}（HMS ${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')} / ${hmsCode}）`
+          : `HMS ${hmsCode || printer.failReason || printer.printError || '未知'}`;
+        const actionLine = hmsDesc ? `——${hmsDesc.action}` : '——打印已挂起等人工处理，恢复后继续';
         sendFailureReport(
           printer.name,
-          `机端自动暂停（HMS ${hmsCode || printer.failReason || printer.printError || '未知'}${progress ? `，进度 ${progress}%` : ''}）——打印已挂起等人工处理，恢复后继续`,
+          `机端自动暂停：${reasonLine}${progress ? `（进度 ${progress}%）` : ''}${actionLine}`,
           task ? `单据：${task.applicationNo || task.recordId}（${(task.fileName || '').slice(0, 50)}）` : '',
           'paused',
         );
         if (task) {
           storeSafe(() => reservationStore.appendHistory(task.recordId,
-            `机端自动暂停（HMS ${hmsCode}）——打印挂起等人工处理，恢复后继续`), 'paused-report');
+            `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');
         }
       } else if (event === 'failed') {
         const humanStop = this.consumeHumanStop(printer.id);

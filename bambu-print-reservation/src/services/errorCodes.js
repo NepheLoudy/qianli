@@ -58,6 +58,15 @@ const HMS_HEX = {
   '0300-8019': { phase: 'before', desc: '没放热板', action: '放板重发' },
   '12FF-4001': { phase: 'before', desc: '禁用了 AMS 但 AMS 里还挂着料（应从料架走料）', action: '卸 AMS 料改挂料架后重发' },
   // —— 打印中类（断料/堵料/跌件/热异常/AI 检测——有消耗）——
+  // 0200-000X 断料族（2026-11-29 H2D 断料暂停实案，曼波现场核对 131073=耗材用完）：
+  // 报文十进制 131073/131074/131078 = 0x00020001/0002/0006——describeHmsDecimal 按高/低
+  // 16 位拆出「0002-000X」键；wiki 展示形态「0200-0001」作同义别名一并收录
+  '0002-0001': { phase: 'during', desc: '耗材用尽（AMS 断料暂停）', action: '人工续料后在机器屏幕点恢复即可继续打' },
+  '0002-0002': { phase: 'during', desc: '耗材用尽（AMS 断料族）', action: '人工续料后恢复打印' },
+  '0002-0006': { phase: 'during', desc: '耗材用尽（AMS 断料族/料盘空）', action: '人工换料盘后恢复打印' },
+  '0200-0001': { phase: 'during', desc: '耗材用尽（AMS 断料暂停）', action: '人工续料后在机器屏幕点恢复即可继续打' },
+  '0200-0002': { phase: 'during', desc: '耗材用尽（AMS 断料族）', action: '人工续料后恢复打印' },
+  '0200-0006': { phase: 'during', desc: '耗材用尽（AMS 断料族/料盘空）', action: '人工换料盘后恢复打印' },
   '0300-8015': { phase: 'during', desc: '断料（料已耗尽），换料后可续打', action: '换料续打；不行按失败重排' },
   '0300-8004': { phase: 'during', desc: '断料（料盘侧）', action: '换料续打' },
   '0300-8016': { phase: 'during', desc: '喷嘴堵料（挤出异常检测）', action: '人工通喷嘴后续打或重排' },
@@ -111,6 +120,14 @@ function describeHms(attr, code) {
   return HMS_HEX[`${attrHex}-${codeHex}`] || null;
 }
 
+/** v155i：报文里 HMS 单字段十进制（如 131073）→ 按高/低 16 位拆键查询。
+ *  131073 = 0x00020001 → describeHms(0x0002, 0x0001)；同时兼容 wiki 展示形态。 */
+function describeHmsDecimal(v) {
+  const n = Number(v) || 0;
+  if (n <= 0) return null;
+  return describeHms((n >>> 16) & 0xffff, n & 0xffff) || describeHms(0x0200, n & 0xffff) || null;
+}
+
 /** 十进制位图查询：具体码 → 段级 fallback（0x03 人因段等） */
 function describe(code) {
   const key = Number(code);
@@ -132,4 +149,4 @@ function describeText(code) {
   return `${code}（${d.desc}｜${d.phase === 'before' ? '打印前' : d.phase === 'during' ? '打印途中' : d.phase === 'human' ? '人因' : '待核对'}）`;
 }
 
-module.exports = { describe, describeText, describeHms, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
+module.exports = { describe, describeText, describeHms, describeHmsDecimal, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
