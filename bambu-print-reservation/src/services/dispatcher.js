@@ -2864,8 +2864,18 @@ class Dispatcher {
         plaza.append({ event: '发单验收有件', title: `${printerName} 板面有件未取（可能是上一单 ${prevRec ? prevRec.id : '历史/直打件'} 的）——新单排队等板，请清板后重发` });
         console.log(`[视觉验收] ${printerName} 板面有件——闸保持`);
         if (prevRec && prevRec.receipt && prevRec.receipt.byId) {
-          notifyUserDm(prevRec.receipt.byId,
-            `📦 取件提醒：你在 ${printerName} 确认过的件经摄像头判定**还在板上**——有新单排队等这块板，请尽快取件（取走后新单验收自动开打）。`, 'accept-prev-warn');
+          // v155j：确认人催取 DM 节流——兜底队列泵每分钟触发验收（v150 持闸候补），
+          // 确认人没来取会每分钟被私信轰炸；30 分钟同机同人一条，与群播节流口径一致
+          if (!this._acceptPrevDmThrottle) this._acceptPrevDmThrottle = new Map();
+          const dmKey = `${pid}|${prevRec.receipt.byId}`;
+          const dmNow = Date.now();
+          const dmLast = this._acceptPrevDmThrottle.get(dmKey);
+          if (!dmLast || dmNow - dmLast > 30 * 60 * 1000) {
+            if (this._acceptPrevDmThrottle.size > 400) this._acceptPrevDmThrottle.clear();
+            this._acceptPrevDmThrottle.set(dmKey, dmNow);
+            notifyUserDm(prevRec.receipt.byId,
+              `📦 取件提醒：你在 ${printerName} 确认过的件经摄像头判定**还在板上**——有新单排队等这块板，请尽快取件（取走后新单验收自动开打）。`, 'accept-prev-warn');
+          }
         }
       } else {
         // v154（曼波令「视觉模型有问题，进一步迭代」——H2D 003 灰区连 4 轮实案）：
