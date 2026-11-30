@@ -1454,6 +1454,28 @@ app.post('/api/reservations', requireUser(), upload.fields([
       } catch { /* 非法忽略，不阻塞提交 */ }
     }
 
+    // v155k 手滑双交防护（江晨曦 012/013 二连打实案：成功响应被网络抖动吞掉，提交人
+    // 看到「网络错误」52 秒后重交同文件 → X1C 同件连打两份）。同账号+同文件名+同大小
+    // 且已有单仍在活跃态（待审批/排队/打印链）→ 180 秒内 409 打回并指明已有单号；
+    // 过窗或旧单已终态则放行（刻意重复打印不受影响）
+    {
+      const ACTIVE = new Set(['待审批', '排队中', '准备中', '切片中', '打印中']);
+      const cutoff = Date.now() - 180 * 1000;
+      const dup = require('./services/reservationStore').list().find((r) => {
+        if (r.submittedBy !== req.user.id && r.applicant !== req.user.displayName) return false;
+        if (r.fileName !== fileName || Number(r.fileSize) !== Number(file.size)) return false;
+        if (!ACTIVE.has(String(r.status || ''))) return false;
+        const t = new Date(r.createdAt).getTime();
+        return Number.isFinite(t) && t >= cutoff;
+      });
+      if (dup) {
+        removeUploads(file, ...srcFiles);
+        return res.status(409).json({
+          error: `180 秒内已提交过同文件（${dup.id}，当前状态：${dup.status}，机：${dup.assignedPrinter || dup.printer || '待分配'}）——系统正在处理，无需重交；如确要重复打印请 3 分钟后再交或用「复刻」`,
+        });
+      }
+    }
+
     // 需求链路才定档；3mf 直通（参数内嵌，快照置空并在页面标注）。
     // 定档需 modelFeatures（特征派生输入）——故快照解析先行（无副作用，原位置在下方）
     // 需求链路单的几何体检快照解析（2026-10-11 引入；2026-10-15 挪前供依据）：
