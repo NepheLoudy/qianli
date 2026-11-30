@@ -1781,7 +1781,9 @@ app.post('/api/reservations', requireUser(), upload.fields([
     require('./services/usageReport').reportUsage(req.user.username, 'print-submit').catch(() => {});
     // v155l 提交回执带排队语境（江晨曦 012/013 二连打同族误读：「交了就排队中」被当成
     // 被打回）。自动分发在 setImmediate 异步跑，响应时先按**当下机队/闸态**给一句人话：
-    // 有闸说闸、在打说打、有队说序——断掉「排队=被打回」的误读源
+    // 有闸说闸、在打说打、有队说序——断掉「排队=被打回」的误读源。
+    // v155m 续（曼波令「卡了也告诉他们是机器报错/切片问题，说清楚为什么」）：机器故障挂起
+    // 说清报错码人话，排队给出位次——每种「没立刻开打」都有因果一句话
     let queueHint = '';
     if (config.dispatch.autoDispatch) {
       try {
@@ -1793,13 +1795,18 @@ app.post('/api/reservations', requireUser(), upload.fields([
           const hp = printers.find((p) => p.name === target);
           const held = hp && holds.some((h) => String(h.printerId) === String(hp.id));
           const printing = hp && ['打印中', 'RUNNING', 'PAUSE'].includes(String(hp.status || hp.gcodeState || ''));
-          if (held) reason = `${target} 当前件打完待取（取件闸），闸摘后自动开打`;
+          const faulted = hp && ['FAILED', '故障'].includes(String(hp.gcodeState || hp.status || ''));
+          if (faulted) {
+            const ec = require('./services/errorCodes');
+            const d = ec.describe(Number(hp.failReason) || 0);
+            reason = `⚠️ ${target} 机器当前报错挂起${d ? `（${d.desc}）` : `（码 ${hp.failReason || '未知'}）`}——修复清障后自动恢复排队开打，无需重交`;
+          } else if (held) reason = `${target} 上一单件还没取（取件闸）——取走后自动开打`;
           else if (printing) reason = `${target} 当前有件在打，打完自动接棒`;
         }
         if (!reason) {
           const activeQ = reservationStore.list().filter((r) => r.status === '排队中'
             && new Date(r.createdAt).getTime() > Date.now() - 24 * 3600 * 1000).length;
-          reason = activeQ > 0 ? `当前有 ${activeQ} 单排队，自动分发按序开打` : '机器就绪将立即开打';
+          reason = activeQ > 0 ? `当前有 ${activeQ} 单排队（你这单是第 ${activeQ + 1} 位），自动分发按序开打` : '机器就绪将立即开打';
         }
         queueHint = `已自动排队：${reason}。排队=正常流，勿重复提交`;
       } catch { /* 提示失败不阻塞提交 */ }

@@ -183,7 +183,7 @@ async function loadQuickOps() {
     // v155l：排队单带排因副行——「排队中」裸状态被误读成被打回（二连打同族误读源）
     const qReason = r.status === '排队中'
       ? (() => {
-        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒/.test(n))) || '';
+        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒|失败|报错|缺料|重排/.test(n))) || '';
         return note ? `<div class="detail" style="margin-top:2px">⏳ ${esc(note.slice(0, 70))}</div>` : '';
       })()
       : '';
