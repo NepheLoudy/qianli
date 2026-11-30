@@ -180,10 +180,17 @@ async function loadQuickOps() {
     if (r.status === '已完成' && !r.receipt) ops.push(`<button class="ok" onclick="qkReceipt('${esc(r.id)}')">📦 确认取件</button>`);
     if (mine || isReviewer) ops.push(`<button class="mini" onclick="qkReprint('${esc(r.id)}')">复刻</button>`);
     if (mine || isReviewer) ops.push(`<button class="mini ghost" onclick="qkCancel('${esc(r.id)}')">取消</button>`);
-    return `<div class="qk-row">
+    // v155l：排队单带排因副行——「排队中」裸状态被误读成被打回（二连打同族误读源）
+    const qReason = r.status === '排队中'
+      ? (() => {
+        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒/.test(n))) || '';
+        return note ? `<div class="detail" style="margin-top:2px">⏳ ${esc(note.slice(0, 70))}</div>` : '';
+      })()
+      : '';
+    return `<div class="qk-row" style="flex-wrap:wrap">
       <b>${esc(r.id)}</b><span class="qk-badge" style="color:${badge};border-color:${badge}">${esc(r.status)}</span>
       <span class="detail">${esc(r.applicant || '?')}${mine ? '(我)' : ''} · ${esc(r.fileName || '')}</span>
-      <span style="margin-left:auto;display:flex;gap:6px">${ops.join('')}</span></div>`;
+      <span style="margin-left:auto;display:flex;gap:6px">${ops.join('')}</span>${qReason}</div>`;
   }).join('');
 }
 async function qkReceipt(id) {

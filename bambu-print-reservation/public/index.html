@@ -1555,7 +1555,7 @@ function doSubmit() {
         $('submitHint').textContent = '';
         return toast('❌ ' + (data.details || []).concat([data.error]).filter(Boolean).join('；'));
       }
-      toast(`✅ 已提交 ${data.id}，等待审批${(data.precheckWarnings || []).length ? '；⚠️ ' + data.precheckWarnings.join('；') : ''}`);
+      toast(`✅ 已提交 ${data.id}${data.queueHint ? '——' + data.queueHint : '，等待审批'}${(data.precheckWarnings || []).length ? '；⚠️ ' + data.precheckWarnings.join('；') : ''}`);
       $('file').value = ''; $('submitHint').textContent = '';
       clearSourceFile();
       specialTrayReset(); // v124 特种开关与选择一并重置（updateSlicedMode 内 isSlicedFile 已为 false 也会兜底）
