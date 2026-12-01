@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>千里战队3D打印预约中心</title>
-<link rel="stylesheet" href="/styles.css?v=20261029">
+<link rel="stylesheet" href="/styles.css?v=20261201">
 <script src="/common.js?v=20261120"></script>
 <script>
   /* 主题（亮/暗）持久化——UI 层，与业务逻辑无关 */
@@ -1714,22 +1714,29 @@ function renderQueueBar(queue, printing) {
   const bar = $('queueBar');
   queue = queue || [];
   printing = printing || [];
-  // v64 队列 ETA 时间带：在打段（实时剩余）+ 排队列（预估/无预估按 45m 粗估，斜纹标示）
-  // ——「还要等多久」从读数字变成看带子
+  // v156 泳道时间带（曼波令「不同机子打印应该并行」）：在打段带 lane=机名 + now；
+  // 排队单按 assignedPrinter 归到对应机道后面顺排，无指定机的进「待分配机」道
   const segs = [];
+  const laneNames = new Set();
   for (const p of printing) {
     const mins = Number(p.remainingMinutes) > 0 ? Number(p.remainingMinutes) : (Number(p.estMinutes) > 0 ? Number(p.estMinutes) : 30);
+    const lane = p.printer || '未知机';
+    laneNames.add(lane);
     segs.push({
-      shortName: `▶ ${p.printer || ''} ${p.applicationNo || ''}`,
-      name: `在打 ${p.printer || ''} ${p.applicationNo || ''} ${p.fileName || p.subtaskName || ''}`,
+      lane, now: true,
+      shortName: `${p.applicationNo || ''} ${p.fileName || p.subtaskName || ''}`.trim(),
+      name: `在打 ${lane} ${p.applicationNo || ''} ${p.fileName || p.subtaskName || ''}`,
       minutes: mins, estimate: !(Number(p.remainingMinutes) > 0), urgent: false,
       progress: Number(p.progress) || 0,
     });
   }
   for (const t of queue) {
+    const lane = t.assignedPrinter || '待分配机';
+    if (lane !== '待分配机') laneNames.add(lane);
     segs.push({
+      lane,
       shortName: `#${(t.applicationNo || t.recordId || '').slice(-3)} ${t.isUrgent ? '⚡' : ''}`.trim(),
-      name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}`,
+      name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}${lane !== '待分配机' ? ` → ${lane}` : ''}`,
       minutes: Number(t.estMinutes) > 0 ? Number(t.estMinutes) : 45, estimate: !(Number(t.estMinutes) > 0), urgent: !!t.isUrgent,
     });
   }
@@ -1951,7 +1958,7 @@ async function printerCtl(id, action, confirmText) {
 <footer class="site-footer" style="margin-top:60px;padding:26px 0;border-top:1px solid var(--line);text-align:center">
   <p style="font-size:13px;color:var(--subtle)">千里战队 3D 打印预约中心 · CQU QIANLI ROBOTICS · <a href="/status.html" style="color:var(--accent)">设备观察台</a> · <a href="https://team.cquqianli.cn" target="_blank" rel="noopener" style="color:var(--accent)">战队官网</a></p>
 </footer>
-<script src="/viz.js?v=1"></script>
+<script src="/viz.js?v=20261201"></script>
 <script src="/status-dock.js?v=1"></script>
 <script src="/fleet-dock.js?v=1"></script>
 </body>

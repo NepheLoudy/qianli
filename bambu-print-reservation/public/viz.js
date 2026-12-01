@@ -218,36 +218,53 @@
     return svgWrap(W, H, cells, 'viz-heatmap');
   }
 
-  // ---------- 7. 队列 ETA 时间带 ----------
+  // ---------- 7. 队列 ETA 时间带（泳道版） ----------
   /**
-   * segments: [{name, minutes, estimate(bool), urgent, progress(0-100 可选，在打段)}]——顺序队列；
-   * v141 重设计（曼波令「队列时间带渲染和功能设计都要修复」）：
-   *   · 段内两行：首行段名（打印机/单号，ellipsis 不硬截），次行时长
-   *   · 在打段进度填充（已打部分深色打底，直观「这一段跑完多少」）
-   *   · 时间轴两端标注：左「现在」，右「预计 HH:MM 清空」
-   *   · 窄段（占比<12%）只显示时长，段名进 title 悬停
+   * v156 泳道重设计（曼波令「不同机子打印应该是并行的而非顺序」）：v141 把全机队画成
+   * 一条串行带（19m+2h5m+2h5m=4h29m）是错的——多机同时在打，真实排空=各机道 max 而非 sum。
+   * 新模型：每台在打的机器一条横向泳道（「现在」起向右延伸到该机清空），排队单按目标机
+   * 归到对应泳道后面顺排；无指定机的排队单单列「待分配机」道。总排空 = 各道 max。
+   * segments: [{lane(机名/道名), name, shortName, minutes, estimate, urgent, progress, now(在打)}]
    */
   function timeline(segments, opts = {}) {
     const S = (segments || []).filter((s) => s && s.minutes > 0);
     if (!S.length) return '<div class="viz-empty viz-empty-box">队列空——打印机闲着，来一单？</div>';
-    const total = S.reduce((s, x) => s + x.minutes, 0);
-    const rows = S.map((s, i) => {
-      const pct = (s.minutes / total) * 100;
-      const cls = `viz-tl-seg ${s.urgent ? 'viz-tl-urgent' : ''} ${i === 0 ? 'viz-tl-now' : ''} ${s.estimate ? 'viz-tl-est' : ''}`;
-      const title = `${esc(s.name)}｜剩余 ≈${fmtMins(s.minutes)}${s.estimate ? '（粗估）' : ''}${Number.isFinite(s.progress) ? `｜已打 ${Math.round(s.progress)}%` : ''}`;
-      const narrow = pct < 12;
-      // 在打段进度填充（已打比例打底深色）
-      const progBg = Number.isFinite(s.progress) && s.progress > 0
-        ? `<div class="viz-tl-prog" style="width:${Math.min(100, s.progress).toFixed(0)}%"></div>` : '';
-      const head = narrow ? '' : esc(s.shortName || s.name);
-      return `<div class="${cls}" style="flex:${Math.max(0.5, s.minutes).toFixed(1)}" title="${title}">` +
-        progBg +
-        `<span class="viz-tl-name">${i === 0 ? '<b>▶</b> ' : ''}${head}</span>` +
-        `<span class="viz-tl-min">${fmtMins(s.minutes)}</span></div>`;
+    // 按道分组（保序：在打道先、待分配道最后）
+    const laneOrder = [];
+    const byLane = new Map();
+    for (const s of S) {
+      const key = s.lane || '待分配机';
+      if (!byLane.has(key)) { byLane.set(key, []); laneOrder.push(key); }
+      byLane.get(key).push(s);
+    }
+    laneOrder.sort((a, b) => (a === '待分配机' ? 1 : 0) - (b === '待分配机' ? 1 : 0));
+    const laneTotals = laneOrder.map((k) => byLane.get(k).reduce((n, x) => n + x.minutes, 0));
+    const total = Math.max(...laneTotals);
+    if (!(total > 0)) return '<div class="viz-empty viz-empty-box">队列空——打印机闲着，来一单？</div>';
+    const lanes = laneOrder.map((k, li) => {
+      const segs = byLane.get(k);
+      const lt = laneTotals[li];
+      const widest = lt === total;
+      const blocks = segs.map((s) => {
+        const w = (s.minutes / total) * 100; // 全图统一比例（跨道可比长度）
+        const narrow = w < 14;
+        const cls = `viz-tl-seg ${s.urgent ? 'viz-tl-urgent' : ''} ${s.now ? 'viz-tl-now' : ''} ${s.estimate ? 'viz-tl-est' : ''}`;
+        const title = `${esc(k)}｜${esc(s.name)}｜剩余 ≈${fmtMins(s.minutes)}${s.estimate ? '（粗估）' : ''}${Number.isFinite(s.progress) ? `｜已打 ${Math.round(s.progress)}%` : ''}`;
+        const progBg = Number.isFinite(s.progress) && s.progress > 0
+          ? `<div class="viz-tl-prog" style="width:${Math.min(100, s.progress).toFixed(0)}%"></div>` : '';
+        const head = narrow ? '' : esc(s.shortName || s.name);
+        return `<div class="${cls}" style="flex:0 0 ${w.toFixed(2)}%" title="${title}">` + progBg +
+          `<span class="viz-tl-name">${s.now ? '<b>▶</b> ' : ''}${head}</span>` +
+          `<span class="viz-tl-min">${fmtMins(s.minutes)}</span></div>`;
+      }).join('');
+      const tail = widest ? '' : `<div class="viz-tl-gap" style="flex:0 0 ${(((total - lt) / total) * 100).toFixed(2)}%" title="该机 ${fmtMins(total - lt)} 后空闲"></div>`;
+      return `<div class="viz-tl-lane"><span class="viz-tl-laneName" title="${esc(k)}">${esc(k)}</span><div class="viz-tl-track">${blocks}${tail}</div></div>`;
     }).join('');
     const eta = new Date(Date.now() + total * 60000);
     const hh = `${String(eta.getHours()).padStart(2, '0')}:${String(eta.getMinutes()).padStart(2, '0')}`;
-    return `<div class="viz-tl-axis"><span>现在</span><span>预计 <b>${hh}</b> 清空</span></div><div class="viz-tl">${rows}</div><div class="viz-tl-foot">总排空 ≈ <b>${fmtMins(total)}</b>｜斜纹 = 无预估时长的粗估段｜悬停看单据详情</div>`;
+    return `<div class="viz-tl-axis"><span>现在</span><span>全机队清空 ≈ <b>${fmtMins(total)}</b>（预计 <b>${hh}</b>，各机并行）</span></div>` +
+      `<div class="viz-tl-swim">${lanes}</div>` +
+      `<div class="viz-tl-foot">每行一台机（并行）｜实心 = 在打剩余｜斜纹 = 排队粗估｜灰 = 该机空闲｜悬停看单据详情</div>`;
   }
 
   // ---------- 8. 线框模拟舱 ----------

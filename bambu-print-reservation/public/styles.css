@@ -512,11 +512,17 @@ dialog .actions { display: flex; gap: 10px; margin-top: 16px; }
 .viz-hm-lx { fill: transparent; }
 /* 队列 ETA 时间带 */
 .viz-tl-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--subtle); margin-bottom: 3px; }
+/* v156 泳道时间带：每台机一行并行（曼波令「不同机子打印应该并行而非顺序」） */
+.viz-tl-swim { display: flex; flex-direction: column; gap: 3px; }
+.viz-tl-lane { display: flex; align-items: stretch; gap: 6px; height: 38px; }
+.viz-tl-laneName { flex: 0 0 88px; font-size: 10.5px; color: var(--muted); display: flex; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viz-tl-track { flex: 1 1 auto; display: flex; gap: 2px; min-width: 0; }
+.viz-tl-gap { flex: 0 0 auto; border: 1px dashed var(--line); background: color-mix(in srgb, var(--line) 22%, transparent); }
 .viz-tl { display: flex; gap: 2px; height: 46px; max-width: 100%; overflow: hidden; }
-.viz-tl-seg { min-width: 34px; border: 1px solid var(--line); background: var(--surface); padding: 4px 6px; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-start; gap: 1px; transition: border-color .2s; }
+.viz-tl-seg { min-width: 34px; border: 1px solid var(--line); background: var(--surface); padding: 3px 6px; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-start; gap: 0; transition: border-color .2s; }
 .viz-tl-seg .viz-tl-prog { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
-.viz-tl-seg .viz-tl-name { display: block; flex: 0 0 auto; height: 15px; line-height: 15px; position: relative; z-index: 1; }
-.viz-tl-seg .viz-tl-min { flex: none; position: relative; z-index: 1; line-height: 14px; font-weight: 700; color: var(--text); }
+.viz-tl-seg .viz-tl-name { display: block; flex: 0 0 auto; height: 14px; line-height: 14px; position: relative; z-index: 1; }
+.viz-tl-seg .viz-tl-min { flex: none; position: relative; z-index: 1; line-height: 13px; font-weight: 700; color: var(--text); }
 .viz-tl-seg:hover { border-color: var(--accent); }
 .viz-tl-now { border-color: var(--accent); background: var(--accent-soft); }
 .viz-tl-urgent { border-top: 3px solid var(--warn); }
