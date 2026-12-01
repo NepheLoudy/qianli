@@ -71,14 +71,22 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
   // v145b（曼波令 A1mini 卡审批实案）：外挂排除只适用于有 AMS 的机器——纯外挂机
   // （A1mini/P1S 无 AMS，外挂=唯一供料）外挂算数，否则纯外挂机全被判「无覆盖」误伤
   const _cover = (p) => {
-    const trays = (p.ams || []).filter((t) => t.type
+    const namedTrays = (p.ams || []).filter((t) => t.type
       && !(t.remain != null && false) // 占位：余量不参与（v143c 已定稿）
-      );
-    const hasAms = trays.some((t) => !t.external);
-    const pool = hasAms ? trays.filter((t) => !t.external) : trays;
+    );
+    const hasAms = namedTrays.some((t) => !t.external);
+    const pool = hasAms ? namedTrays.filter((t) => !t.external) : namedTrays;
     const wt = _fam(materialType);
-    return pool.some((t) => { const tt = String(t.type).toUpperCase();
+    const namedCover = pool.some((t) => { const tt = String(t.type).toUpperCase();
       return !wt || tt === wt || _fam(tt) === wt; });
+    if (namedCover) return true;
+    // v155n：闪铸 5M 系外挂口豁免——机端不上报料名（type 恒空串，2026-10-22 防污染设计），
+    // v143 覆盖检查按 type 过滤后 A5P **永远**「无有料槽」→ 切片单永不自动分发（曼波
+    // R20261201-001 实案：Adventurer 5M Pro 切片转人工）。有任一外挂口在场（温度/估重
+    // 有报文）即视为人工挂料语义：材料对不对由映射层外挂豁免与人工兜底，选机层不再
+    // 一刀卡死纯外挂上报空料名的机器。
+    const blankExternal = (p.ams || []).filter((t) => t.external && !t.type);
+    return blankExternal.length > 0;
   };
   if (!candidates || !candidates.length) return null;
   // ① 同型号优先（热修63 归一口径）
