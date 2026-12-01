@@ -621,11 +621,25 @@ class Dispatcher {
         const hmsCode = hmsTail ? String(hmsTail.code || hmsTail.attr || '') : '';
         const progress = Number(printer.progress) || 0;
         const hmsVal = Number(hmsTail && (hmsTail.code || hmsTail.attr)) || 0;
-        const hmsDesc = hmsVal > 0 ? require('./errorCodes').describeHmsDecimal(hmsVal) : null;
-        const reasonLine = hmsDesc
-          ? `${hmsDesc.desc}（HMS ${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')} / ${hmsCode}）`
-          : `HMS ${hmsCode || printer.failReason || printer.printError || '未知'}`;
-        const actionLine = hmsDesc ? `——${hmsDesc.action}` : '——打印已挂起等人工处理，恢复后继续';
+        const ec = require('./errorCodes');
+        const hmsDesc = hmsVal > 0 ? ec.describeHmsDecimal(hmsVal) : null;
+        // v155q（曼波令「c5p 的报错识别和播报机制也没有做」）：闪铸暂停走 errorCode 通道
+        // （报文 E0163 字母数字串，/detail 原始字段）——此前只读拓竹 HMS/failReason，
+        // 闪铸暂停永远「HMS 未知」。C5P 断料暂停 E0163 实锤（status:pause + errorCode）。
+        const ffCode = String(printer.errorCode || '').trim();
+        const ffDesc = ffCode ? ec.describeFlashforge(ffCode) : null;
+        let reasonLine;
+        let actionLine;
+        if (hmsDesc) {
+          reasonLine = `${hmsDesc.desc}（HMS ${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')} / ${hmsCode}）`;
+          actionLine = `——${hmsDesc.action}`;
+        } else if (ffDesc) {
+          reasonLine = `${ffDesc.desc}（闪铸码 ${ffCode}）`;
+          actionLine = `——${ffDesc.action}`;
+        } else {
+          reasonLine = `HMS ${hmsCode || printer.failReason || printer.printError || (ffCode ? `闪铸码 ${ffCode}（待真机核对语义）` : '未知')}`;
+          actionLine = '——打印已挂起等人工处理，恢复后继续';
+        }
         sendFailureReport(
           printer.name,
           `机端自动暂停：${reasonLine}${progress ? `（进度 ${progress}%）` : ''}${actionLine}`,

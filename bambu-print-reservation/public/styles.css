@@ -512,11 +512,11 @@ dialog .actions { display: flex; gap: 10px; margin-top: 16px; }
 .viz-hm-lx { fill: transparent; }
 /* 队列 ETA 时间带 */
 .viz-tl-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--subtle); margin-bottom: 3px; }
-.viz-tl { display: flex; gap: 2px; height: 34px; max-width: 100%; overflow: hidden; }
-.viz-tl-seg { min-width: 34px; border: 1px solid var(--line); background: var(--surface); padding: 3px 5px; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-start; gap: 2px; transition: border-color .2s; }
+.viz-tl { display: flex; gap: 2px; height: 46px; max-width: 100%; overflow: hidden; }
+.viz-tl-seg { min-width: 34px; border: 1px solid var(--line); background: var(--surface); padding: 4px 6px; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-start; gap: 1px; transition: border-color .2s; }
 .viz-tl-seg .viz-tl-prog { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
-.viz-tl-seg .viz-tl-name { display: block; max-height: 26px; position: relative; }
-.viz-tl-seg .viz-tl-min { flex: none; position: relative; font-weight: 700; color: var(--text); }
+.viz-tl-seg .viz-tl-name { display: block; flex: 0 0 auto; height: 15px; line-height: 15px; position: relative; z-index: 1; }
+.viz-tl-seg .viz-tl-min { flex: none; position: relative; z-index: 1; line-height: 14px; font-weight: 700; color: var(--text); }
 .viz-tl-seg:hover { border-color: var(--accent); }
 .viz-tl-now { border-color: var(--accent); background: var(--accent-soft); }
 .viz-tl-urgent { border-top: 3px solid var(--warn); }

@@ -111,7 +111,22 @@ const FLASHFORGE_CODES = {
   E0104: { phase: 'during', desc: '料站通道退料超时（换料中断）', action: '理料后重试' },
   E0108: { phase: 'during', desc: '送料到挤出机失败（料传感器超时）', action: '查进料路径后重试' },
   E0109: { phase: 'during', desc: '计米器堵转（缠料/卡料）', action: '必须人工理料，重排任务' },
+  // E0163 = 断料暂停（2026-12-01 实锤：C5P /detail 原始报文 status:pause + errorCode E0163，
+  // 曼波现场确认「耗材断料机器报错」）——本码表唯一实锤的新增条目
+  E0163: { phase: 'during', desc: '耗材用尽/断料暂停', action: '人工续料后在机器屏幕点恢复即可继续打' },
+  // ⚠ 其余 E01xx/E02xx 具体码待真机核对（未实锤不编造语义）——走 describeFlashforge 段级 fallback
 };
+
+/** 闪铸 errorCode 查询：报文 E0163 字母数字串 → 码表；未知码返 null（不编造） */
+function describeFlashforge(code) {
+  const s = String(code || '').trim().toUpperCase();
+  if (!s) return null;
+  if (FLASHFORGE_CODES[s]) return FLASHFORGE_CODES[s];
+  // 段级 fallback：E01xx=进料/挤出（断料族）｜E02xx=运动/温度
+  if (/^E01/i.test(s)) return { phase: 'during', desc: `进料/挤出系统异常（${s}——断料/卡料/堵料族）`, action: '人工续料/理料后在机器屏幕点恢复' };
+  if (/^E02/i.test(s)) return { phase: 'during', desc: `运动/温度系统异常（${s}）`, action: '看机器屏幕提示处理后点恢复' };
+  return null;
+}
 
 /** 拓竹 HMS 查询：attr/code 为机端报文十进制原值 → 「段-码」hex 键 */
 function describeHms(attr, code) {
@@ -149,4 +164,4 @@ function describeText(code) {
   return `${code}（${d.desc}｜${d.phase === 'before' ? '打印前' : d.phase === 'during' ? '打印途中' : d.phase === 'human' ? '人因' : '待核对'}）`;
 }
 
-module.exports = { describe, describeText, describeHms, describeHmsDecimal, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
+module.exports = { describe, describeText, describeHms, describeHmsDecimal, describeFlashforge, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
