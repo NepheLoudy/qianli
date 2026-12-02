@@ -232,6 +232,17 @@ async function main() {
     assert.strictEqual(ve2._internals.cautionCheck(16.0, 1.6), true, '正方向边缘漂移过双线——cautious（v138b 原语义保持）');
   });
 
+  // ============ v159c 曝光态漂移防线（H2D 14:36 实案锚） ============
+  // 实案：基准（开灯态 median 90）vs 验收帧（曝光不同 median 114）差 24 → 特征全漂 →
+  // 板面全空判 occupied（dBright+11.4）假有件卡闸。修后 median 差 >15 → 灰区转人工。
+  check('v159c 曝光漂移：median 90→114（实案回放）→ expShiftCheck=true（不判有件/空板）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    assert.strictEqual(ve2._internals.expShiftCheck(114, 90), true, '实案形态（H2D 14:36 验收帧）未触发曝光漂移防线');
+    assert.strictEqual(ve2._internals.expShiftCheck(92, 90), false, '同曝光态（差 2）不该触发——正常判定路径');
+    assert.strictEqual(ve2._internals.expShiftCheck(80, 96), true, '负方向漂移（当前比基准暗 16>15）同样触发');
+    assert.strictEqual(ve2._internals.expShiftCheck(87, 95), false, '差 8 在限内——不触发');
+  });
+
   // ============ releaseExternalVisual 流程 ============
   check('无闸 → held:false', async () => {
     const r = await dispatcher.releaseExternalVisual(21, '测试员');

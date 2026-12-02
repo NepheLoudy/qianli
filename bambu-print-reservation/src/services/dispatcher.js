@@ -649,6 +649,29 @@ class Dispatcher {
         if (task) {
           storeSafe(() => reservationStore.appendHistory(task.recordId,
             `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');
+          // v159c 熔断（曼波令「文件到机子断了的报错程序应该主动熔断取消掉打印并通知其报错
+          // 而不是让我手动取消」——R20261202-008 实案：14:04:15 开打 → 14:05:52 HMS 196649
+          // （0300-0029 运动控制段）暂停 progress=0 → 只播报等人工，曼波被迫手动取消）：
+          // **start 后 EARLY_FAIL_MS 内 progress=0 的暂停 = 文件级失败**（切片设置/文件问题，
+          // 机器根本没打起来）→ 主动熔断：取消任务+通知申请人，不占机器不等人。
+          // progress>0 的暂停（断料/堵料等打印中问题）仍走「等人工处理」语义，不熔断。
+          const EARLY_FAIL_MS = Number(process.env.EARLY_FAIL_ABORT_MS || 5 * 60 * 1000);
+          const startedAt = task.startedAt ? Number(task.startedAt) : null;
+          const withinEarly = startedAt && (Date.now() - startedAt) < EARLY_FAIL_MS;
+          if (progress === 0 && withinEarly) {
+            console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
+            storeSafe(() => reservationStore.appendHistory(task.recordId,
+              `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`), 'early-fail-abort');
+            // v159c 语义：曼波令「主动熔断取消」——取消（不重排不占机），非 failTask 重排
+            // （文件级失败重排只会再失败再占机 3 轮）；走 humanTerminateTask 同款收尾
+            // （挂残件闸/置已取消），文案定制为「系统熔断」防误读「人工取消」。
+            this.humanTerminateTask(task, printer, {
+              noteText: `⚡ 系统早期失败熔断：开打后 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——文件级失败自动取消`,
+              dmText: `⚡ 你的打印单被系统主动取消（早期失败熔断）：开打后即报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），机器已释放。请修正切片设置后重新提交；若认为误判请联系管理员`,
+              gateReason: `早期失败熔断：${reasonLine.slice(0, 30)}`,
+            }).catch((err) =>
+              console.error('[分发] 早期失败熔断收尾失败:', err.message));
+          }
         }
       } else if (event === 'failed') {
         const humanStop = this.consumeHumanStop(printer.id);
@@ -2100,24 +2123,28 @@ class Dispatcher {
    * HUMAN_CANCEL_FAIL_CODES）——**人的决定，系统不跟人对着干**：不重排队、不自动重发。
    * 口径对齐网页端取消：本地单置「已取消」（如需继续用「复刻」一键重开）+ 播报终止卡。
    * 与 failTask 的差别：不消耗重试次数、不进 givenUp——这不是失败，是人工终止。
+   * v159c：支持 opts 定制轨迹/通知文案——早期失败熔断（progress=0 文件级失败主动取消）
+   * 复用本收尾（挂残件闸/置已取消/DM），但文案写「系统熔断」而非「人工取消」防误导。
    */
-  async humanTerminateTask(task, printer) {
+  async humanTerminateTask(task, printer, opts = {}) {
+    const noteText = opts.noteText || '已被人工取消（打印机屏幕或控制台）——系统不自动重发（如需继续请「复刻」该单）';
+    const dmText = opts.dmText || '⏹ 你的打印单已被人工停止（打印机屏幕或控制台）——系统不自动重发；如需继续，请在预约页面用「复刻」重新提交';
+    const gateReason = opts.gateReason || '人工取消';
     if (this.printing.get(printer.id) !== task) return;
     this.printing.delete(printer.id);
     printerManager.updateState(printer.id, { activeTask: null });
     // v146（曼波裁决「失败/取消也走视觉模块」）：人工取消收尾挂闸——板上常有半成品
     // 残件，机器不得立即对队列开新件（撞残件）。external- 闸走发单触发验收/确认/TTL
     // 可摘：清板后下个发单验收板空自动放行
-    this._gateResidueAfterStop(printer, task, '人工取消');
+    this._gateResidueAfterStop(printer, task, gateReason);
 
     if (isLocalTask(task)) {
       storeSafe(() => reservationStore.updateStatus(
         task.recordId,
         config.status.CANCELLED,
-        '已被人工取消（打印机屏幕或控制台）——系统不自动重发（如需继续请「复刻」该单）'
+        noteText
       ), 'human-terminate');
-      require('./reservation').notifyApplicantDm(task.recordId,
-        `⏹ 你的打印单已被人工停止（打印机屏幕或控制台）——系统不自动重发；如需继续，请在预约页面用「复刻」重新提交`);
+      require('./reservation').notifyApplicantDm(task.recordId, dmText);
     } else if (isMirrorTask(task)) {
       await bitableApi
         .updateRecord(config.bitable.reservationTableId, task.recordId, {

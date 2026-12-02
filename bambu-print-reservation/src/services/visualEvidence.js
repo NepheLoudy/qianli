@@ -467,6 +467,25 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   const empEdge = Number(process.env.VISUAL_D_EDGE_EMPTY || 2.5);
   const empBlob = Number(process.env.VISUAL_D_BLOB_EMPTY || 3);
   let empty = null;
+  // v159c 曝光态漂移防线（H2D 12-02 14:36 实案）：当前帧 median 与基准 median 差超阈
+  // =两帧不在同一曝光态（开灯失败/自动曝光补偿跳变）——特征差分全部失真（实案：板面
+  // 全空，median 90→114 漂 24 点 → dBright+11.4 判 occupied 假有件卡闸）。此态下不判
+  // 有件/空板，直接灰区转人工（fail-closed）——先解决「为什么曝光不同」再谈判定。
+  // ⚠ lowBed 不受此防线影响（几何构图信号与亮度无关）——升板协议先解决构图，
+  // lowBed 照常传播给调用方抬 Z，升到位曝光若仍漂再由本防线拦判定。
+  const dMedian = +(cur.median - base.feats.median).toFixed(1);
+  const expShiftLimit = Number(process.env.VISUAL_EXP_SHIFT || 15);
+  if (!lowBed && Math.abs(dMedian) > expShiftLimit) {
+    const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff, dMedian };
+    _logFeatures(printerName, features, null);
+    return {
+      empty: null,
+      features,
+      cautious: false,
+      lowBed,
+      note: `曝光态漂移（基准中位 ${base.feats.median} vs 当前 ${cur.median}，差 ${dMedian} 超 ${expShiftLimit}）——两帧不同曝光态，特征差分不可信，转人工/重采`,
+    };
+  }
   // v133c 校准（合成图+真机双验证）：像素 diff 在板高度变化下全图错位爆炸（板低位→高位
   // 实测 23.7%），**拿掉触发权**——特征差分是唯一主判据（板还是那块板，特征统计稳定）。
   // v134 曼波令「视觉主动放行是主力，程序自己处理」：判空但像素大变（>8%）=板位漂移
@@ -521,4 +540,8 @@ function _logFeatures(printerName, features, empty) {
 module.exports = { compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures, saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX };
 // v159b：内部函数导出（单测锚用——CommonJS 内部直调不吃 module.exports 换桩，
 // cautious 双向判据的单元回放走 _internals.cautionCheck）
-module.exports._internals = { cautionCheck: (pixelDiff, dEdge) => pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5 };
+module.exports._internals = {
+  cautionCheck: (pixelDiff, dEdge) => pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5,
+  // v159c：曝光态漂移判据（median 差超限=两帧不同曝光态，特征差分不可信）
+  expShiftCheck: (curMedian, baseMedian, limit = Number(process.env.VISUAL_EXP_SHIFT || 15)) => Math.abs(curMedian - baseMedian) > limit,
+};
