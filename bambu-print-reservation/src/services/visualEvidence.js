@@ -397,21 +397,17 @@ async function baselineFeatures(printerName) {
   return entry;
 }
 
-/** 全画幅 occupied 否决器：只抓超高置信有件（v133b 校准——复用 legacy 判定会在真机
+/** 全画幅 occupied 否决器强证据判据（v133b 校准——复用 legacy 判定会在真机
  * 空板误报 4/5：H2D 金粉板 edge 13.6%、A1mini 背景 edge 10.3% 都过 occMinEdge 8；
  * 否决器专属阈值 edge≥15/blob≥25 时 X1C 真有件（blob 26.6%）仍命中、真空板全不误伤） */
-async function occupiedVeto(printerName, jpegPath) {
-  try {
-    const r = await analyzeBedPlateLegacy(printerName, jpegPath);
-    if (r.empty !== false || !r.features) return null;
-    const vetoEdge = Number(process.env.VISUAL_VETO_EDGE || 15);
-    const vetoBlob = Number(process.env.VISUAL_VETO_BLOB || 25);
-    const f = r.features;
-    const strong = (f.edgeDensity >= vetoEdge && f.brightBlob >= vetoBlob * 0.6)
-      || f.brightBlob >= vetoBlob
-      || f.darkBlob >= vetoBlob;
-    return strong ? r : null;
-  } catch { return null; }
+function strongOccupiedEvidence(legacyResult) {
+  if (!legacyResult || legacyResult.empty !== false || !legacyResult.features) return false;
+  const vetoEdge = Number(process.env.VISUAL_VETO_EDGE || 15);
+  const vetoBlob = Number(process.env.VISUAL_VETO_BLOB || 25);
+  const f = legacyResult.features;
+  return (f.edgeDensity >= vetoEdge && f.brightBlob >= vetoBlob * 0.6)
+    || f.brightBlob >= vetoBlob
+    || f.darkBlob >= vetoBlob;
 }
 
 // 原 v132 几何实现重命名保留（否决器+无基准回退用）
@@ -421,6 +417,15 @@ const analyzeBedPlateLegacy = analyzeBedPlate;
  * 主判定入口（接口不变）：有干净基准走差分；无基准/可疑走否决器+灰区。
  * 差分阈值（pp=百分点）：occupied: edge ≥ base+4 或 blob ≥ base+6 或像素 diff ≥ 4%；
  * empty: edge ≤ base+2.5 且 blob ≤ base+3 且像素 diff ≤ 1.5（或 null）；其余灰区。
+ *
+ * v158b P0 修复（全量审查实锤）：lowBed 信号在 V2 出口全灭——v133 包装 V2 起三出口
+ * 不带 lowBed，dispatcher 四代「lowBed→抬 Z」协议（v137/v153/v155f/v156b）在判定链
+ * 全灭：_snapBestView 抬 Z 死代码、确认/外部放行/验收三链低位板复审恒不触发（升板
+ * 协议四代迭代全部空转，测试断言写得太松没抓到）。修复=全部出口补 lowBed：
+ *   ①无基准路径：legacy 本来就在跑（否决器证据）——lowBed 顺手透传；
+ *   ②有基准路径：补一次 legacy(null) 块级定位（printerName=null 跳过基准差分，
+ *     只算 ROI 占比）——lowBed 与差分判定解耦，调用方（_snapBestView/_recheckWithLift）
+ *     拿真实信号驱动抬 Z。
  */
 async function analyzeBedPlateV2(printerName, jpegPath) {
   const base = await baselineFeatures(printerName);
@@ -428,15 +433,25 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
     // 无干净基准：几何否决器兜底（强有件证据判有件），否则灰区——绝不无基准放行。
     // （差分路径不跑否决器：几何规则在真机空板误报率高——六机校准 5/6 误判，
     //  会把差分修复的空板案例全部毁掉；差分本身已是主判据）
-    const veto = await occupiedVeto(printerName, jpegPath);
-    if (veto) return veto;
+    const legacy = await analyzeBedPlateLegacy(printerName, jpegPath).catch(() => null);
+    if (strongOccupiedEvidence(legacy)) return legacy; // legacy 结果自带 lowBed
     const why = !base ? '无空板基准照' : base.suspicious ? '基准照可疑（疑似有件时误采）' : '基准特征提取失败';
-    return { empty: null, features: { baseline: base ? base.feats : null }, note: `${why}——转人工判定（采基准请在审批台板面确认后操作）` };
+    return {
+      empty: null,
+      features: { baseline: base ? base.feats : null },
+      note: `${why}——转人工判定（采基准请在审批台板面确认后操作）`,
+      lowBed: legacy ? legacy.lowBed ?? null : null, // v158b：低位板信号透传（升板复审入口）
+    };
   }
   let cur;
   try { cur = await extractFeatures(jpegPath); } catch (err) {
-    return { empty: null, features: {}, note: `特征提取失败：${err.message}——转人工判定` };
+    let lowBedOnFail = null;
+    try { lowBedOnFail = (await analyzeBedPlateLegacy(null, jpegPath)).lowBed ?? null; } catch { lowBedOnFail = null; }
+    return { empty: null, features: {}, note: `特征提取失败：${err.message}——转人工判定`, lowBed: lowBedOnFail };
   }
+  // v158b：低位板定位（与差分判定解耦）——legacy(null) 只跑块级 ROI 定位取 lowBed
+  let lowBed = null;
+  try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath)).lowBed ?? null; } catch { lowBed = null; }
   let pixelDiff = null;
   if (hasBaseline(printerName)) {
     try { pixelDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { pixelDiff = null; }
@@ -483,7 +498,7 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
-  return { empty, features, note, cautious };
+  return { empty, features, note, cautious, lowBed }; // v158b：lowBed 补齐（升板协议判定链恢复）
 }
 
 /** 特征样本落盘（v133 拟合数据集，JSONL per printer） */

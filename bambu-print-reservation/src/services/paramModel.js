@@ -184,6 +184,30 @@ function standardize(dense, spec) {
   });
 }
 
+/**
+ * v158b T2（审查 P1-2 折内统计）：按给定行集合重算 impute/scaleMean/scaleStd 的临时 spec。
+ * LOFO 每折用**训练折行**重算统计——全量统计（含留出族）会让「分布独特的留出族」同时
+ * 污染训练/测试两侧的坐标系，LOFO MAE 偏乐观、闸门放行泛化不足的模型。
+ * 存档模型与预测侧仍用全量 spec（freezeSpec 口径不动）。
+ */
+function foldSpec(rows, baseSpec) {
+  const spec = { ...baseSpec, impute: {}, scaleMean: {}, scaleStd: {} };
+  for (const k of spec.numericKeys) {
+    const vals = rows.map((r) => r.geometry[k]).filter((v) => v !== undefined && Number.isFinite(v));
+    spec.impute[k] = vals.length ? median(vals) || 0 : 0;
+  }
+  const denseAll = rows.map((r) => rowDense(r, spec));
+  for (let i = 0; i < spec.numericKeys.length; i++) {
+    const k = spec.numericKeys[i];
+    const col = denseAll.map((d) => d[i]).filter(Number.isFinite);
+    const mean = col.length ? col.reduce((s, v) => s + v, 0) / col.length : 0;
+    const std = Math.sqrt(col.reduce((s, v) => s + (v - mean) * (v - mean), 0) / Math.max(1, col.length - 1));
+    spec.scaleMean[k] = mean;
+    spec.scaleStd[k] = std > 1e-6 ? std : 1;
+  }
+  return spec;
+}
+
 /** 距离：几何标准化欧氏（均方）+ 工况 Jaccard 混合 */
 function rowDistance(aDenseStd, aHot, bDenseStd, bHot) {
   let ss = 0;
@@ -465,8 +489,13 @@ function mlpLofoEvaluate(rowsStd, spec) {
     const train = rowsStd.filter((r) => r.family !== fam);
     const test = rowsStd.filter((r) => r.family === fam);
     if (!train.length || !test.length) continue;
-    const trainRows = train.map((r) => ({
-      x: buildRidgeX(r, spec),
+    // v158b T2：折内统计重算（同 lofoEvaluateParam 口径）——训练折行重算
+    // impute/标准化，防留出族污染评估坐标系；rowsStd 的 dense 忽略重算
+    const fSpec = foldSpec(train, spec);
+    const trainStd = train.map((r) => ({ ...r, dense: standardize(rowDense(r, fSpec), fSpec) }));
+    const testStd = test.map((r) => ({ ...r, dense: standardize(rowDense(r, fSpec), fSpec) }));
+    const trainRows = trainStd.map((r) => ({
+      x: buildRidgeX(r, fSpec),
       y: LEARNABLE_PARAMS.map((P) => { const v = Number(r.expert[P]); return Number.isFinite(v) ? v : null; }),
       w: r.weight,
     }));
@@ -474,8 +503,8 @@ function mlpLofoEvaluate(rowsStd, spec) {
     try { ens = mlp.trainEnsemble(trainRows, trainRows[0].x.length, LEARNABLE_PARAMS.length, { ...MLP_LOFO, seedBase: 424242 }); }
     catch { continue; }
     // 训练侧逐参数加权中位数基线（同 LOFO 其它族口径）
-    for (const t of test) {
-      const xT = buildRidgeX(t, spec);
+    for (const t of testStd) {
+      const xT = buildRidgeX(t, fSpec);
       const pred = mlp.predictEnsemble(ens, xT);
       LEARNABLE_PARAMS.forEach((P, k) => {
         const tv = Number(t.expert[P]);
@@ -510,7 +539,11 @@ function mlpLofoEvaluate(rowsStd, spec) {
   return out;
 }
 
-/** 参数级 LOFO：按 family 留出；kNN 固定超参，岭回归 λ 小网格取训练侧最优 */
+/** 参数级 LOFO：按 family 留出；kNN 固定超参，岭回归 λ 小网格取训练侧最优。
+ *  v158b T2：每折用**训练折行**重算 impute/standardize 统计（foldSpec）——全量统计
+ *  含留出族=评估泄漏（独特族拉偏中位数/均值使 LOFO MAE 偏乐观，闸门失守）。
+ *  调用方传入的 rows 已按全量 spec 标准化（rowsStd.dense），本函数忽略 dense 字段、
+ *  用折内 spec 从 raw geometry 重算，保证评估在无泄漏坐标系上进行。 */
 function lofoEvaluateParam(rows, P, spec, { knnOnly = false } = {}) {
   const families = [...new Set(rows.map((r) => r.family))];
   const folds = [];
@@ -522,26 +555,31 @@ function lofoEvaluateParam(rows, P, spec, { knnOnly = false } = {}) {
     if (!train.length || !test.length) continue;
     const trainLabeled = train.filter((r) => Number.isFinite(Number(r.expert[P])));
     if (trainLabeled.length < 2) continue;
+    // v158b T2：折内统计——训练折行重算 impute/标准化，训练与测试同折内坐标系
+    const fSpec = foldSpec(train, spec);
+    const trainStd = train.map((r) => ({ ...r, dense: standardize(rowDense(r, fSpec), fSpec) }));
+    const testStd = test.map((r) => ({ ...r, dense: standardize(rowDense(r, fSpec), fSpec) }));
+    const trainLabeledStd = trainStd.filter((r) => Number.isFinite(Number(r.expert[P])));
     const baseV = weightedMedian(trainLabeled.map((r) => ({ v: Number(r.expert[P]), w: r.weight })));
     let ridged = null;
     if (!knnOnly && trainLabeled.length >= MIN_RIDGE_ROWS) {
       let bestLambda = null;
       let bestTrainMae = Infinity;
       for (const lam of RIDGE_LAMBDAS) {
-        const m = fitRidge(trainLabeled, P, lam, spec);
+        const m = fitRidge(trainLabeledStd, P, lam, fSpec);
         if (!m) continue;
-        const mae = trainLabeled.reduce((s, r) => s + Math.abs(ridgePredict(m, buildRidgeX(r, spec)) - Number(r.expert[P])) * r.weight, 0)
-          / trainLabeled.reduce((s, r) => s + r.weight, 0);
+        const mae = trainLabeledStd.reduce((s, r) => s + Math.abs(ridgePredict(m, buildRidgeX(r, fSpec)) - Number(r.expert[P])) * r.weight, 0)
+          / trainLabeledStd.reduce((s, r) => s + r.weight, 0);
         if (mae < bestTrainMae) { bestTrainMae = mae; bestLambda = lam; ridged = m; }
       }
       if (bestLambda != null) lambda = bestLambda;
     }
-    for (const t of test) {
+    for (const t of testStd) {
       const tv = Number(t.expert[P]);
       // kNN 留一：测试样本不出现在训练侧（LOFO 已按族分离）
-      const knnV = knnPredict(trainLabeled, t.dense, t.hotOnes, P);
+      const knnV = knnPredict(trainLabeledStd, t.dense, t.hotOnes, P);
       if (knnV != null) { errs.knn += Math.abs(knnV - tv); errs.knnN++; }
-      if (ridged) { errs.ridge += Math.abs(ridgePredict(ridged, buildRidgeX(t, spec)) - tv); errs.ridgeN++; }
+      if (ridged) { errs.ridge += Math.abs(ridgePredict(ridged, buildRidgeX(t, fSpec)) - tv); errs.ridgeN++; }
       if (baseV != null) { errs.base += Math.abs(baseV - tv); errs.baseN++; }
     }
     folds.push(fam);
@@ -698,7 +736,13 @@ function applyToParams(ruleParams, ctx, active, opts = {}) {
       const std = stdBaseOf(value) * 1.5;
       confidence = Math.max(0, Math.min(1, 1 - (mlpDisp || 0) / std));
     } else {
-      confidence = choice.lofoFolds >= 2 ? 0.6 : 0.5;
+      // v158b T3（审查 P1-3）：ridge 置信度接近邻覆盖度——原常量 0.6 恒过门控 0.55，
+      // 外推区（训练凸包外）无任何衰减保护。复用 kNN 口径：top-k 近邻落在
+      // coverageRadius 内的比例作 coverage 因子乘基础置信度，远点自然低于门控。
+      const nearR = neighbors.filter((n) => n.dist <= model.knn.coverageRadius).length;
+      const coverageR = nearR / Math.max(1, neighbors.length);
+      const base = choice.lofoFolds >= 2 ? 0.6 : 0.5;
+      confidence = Math.max(0, Math.min(1, base * coverageR));
     }
     const apply = mode === 'active' && confidence >= gate && clamped !== ruleVal;
     if (apply) params[P] = clamped;

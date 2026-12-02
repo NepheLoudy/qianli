@@ -188,6 +188,50 @@ async function main() {
     dispatcher.receiptHold.delete('p2');
   }]);
 
+  // ============ v158b 拆键修复锚：重判节奏（自动放行主力）与 DM 节流解耦 ============
+  checks.push(['v158b 拆键：DM 已节流（lastRemindAt 刚打过）但重判超 30min → 仍重拍（自动放行不被 1h 拖慢）', async () => {
+    // 注：sweepVisualPending 归属复核用 Number(printerId) 查闸——桩 id 必须是数字
+    dispatcher.receiptHold.set(7, 'R-RK-1');
+    dispatcher.visualPending.set('R-RK-1', {
+      printerId: 7, printerName: 'X1C',
+      at: Date.now() - 40 * 60 * 1000, // 确认已 40 分钟（>2min 首拍门）
+      remindCount: 1,
+      lastRemindAt: Date.now() - 10 * 60 * 1000, // 10 分钟前刚 DM 过（1h 节流内）
+      lastRecheckAt: Date.now() - 31 * 60 * 1000, // 重判 31 分钟前（>30min 门槛）
+    });
+    snapResult = { ok: true, path: confirmFile };
+    visualImpl.hasBaseline = () => false; // 无基准 → 重拍后进灰区，不触发放行/DM
+    const callsBefore = snapCalls.length;
+    dispatcher.sweepVisualPending();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(snapCalls.length > callsBefore, '重判 31min 后必须重拍（v158 回归：1h DM 节流不得拖慢重判）');
+    const p = dispatcher.visualPending.get('R-RK-1');
+    assert.ok(Math.abs(p.lastRecheckAt - Date.now()) < 5000, 'lastRecheckAt 已刷新');
+    assert.strictEqual(p.remindCount, 1, 'DM 节流内不加 remindCount（拆键后 DM 名额不烧在重判轮）');
+    dispatcher.visualPending.delete('R-RK-1');
+    dispatcher.receiptHold.delete(7);
+  }]);
+
+  checks.push(['v158b 拆键：重判刚过（lastRecheckAt 新）+ DM 超 1h → 只因 DM 进轮（通知节流独立生效）', async () => {
+    dispatcher.receiptHold.set(7, 'R-RK-2');
+    dispatcher.visualPending.set('R-RK-2', {
+      printerId: 7, printerName: 'X1C',
+      at: Date.now() - 3 * 60 * 60 * 1000,
+      remindCount: 1,
+      lastRemindAt: Date.now() - 61 * 60 * 1000, // DM 61 分钟前（>1h）
+      lastRecheckAt: Date.now() - 5 * 60 * 1000, // 重判 5 分钟前（30min 内）
+    });
+    snapResult = { ok: true, path: confirmFile };
+    visualImpl.hasBaseline = () => false;
+    dispatcher.sweepVisualPending();
+    await new Promise((r) => setTimeout(r, 80));
+    const p = dispatcher.visualPending.get('R-RK-2');
+    assert.strictEqual(p.remindCount, 2, 'DM 超节流窗口 → remindCount 自增（DM-only 轮，非重判驱动）');
+    assert.ok(Math.abs(p.lastRecheckAt - Date.now()) < 5000, '进轮刷新 lastRecheckAt（DM 轮顺势重判，板空即提前放行）');
+    dispatcher.visualPending.delete('R-RK-2');
+    dispatcher.receiptHold.delete(7);
+  }]);
+
   for (const [name, fn] of checks) {
     try { await fn(); console.log(`✓ ${name}`); pass++; }
     catch (err) { console.error(`✗ ${name}\n  ${err.message}`); fail++; }

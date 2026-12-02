@@ -472,6 +472,16 @@ check('ETA 汇总:队列按内嵌预估求和+无预估计数,在打按实时剩
   assert.equal(etaSummary([], []), '', '空队列空在打无 ETA 行');
 });
 
+// v158b P1 静态锚：manager.js 禁止 require('./dispatcher')——src/printer/ 下解析到
+// 不存在的 src/printer/dispatcher，MODULE_NOT_FOUND 被 catch 吞 → v59 📦 坞标与 v114
+// 「等取件」黄标两代功能上线即死（try/catch 静默断链，单测锚不到，只能静态锁）
+check('manager.js 无错误相对路径 require(./dispatcher)（v59/v114 静默断链静态锚）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'printer', 'manager.js'), 'utf8');
+  assert.ok(!/require\('\.\/dispatcher'\)/.test(src), '发现 require(\'./dispatcher\')——等取件/坞标会静默失效，应改 require(\'../services/dispatcher\')');
+});
+
+// v114 活体验证已拆至 test/manager-display-status-test.js（ops-test 内 async case 的 getApiStates 覆写窗口会时序交错）
+
 // ---------- 收尾 ----------
 Promise.all(pending).then(() => {
   for (const f of fs.readdirSync(os.tmpdir())) {

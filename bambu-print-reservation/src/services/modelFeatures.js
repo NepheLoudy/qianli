@@ -467,7 +467,10 @@ function analyzeMesh(parsed) {
       const v1 = faces[t * 3 + e], v2 = faces[t * 3 + (e + 1) % 3];
       const key = v1 < v2 ? `${v1}_${v2}` : `${v2}_${v1}`;
       const arr = edgeMap.get(key);
-      if (arr) { if (arr.length < 2) arr.push(t); } else edgeMap.set(key, [t]);
+      // v158b P1 修复：无条件 push——原 `arr.length < 2` 截断使第 3+ 共边面永不入表，
+      // nonManifoldEdges 恒 0（非流形网格被误判闭合、openMesh 失真，孔数虚报）。
+      // 与 geometryDNA 同款做法（无条件 push）；genus 只用 edgeMap.size 不受影响
+      if (arr) arr.push(t); else edgeMap.set(key, [t]);
     }
   }
   let openEdges = 0, nonManifoldEdges = 0;

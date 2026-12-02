@@ -210,6 +210,35 @@ check('集成：取消 → dequeue 出队 + store 已取消', async () => {
   assert.ok(!dispatcher.getQueueSnapshot().some((q) => q.recordId === r.id), '任务应已出队');
 });
 
+check('取消幂等（v158b P2-3）：已完成单再取消 → success+idempotent、状态不动、不追 history', async () => {
+  const r = submit();
+  for (const s of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(r.id, s, 't');
+  const before = store.get(r.id);
+  const historyBefore = before.history.length;
+  const out = await reservationService.cancelReservation(r.id);
+  assert.equal(out.success, true, '终态重复取消应成功返回');
+  assert.equal(out.idempotent, true, '应带幂等标记');
+  assert.ok(out.note && out.note.includes('终态'), '应说明单据已终态');
+  const after = store.get(r.id);
+  assert.equal(after.status, '已完成', '状态必须保持已完成');
+  assert.equal(after.history.length, historyBefore, '不应追加第二次取消 history');
+});
+
+check('取消幂等（v158b P2-3）：已取消/已驳回单再取消同样幂等；不存在单照旧抛错', async () => {
+  const a = submit();
+  await reservationService.cancelReservation(a.id);
+  const again = await reservationService.cancelReservation(a.id);
+  assert.equal(again.success, true, '已取消单重复取消幂等成功');
+  assert.equal(again.idempotent, true);
+  assert.equal(store.get(a.id).status, '已取消');
+  const b = submit();
+  store.updateStatus(b.id, '已驳回', 't');
+  const out2 = await reservationService.cancelReservation(b.id);
+  assert.equal(out2.idempotent, true, '已驳回单取消走终态短路径');
+  assert.equal(store.get(b.id).status, '已驳回', '状态不动');
+  await assert.rejects(() => reservationService.cancelReservation('R20990101-999'), /预约记录不存在/);
+});
+
 check('集成：审批勾选入库 → 决策落档 + 样本管线软着陆（测试单无真实文件→记录 sampleError）', async () => {
   const r = submit();
   await reservationService.approveReservation(r.id, '测试审批人', '', { assignedPrinter: '联调拓竹机' }, true);

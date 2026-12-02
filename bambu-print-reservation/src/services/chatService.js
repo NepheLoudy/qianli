@@ -315,9 +315,14 @@ async function handlePickedCommand(args, ctx) {
     try {
       const rec = store.acknowledgeReceipt(r.id, { id: me.id, displayName: me.displayName });
       const ack = await dispatcher.acknowledgeReceipt(r.id);
-      results.push(`#${r.id}${ack.released ? '（闸已放行，队列继续）' : ''}`);
+      // v158b P2-3：acknowledgeReceipt 返回无 released 字段（实为 queueResumed/held）——
+      // 原判断恒 false，板空即时放行时用户收不到「队列已继续」反馈
+      const resumed = ack.queueResumed === true || (ack.held === false && ack.visualPending === false);
+      results.push(`#${r.id}${resumed ? '（闸已放行，队列继续）' : ''}`);
     } catch (err) { results.push(`#${r.id} 失败：${err.message}`); }
   }
+  // v158b P3：超 6 单截断如实提示（原静默吞掉剩余单，用户以为全确认了）
+  if (mine.length > 6) results.push(`…另有 ${mine.length - 6} 单未确认，请再次发送继续`);
   return `✅ 已取件确认 ${results.length} 单：${results.join('、')}`;
 }
 

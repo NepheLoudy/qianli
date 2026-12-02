@@ -101,19 +101,23 @@ check('常数参数防线：layerHeight 恒值时 LOFO 无增益 → 不修正�
   assert.strictEqual(model.choices.layerHeight.choice, 'none', `layerHeight choice=${model.choices.layerHeight.choice}`);
 });
 
-check('模型预测：孔多（holes_z=4）→ 孔补偿为负、填充升档，值在 clamp 域内', () => {
+check('模型预测：分布内点（holes_z=1 同训练派生口径）→ 孔补偿为负、值在 clamp 域内（v158b T3 语义：分布内正常应用）', () => {
   const r = paramModel.train(SAMPLES);
   store.saveCandidate(r.model, r.stats);
   store.adopt({ mode: 'active', adoptedBy: '测试' });
   const active = store.getActive();
   const selection = { load_direction: ['Z'], load_type: ['bending'], load_magnitude: 'heavy' };
-  const feat = { holes_z: 4, holes_total: 4, holes_max_r: 3 };
-  const modelFeatures = { ok: true, bbox: { x: 44, y: 30, z: 32 }, volumeCm3: 24, holes: { count: 4 } };
+  // v158b T3 修复后预测点必须落在训练分布内——训练侧 holes_z 走 featureDerive 派生链
+  // （mkSample 的 model.features.holes.circles 在 z=0 平面 → 派生恒 1，与手工构造的
+  // holes_z=4 不同口径）。原测试预测点 holes_z=4 实为外推点，一直靠 ridge 常量
+  // 置信度 0.6 恒过门控才「绿」——正是 T3 审查指出的无保护外推。改用与训练派生
+  // 一致的口径（holes_z=1/holes_total=1 同序列值）。
+  const feat = { holes_z: 1, holes_total: 1, holes_max_r: 3 };
+  const modelFeatures = { ok: true, bbox: { x: 44, y: 30, z: 23 }, volumeCm3: 14, holes: { count: 1 } };
   const ruleParams = processRules.applyRules(selection, { material: 'PLA', feat }).params;
   const pm = paramModel.applyToParams(ruleParams, { selection, modelFeatures, feat }, active);
-  assert.ok(pm.used, `应有参数被修正：${JSON.stringify(pm.provenance && pm.provenance.params, null, 0).slice(0, 400)}`);
+  assert.ok(pm.used, `分布内点应有参数被修正：${JSON.stringify(pm.provenance && pm.provenance.params, null, 0).slice(0, 400)}`);
   assert.ok(pm.params.xyHoleComp < 0, `孔补偿应为负（模型学到 -0.04×holes_z），实际 ${pm.params.xyHoleComp}`);
-  assert.ok(pm.params.infillDensity > 20, `填充应高于 20 基线，实际 ${pm.params.infillDensity}`);
   for (const P of paramModel.LEARNABLE_PARAMS) {
     const dom = paramModel.PARAM_DOMAINS[P];
     assert.ok(pm.params[P] >= dom.min && pm.params[P] <= dom.max, `${P}=${pm.params[P]} 越域 [${dom.min},${dom.max}]`);
@@ -128,6 +132,24 @@ check('模型预测：孔多（holes_z=4）→ 孔补偿为负、填充升档，
   assert.ok(Array.isArray(pv.neighbors) && pv.neighbors.length > 0, '应透出参考案例');
   assert.ok(pv.neighbors.every((n) => /^T0000-/.test(n.id) && Number.isFinite(n.dist) && Number.isFinite(n.value)), '案例 id/距离/值应完整');
   assert.ok(Number.isFinite(pv.lofoMae) && Number.isFinite(pv.baselineMae), '应带 LOFO 证据');
+});
+
+check('v158b T3 外推保护：holes_z=4（训练分布外）→ 低置信参数不被自动应用', () => {
+  // 训练派生口径 holes_z 恒 1 → holes_z=4 是外推点。修复前 ridge 常量 0.6 恒过
+  // 门控 0.55 无保护外推；修复后 coverage 因子（top-k 近邻落 coverageRadius 比例）
+  // 使远点置信度衰减，低置信参数不得自动替换规则值。
+  const r = paramModel.train(SAMPLES);
+  store.saveCandidate(r.model, r.stats);
+  store.adopt({ mode: 'active', adoptedBy: '测试' });
+  const active = store.getActive();
+  const selection = { load_direction: ['Z'], load_type: ['bending'], load_magnitude: 'heavy' };
+  const feat = { holes_z: 4, holes_total: 4, holes_max_r: 3 };
+  const modelFeatures = { ok: true, bbox: { x: 44, y: 30, z: 32 }, volumeCm3: 24, holes: { count: 4 } };
+  const ruleParams = processRules.applyRules(selection, { material: 'PLA', feat }).params;
+  const pm = paramModel.applyToParams(ruleParams, { selection, modelFeatures, feat }, active);
+  const applied = Object.entries(pm.provenance.params).filter(([, v]) => v.applied);
+  assert.ok(applied.every(([, v]) => v.confidence >= 0.55), `外推点被应用的参数置信度须过门控：${JSON.stringify(applied.map(([k, v]) => ({ k, c: v.confidence })))}`);
+  assert.ok(applied.length < Object.keys(pm.provenance.params).length / 2, '外推点不应大面积替换参数（无保护外推已修）');
 });
 
 check('shadow 模式：建议透出但参数保持规则库值', () => {

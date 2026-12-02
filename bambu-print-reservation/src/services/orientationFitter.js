@@ -198,8 +198,12 @@ function scoreCandidate(c, policy) {
 function pickCandidate(candidates, policy) {
   const minContact = Number(policy.minContactRatio) || 0;
   const eligible = candidates.filter((c) => c.contactRatio >= minContact);
-  if (!eligible.length) return null;
-  return eligible.reduce((best, c) => (scoreCandidate(c, policy) > scoreCandidate(best, policy) ? c : best));
+  // v158b P1-4 训评对齐：eligible 空时回退全体候选（原 return null 判错）——
+  // 执行侧 modelOrient.chooseOrientation 同场景回退全体候选选分最高，
+  // 评估口径必须覆盖执行的真实行为，否则 LOFO 闸门量的是另一个函数
+  const pool = eligible.length ? eligible : candidates;
+  if (!pool.length) return null;
+  return pool.reduce((best, c) => (scoreCandidate(c, policy) > scoreCandidate(best, policy) ? c : best));
 }
 
 function evaluateRows(rows, policy) {
@@ -328,4 +332,5 @@ async function fitOrientationPolicy(samples, opts = {}) {
 module.exports = {
   auditSamples, buildOrientationRows, fitOrientationPolicy, evaluateRows,
   sampleLabel, loadSampleMesh, MIN_ROWS, MIN_FAMILIES,
+  pickCandidate, // v158b：导出供测试断言训评/执行一致性
 };

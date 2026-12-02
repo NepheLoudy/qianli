@@ -75,6 +75,23 @@ async function main() {
     assert.strictEqual(out.deleted, 'u_m2');
   });
 
+  // ============ v158b P2-3：picked 指令基本语义（ack.released 恒 undefined 修复锚） ============
+  check('/picked：未绑定 → 引导绑定', async () => {
+    const reply = await executeCommand('/picked', [], { senderId: 'ou_nobody' });
+    assert.ok(/未找到绑定账号/.test(reply), reply);
+  });
+
+  check('/picked：无飞书身份 → 指路', async () => {
+    const reply = await executeCommand('/picked', [], {});
+    assert.ok(/未取到你的飞书身份/.test(reply), reply);
+  });
+
+  check('/picked：绑定无待取件单 → 如实说没有', async () => {
+    authStore.setFeishuOpenId(member.id, 'ou_picked_u1_openid'); // ou_ 前缀（openId 惯例校验）
+    const reply = await executeCommand('/picked', [], { senderId: 'ou_picked_u1_openid' });
+    assert.ok(/没有待取件的单/.test(reply), reply);
+  });
+
   for (const [name, fn] of checks) {
     try { await fn(); console.log(`✓ ${name}`); pass++; }
     catch (err) { console.error(`✗ ${name}\n  ${err.message}`); fail++; }

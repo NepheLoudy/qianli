@@ -178,22 +178,31 @@ const ps = [
 ].join('\r\n');
 fs.writeFileSync(psFile, ps, 'utf8');
 
+// v158b P2-2 修复（workdir 泄漏）：mkdtemp 的中间配置目录此前**从不清理**——每切一片
+// 在系统临时目录留一份 machine/process/filament 配置+CLI 日志，长跑数百片即数百个孤儿
+// 目录。收尾统一 rmSync；SLICE_KEEP_WORKDIR=1 跳过清理（排查现场保留配置与 cli.log）
+const cleanupWorkdir = () => {
+  if (process.env.SLICE_KEEP_WORKDIR === '1') return;
+  try { fs.rmSync(workdir, { recursive: true, force: true }); } catch { /* 删不掉留待系统临时目录自清 */ }
+};
+
 let code = 1;
 try {
-  execFileSync('powershell', ['-ExecutionPolicy', 'Bypass', '-File', psFile], { timeout: 10 * 60 * 1000 });
-} catch (err) {
-  code = err.status === null ? 1 : err.status;
-}
-try {
-  code = Number(code);
-  if (code > 2 ** 31) code -= 2 ** 32; // PowerShell 透传的无符号退出码转回有符号
-} catch { code = 1; }
+  try {
+    execFileSync('powershell', ['-ExecutionPolicy', 'Bypass', '-File', psFile], { timeout: 10 * 60 * 1000 });
+  } catch (err) {
+    code = err.status === null ? 1 : err.status;
+  }
+  try {
+    code = Number(code);
+    if (code > 2 ** 31) code -= 2 ** 32; // PowerShell 透传的无符号退出码转回有符号
+  } catch { code = 1; }
 
-const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf16le').replace(/\u0000/g, '').trim() : '';
-if (log) console.log(`[CLI ${code}] ${log.slice(0, 500)}`);
-// 已知现象：无头环境无 OpenGL → 缩略图跳过 → CLI 退出码仍为 1，但 gcode 与
-// slice_info.config 均完整落包（cli-detail.log 可见 finished exporting 3mf）——以产物为准
-if (fs.existsSync(output) && fs.statSync(output).size > 0) {
+  const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf16le').replace(/\u0000/g, '').trim() : '';
+  if (log) console.log(`[CLI ${code}] ${log.slice(0, 500)}`);
+  // 已知现象：无头环境无 OpenGL → 缩略图跳过 → CLI 退出码仍为 1，但 gcode 与
+  // slice_info.config 均完整落包（cli-detail.log 可见 finished exporting 3mf）——以产物为准
+  if (fs.existsSync(output) && fs.statSync(output).size > 0) {
   // 后处理：剥掉模型实体，重写成 Bambu 原生「已切片板」形态。
   // CLI 导出会保留模型网格（3D/Objects/*.model + 3dmodel 里的 object 引用），
   // Studio 按「包里有没有模型」决定打开模式：有模型=待切项目（看不到 toolpath
@@ -246,6 +255,9 @@ if (fs.existsSync(output) && fs.statSync(output).size > 0) {
   if (code !== 0) console.log(`[切片桥] ⚠️ CLI 退出码 ${code}（无头缩略图缺失，产物完整）`);
   console.log(`[切片桥] ✅ 产出 ${output}（${Math.round(size / 1024)}KB）`);
   process.exit(0);
-}
+} // if 产物存在
 console.error(`[切片桥] ✗ CLI 退出码 ${code}，无产物`);
 process.exit(code || 1);
+} finally {
+  cleanupWorkdir(); // v158b P2-2：成功/失败/抛错三路收尾都清 workdir（process.exit 前必达——node 的 exit 前同步 finally 保证执行）
+}

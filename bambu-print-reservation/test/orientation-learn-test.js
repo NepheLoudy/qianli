@@ -106,6 +106,18 @@ check('样本体检：标签/几何/切片/家族/outcome 计数', () => {
     assert.ok(chosen.contact > 1900, `应选最大接触面，实际 ${chosen.contact}`);
     assert.ok(Math.abs(chosen.height - 5) < 1e-6, `高度应为 5，实际 ${chosen.height}`);
   });
+  check('v158b T4 训评对齐：eligible 空时评估侧回退全体候选（不再 return null 判错）', () => {
+    // 全体候选 contactRatio 都不足 minContactRatio → 执行侧（modelOrient）回退全体候选
+    // 选分最高；评估侧必须同语义（原 return null 使 LOFO 从未覆盖执行真实行为）
+    const policy = { version: 't4-test', weights: { contact: 1, support: 0, height: 0 }, minContactRatio: 0.9 };
+    const candidates = [
+      { contactRatio: 0.2, nContact: 0.2, nSupport: 0.8, nHeight: 0.5 },
+      { contactRatio: 0.4, nContact: 0.4, nSupport: 0.6, nHeight: 0.5 },
+    ];
+    const picked = fitter.pickCandidate(candidates, policy);
+    assert.ok(picked, 'eligible 空时必须回退产出候选（原 return null）');
+    assert.strictEqual(candidates.indexOf(picked), 1, '应选全体候选中得分最高者（nContact 0.4）');
+  });
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(`\n摆向学习回路单测: ${pass} 通过 / ${failures} 失败`);
   process.exit(failures ? 1 : 0);

@@ -46,6 +46,24 @@ async function check(name, fn) {
     assert.strictEqual(v, null);
   });
 
+  // ============ v158b P2-5：暗基准拒收门限（empty-baseline 端点判据单测） ============
+  // 门限语义：luma < VISUAL_BASELINE_MINLUMA(默认 60) 的基准拒收（force 才收）——
+  // 暗基准会把黑帧护栏相对门限拉到地板（P1S 62.7 实案 → 门限 34.5）
+  await check('v158b 暗基准门限：~52 亮度帧判定为「过暗」（拒收分支判据）', async () => {
+    const mid = path.join(dir, 'mid.png');
+    await new Promise((resolve) => {
+      new Jimp(64, 64, 0x343434ff, (e, img) => { img.write(mid, resolve); }); // ~52
+    });
+    const v = await meanLuma(mid);
+    const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
+    assert.ok(v < DARK_BASELINE_LIMIT, `亮度 ${v} 应 <${DARK_BASELINE_LIMIT}（触发拒收）`);
+  });
+  await check('v158b 暗基准门限：正常亮度帧（~213）不触发拒收', async () => {
+    const v = await meanLuma(bright);
+    const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
+    assert.ok(v >= DARK_BASELINE_LIMIT, `亮度 ${v} 应 ≥${DARK_BASELINE_LIMIT}（正常收录）`);
+  });
+
   console.log(`\n黑帧护栏单测: ${pass} 通过 / ${fail} 失败`);
   process.exit(fail ? 1 : 0);
 })();

@@ -2723,8 +2723,20 @@ app.post('/api/printers/:id/empty-baseline', requireUser('admin'), async (req, r
     // → dBright 爆炸假「有件」——基准质量=判定质量的地基
     const r = await dispatcher._snapBestView(fleet.id, fleet.name, 'standard-empty-capture');
     if (!r.ok) return res.status(400).json({ error: r.error });
+    // v158b P2-5：暗基准拒收——基准亮度 <60/255 会把黑帧护栏的相对门限拉到地板
+    // （darkLimit=max(30, base×0.55)，P1S 暗基准 62.7 实案门限仅剩 34.5），护栏灵敏度报废
+    // （v155e 在册未闭环项）。X1C 曝光补偿机型正常亮度 ~63-75，60 以下=真暗帧/灯控异常。
+    // force=1 可强行收录（现场确认光照特殊时人工兜底），响应带警告。
+    const luma = await dispatcher._meanLuma(r.path).catch(() => null);
+    const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
+    const darkBaseline = luma != null && luma < DARK_BASELINE_LIMIT;
+    if (darkBaseline && String((req.body && req.body.force) || '') !== '1') {
+      return res.status(400).json({
+        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废。请检查腔灯/曝光后重采；确需收录传 {"force":1}`,
+      });
+    }
     const saved = require('./services/visualEvidence').saveBaseline(fleet.name, require('fs').readFileSync(r.path));
-    res.json({ ok: true, printer: fleet.name, baseline: saved });
+    res.json({ ok: true, printer: fleet.name, baseline: saved, luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2909,6 +2921,17 @@ function startServer() {
       if (r.removed > 0) console.log(`[存储维护] 已清理 ${r.removed} 个过期上传源文件`);
     } catch (err) {
       console.warn('[存储维护] 清理失败:', err.message);
+    }
+    // v158b P2-1 收编：autoSlice 缓存产物超龄回收（切片终态后旧 *.gcode.3mf 只增不减，
+    // 大切片几十 MB/个长期吃盘）——与上传源文件同节奏（启动+6h），7 天保留期见 autoSlice
+    try {
+      const s = require('./services/autoSlice').cleanupStaleSliceCache;
+      if (typeof s === 'function') {
+        const r2 = s();
+        if (r2.removed > 0) console.log(`[存储维护] 已清理 ${r2.removed} 个过期切片缓存产物`);
+      }
+    } catch (err) {
+      console.warn('[存储维护] 切片缓存清理失败:', err.message);
     }
   };
   retentionCleanup();

@@ -1,8 +1,13 @@
 /**
  * 模型单自动切片纯函数单测（2026-10-18）：档位解析 / 材料归一 / 份数钳制
+ * + v158b 审查修复批：超时杀树（taskkill）/ 失败半成品清理 / 缓存超龄回收
  * 用法：node test/auto-slice-test.js（不调 Orca CLI，秒级）
  */
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn: realSpawn } = require('child_process');
 const { resolveSliceProfiles, normalizeMaterial, clampCopies } = require('../src/services/autoSlice');
 
 let pass = 0;
@@ -55,6 +60,165 @@ check('闪铸机型拒绝自动切片（诚实失败）', () => {
 
 check('未知拓竹机型：无档诚实报错（不静默回退）', () => {
   assert.throws(() => resolveSliceProfiles('Bambu X9', 'PLA'), /没有对应的 Orca 机器档/);
+});
+
+// ---------- v158b 审查修复批：超时杀树 / 半成品清理 / 缓存超龄回收 ----------
+// autoSlice 顶层已缓存 SLICE_DIR，超时/缓存用例走独立子进程注入 AUTO_SLICE_DIR /
+// AUTO_SLICE_TIMEOUT_MS（模块顶层读 env），不污染本进程的默认切片目录
+
+/** 子进程跑探针代码，拿 require('../src/services/autoSlice') 的行为结果（JSON 回传） */
+function probe(code) {
+  return new Promise((resolve, reject) => {
+    const p = realSpawn(process.execPath, ['-e', code], { cwd: path.join(__dirname, '..') });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('close', (c) => {
+      try { resolve({ code: c, out: out.trim(), err: err.trim() }); } catch (e) { reject(e); }
+    });
+    p.on('error', reject);
+  });
+}
+
+check('超时杀树（v158b P1）：win32 走 taskkill /T /F（桩 child_process 截获调用参数）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-slice-kill-'));
+  const stub = path.join(tmpDir, 'cp-stub.js');
+  fs.writeFileSync(stub, `
+    const calls = [];
+    const realSpawn = require('child_process').spawn;
+    require.cache[require.resolve('child_process')] = {
+      id: require.resolve('child_process'), filename: require.resolve('child_process'),
+      loaded: true, exports: {
+        spawn: (cmd, args, opts) => {
+          calls.push({ cmd, args });
+          return realSpawn(process.execPath, ['-e', 'setTimeout(()=>{},50000);'], opts); // 假桥进程：挂着等被超时处理
+        },
+      },
+    };
+    process.env.AUTO_SLICE_TIMEOUT_MS = '150';
+    const { _runBridge } = require('./src/services/autoSlice');
+    _runBridge(['whatever']).then((r) => {
+      console.log(JSON.stringify({ timedOut: r.timedOut, calls: calls.map((c) => ({ cmd: c.cmd, args: c.args })) }));
+    });
+  `);
+  const r = await probe(`process.env.AUTO_SLICE_TIMEOUT_MS='150'; ${fs.readFileSync(stub, 'utf8')}`);
+  const seen = JSON.parse(r.out.split('\n').pop());
+  assert.equal(seen.timedOut, true, '桥应报告 timedOut');
+  if (process.platform === 'win32') {
+    const tk = seen.calls.find((c) => c.cmd === 'taskkill');
+    assert.ok(tk, 'win32 超时应调 taskkill');
+    assert.ok(tk.args.includes('/T') && tk.args.includes('/F'), '必须整树强杀（/T /F）');
+    assert.ok(tk.args.some((a) => /^\d+$/.test(a)), '必须带目标 pid');
+  } else {
+    assert.ok(!seen.calls.some((c) => c.cmd === 'taskkill'), '非 win32 不该走 taskkill');
+  }
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+});
+
+check('失败/超时清半成品（v158b P1）：桥退出非 0 时 outPath 半截文件被删', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-slice-fail-'));
+  const stub = path.join(tmpDir, 'cp-stub.js');
+  fs.writeFileSync(stub, `
+    const realSpawn = require('child_process').spawn;
+    require.cache[require.resolve('child_process')] = {
+      id: require.resolve('child_process'), filename: require.resolve('child_process'),
+      loaded: true, exports: {
+        // 桩桥：立即退出非 0（模拟 CLI 失败），不真跑切片引擎
+        spawn: (cmd, args, opts) => realSpawn(process.execPath, ['-e', 'process.exit(3);'], opts),
+      },
+    };
+    const os2 = require('os'); const path2 = require('path'); const fs2 = require('fs');
+    const dir = path2.join(os2.tmpdir(), 'bambu-slice-out-' + process.pid);
+    fs2.mkdirSync(dir, { recursive: true });
+    // 半截产物：桥“失败前落了一半”的场景——先用钩子造一个假半成品
+    const { sliceModel } = require('./src/services/autoSlice');
+    sliceModel({
+      sourcePath: __filename, fileName: 'x.stl', model: 'P1S', materialType: 'PLA',
+      selection: {}, params: {}, quantity: 1, outDir: dir,
+    }).then(() => console.log(JSON.stringify({ unexpected: 'success' })))
+      .catch((e) => console.log(JSON.stringify({ failed: true, msg: String(e.message), outDir: dir, exists: fs2.existsSync(dir) && fs2.readdirSync(dir) })));
+  `);
+  const r = await probe(fs.readFileSync(stub, 'utf8'));
+  const seen = JSON.parse(r.out.split('\n').pop());
+  assert.ok(seen.failed, '桥失败应抛错');
+  assert.ok(!/unexpected/.test(r.out), '不应成功');
+  assert.equal(seen.exists.length, 0, '失败后切片目录不应残留半截 gcode.3mf');
+  try { fs.rmSync(seen.outDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+});
+
+check('失败/超时清半成品（v158b P1）：超时路径（timedOut）半截产物同样被删', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-slice-to-'));
+  const stub = path.join(tmpDir, 'cp-stub.js');
+  fs.writeFileSync(stub, `
+    const realSpawn = require('child_process').spawn;
+    require.cache[require.resolve('child_process')] = {
+      id: require.resolve('child_process'), filename: require.resolve('child_process'),
+      loaded: true, exports: {
+        // 桩桥：挂着不退（等超时），并在启动后 100ms 落一个假半截产物
+        spawn: (cmd, args, opts) => {
+          const c = realSpawn(process.execPath, ['-e', 'setTimeout(()=>{},60000);'], opts);
+          const fs2 = require('fs');
+          setTimeout(() => { try { fs2.writeFileSync(args[1], 'half-baked'); } catch { /* args[1]=outPath */ } }, 100);
+          return c;
+        },
+      },
+    };
+    process.env.AUTO_SLICE_TIMEOUT_MS = '400';
+    const os2 = require('os'); const path2 = require('path'); const fs2 = require('fs');
+    const dir = path2.join(os2.tmpdir(), 'bambu-slice-out2-' + process.pid);
+    fs2.mkdirSync(dir, { recursive: true });
+    const { sliceModel } = require('./src/services/autoSlice');
+    sliceModel({
+      sourcePath: __filename, fileName: 'x.stl', model: 'P1S', materialType: 'PLA',
+      selection: {}, params: {}, quantity: 1, outDir: dir,
+    }).then(() => console.log(JSON.stringify({ unexpected: 'success' })))
+      .catch((e) => console.log(JSON.stringify({ failed: true, msg: String(e.message), outDir: dir, exists: fs2.existsSync(dir) && fs2.readdirSync(dir) })));
+  `);
+  const r = await probe(fs.readFileSync(stub, 'utf8'));
+  const seen = JSON.parse(r.out.split('\n').pop());
+  assert.ok(seen.failed, '超时应抛错');
+  assert.match(seen.msg, /超时/);
+  assert.equal(seen.exists.length, 0, '超时后半截产物应被清理');
+  try { fs.rmSync(seen.outDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+});
+
+check('缓存超龄回收（v158b P2-1）：旧删新留 + 孤儿 meta/无关文件不误伤', async () => {
+  const sliceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-slice-cache-'));
+  const old3mf = path.join(sliceDir, 'R1-x1-abc.gcode.3mf');
+  const oldMeta = old3mf + '.meta.json';
+  const new3mf = path.join(sliceDir, 'R2-x1-def.gcode.3mf');
+  const newMeta = new3mf + '.meta.json';
+  const stranger = path.join(sliceDir, 'oriented-123.stl');
+  fs.writeFileSync(old3mf, 'old');
+  fs.writeFileSync(oldMeta, JSON.stringify({ savedAt: new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString(), copies: 1 }));
+  fs.writeFileSync(new3mf, 'new');
+  fs.writeFileSync(newMeta, JSON.stringify({ savedAt: new Date().toISOString(), copies: 1 }));
+  fs.writeFileSync(stranger, 'z');
+  const r = await probe(`process.env.AUTO_SLICE_DIR=${JSON.stringify(sliceDir)}; const { cleanupStaleSliceCache } = require('./src/services/autoSlice'); console.log(JSON.stringify(cleanupStaleSliceCache()));`);
+  const seen = JSON.parse(r.out.split('\n').pop());
+  assert.equal(seen.removed, 2, '旧 3mf + 其 meta 应成对删除（removed=2）');
+  assert.ok(!fs.existsSync(old3mf) && !fs.existsSync(oldMeta), '超龄产物应删除');
+  assert.ok(fs.existsSync(new3mf) && fs.existsSync(newMeta), '新产物应保留');
+  assert.ok(fs.existsSync(stranger), '非缓存形态文件（oriented-stl）不应误删');
+  // 无 meta 按 mtime 兜底：mtime 拨到 30 天前的裸 3mf 也删
+  const orphan = path.join(sliceDir, 'R3-x1-xyz.gcode.3mf');
+  fs.writeFileSync(orphan, 'orphan');
+  const past = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+  fs.utimesSync(orphan, past, past);
+  const r2 = await probe(`process.env.AUTO_SLICE_DIR=${JSON.stringify(sliceDir)}; const { cleanupStaleSliceCache } = require('./src/services/autoSlice'); console.log(JSON.stringify(cleanupStaleSliceCache()));`);
+  const seen2 = JSON.parse(r2.out.split('\n').pop());
+  assert.equal(seen2.removed, 1, '无 meta 超龄（mtime 兜底）也应删除');
+  assert.ok(!fs.existsSync(orphan), '孤儿超龄产物应删除');
+  try { fs.rmSync(sliceDir, { recursive: true, force: true }); } catch { /* 收尾 */ }
+});
+
+check('缓存回收边界（v158b P2-1）：目录不存在/空目录幂等返回零', async () => {
+  const r = await probe(`process.env.AUTO_SLICE_DIR=${JSON.stringify(path.join(os.tmpdir(), 'bambu-no-such-' + Date.now()))}; const { cleanupStaleSliceCache } = require('./src/services/autoSlice'); console.log(JSON.stringify(cleanupStaleSliceCache()));`);
+  const seen = JSON.parse(r.out.split('\n').pop());
+  assert.deepEqual(seen, { removed: 0, skipped: 0 }, '目录不存在应幂等零返回');
 });
 
 console.log(`\n自动切片单测: ${pass} 通过 / ${failures} 失败`);

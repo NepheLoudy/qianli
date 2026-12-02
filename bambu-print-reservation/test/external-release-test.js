@@ -66,6 +66,35 @@ async function synthBed(file, opts = {}) {
   return file;
 }
 
+/** v158b：高纹理背景版合成照——暗背景加噪声（std>25）出局板面块判据，
+ *  只有真板面进连通域：lowBed 占比信号才可分（纯色暗背景会被连通域扩大化吞掉信号） */
+async function synthBedHighNoise(file, opts = {}) {
+  const Jimp = require('jimp');
+  const W = 640, H = 480;
+  const img = new Jimp(W, H, 0x303030ff);
+  // 背景：高纹理噪声（机舱杂物/反光模拟——块级 std>25 不过 isPlateBlock）
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const n = ((x * 31 + y * 17) % 90) - 45;
+      const g = 48 + n;
+      img.setPixelColor(Jimp.rgbaToInt(g, g, g, 255), x, y);
+    }
+  }
+  const bedTop = opts.bedTop != null ? opts.bedTop : Math.floor(H * 0.5);
+  const bedX0 = opts.bedX0 != null ? opts.bedX0 : 40;
+  const bedX1 = opts.bedX1 != null ? opts.bedX1 : W - 40;
+  const bedGray = opts.bedGray != null ? opts.bedGray : 120;
+  for (let y = bedTop; y < H; y++) {
+    for (let x = bedX0; x < bedX1; x++) {
+      const n = ((x * 7 + y * 13) % 12) - 6;
+      const g = bedGray + n;
+      img.setPixelColor(Jimp.rgbaToInt(g, g, g - 20, 255), x, y); // 金色 PEI 暖色差
+    }
+  }
+  await img.writeAsync(file);
+  return file;
+}
+
 async function main() {
   const dispatcher = require('../src/services/dispatcher');
   const ve = require('../src/services/visualEvidence');
@@ -149,6 +178,38 @@ async function main() {
     // 语义锚：要么 lowBed 标记（大概率），要么 empty!==true（fail-closed 绝不误放行）
     assert.ok(r.lowBed === true || r.empty !== true,
       `低位板既无 lowBed 标记又判 empty=true：${r.note} ${JSON.stringify(r.features)}`);
+  });
+
+  // ============ v158b P0 修复锚：lowBed 信号在 V2 全出口传播（升板协议判定链恢复） ============
+  // 合成图注：暗背景必须高纹理（std>25 出局板面块判据）——纯色暗背景会被连通域
+  // 扩大化连进板面 ROI（v133 校准迭代的对抗目标），低位板占比信号会被稀释成 false
+  check('v158b 低位板（有基准）：V2 出口必带 lowBed=true——升板复审入口活', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    // 基准=正常板位空板；当前照=低位板（ROI < 30% 阈值）
+    const baseF = await synthBedHighNoise(path.join(tmp, `v158b-lb-base-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.5), bedX0: 40, bedX1: 600 });
+    ve2.saveBaseline('TEST-LB', fs.readFileSync(baseF));
+    const lowF = await synthBedHighNoise(path.join(tmp, `v158b-lb-cur-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.85), bedX0: 520, bedX1: 640,
+    });
+    const r = await ve2.analyzeBedPlate('TEST-LB', lowF);
+    assert.strictEqual(r.lowBed, true, `V2 有基准出口丢 lowBed（升板协议仍死）：${r.note} keys=${Object.keys(r).join(',')}`);
+  });
+
+  check('v158b 低位板（无基准）：灰区出口同样带 lowBed=true（fail-closed + 升板信号并存）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const f = await synthBedHighNoise(path.join(tmp, `v158b-lb-nobase-${process.pid}.jpg`), {
+      bedTop: Math.floor(480 * 0.85), bedX0: 520, bedX1: 640,
+    });
+    const r = await ve2.analyzeBedPlate('TEST-LB-NOBASE', f);
+    assert.strictEqual(r.lowBed, true, `V2 无基准出口丢 lowBed：${r.note} keys=${Object.keys(r).join(',')}`);
+    assert.notStrictEqual(r.empty, true, '无基准低位板绝不放行');
+  });
+
+  check('v158b 正常板位：lowBed=false（不高不低，无需升板）', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    const f = await synthBedHighNoise(path.join(tmp, `v158b-lb-normal-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.5), bedX0: 40, bedX1: 600 });
+    const r = await ve2.analyzeBedPlate(null, f);
+    assert.strictEqual(r.lowBed, false, `正常板位误标 lowBed=${r.lowBed}：${r.note}`);
   });
 
   // ============ releaseExternalVisual 流程 ============

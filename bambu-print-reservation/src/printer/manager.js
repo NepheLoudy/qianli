@@ -359,7 +359,7 @@ class PrinterManager {
       // receiptHold 惰性 require 防循环依赖（同下方 receiptHold 字段的既有模式）
       const displayStatus = (() => {
         try {
-          const hold = require('./dispatcher').receiptHold;
+          const hold = require('../services/dispatcher').receiptHold;
           if ((p.status === '已完成' || p.status === '空闲') && hold && hold.has(p.id)) return '等取件';
         } catch { /* 循环依赖防御 */ }
         return p.status;
@@ -382,7 +382,7 @@ class PrinterManager {
         // 打完等回执闸标记（2026-10-29 机队悬浮坞消费）：惰性 require 防循环依赖
         receiptHold: (() => {
           try {
-            const hold = require('./dispatcher').receiptHold;
+            const hold = require('../services/dispatcher').receiptHold;
             return hold && hold.has(p.id) ? { recordId: hold.get(p.id) } : null;
           } catch { return null; }
         })(),

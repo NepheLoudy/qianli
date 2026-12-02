@@ -89,11 +89,14 @@ function buildReservationAlertCard(reservation, extraElements = []) {
       { tag: 'hr' },
       {
         tag: 'markdown',
-        content: `**发起人**: ${applicantName}`,
+        // v158b P1 修复：applicantName/fileName 用户可控——v62 审查批给 taskBrief/
+        // buildApprovedQueuedCard 补了 escMd，漏了这张卡（文件名可带 markdown 结构
+        // 伪造群卡内容/@任何人/插链接，人工模式每笔新提交触发）
+        content: `**发起人**: ${escMd(applicantName)}`,
       },
       {
         tag: 'markdown',
-        content: `**文件**: ${fileName}`,
+        content: `**文件**: ${escMd(fileName)}`,
       },
       {
         tag: 'markdown',
@@ -141,15 +144,15 @@ function buildReviewResultCard(reservation, result, comment) {
       { tag: 'hr' },
       {
         tag: 'markdown',
-        content: `${buildAtTag(applicantId)} **发起人**: ${applicantName}`,
+        content: `${buildAtTag(applicantId)} **发起人**: ${escMd(applicantName)}`, // v158b P1：同 escMd 口径
       },
       {
         tag: 'markdown',
-        content: `**文件**: ${fileName}`,
+        content: `**文件**: ${escMd(fileName)}`,
       },
       {
         tag: 'markdown',
-        content: `**审批意见**: ${comment || '无'}`,
+        content: `**审批意见**: ${escMd(comment || '无')}`,
       },
       { tag: 'hr' },
       {

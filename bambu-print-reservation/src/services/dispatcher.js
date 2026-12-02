@@ -2373,6 +2373,14 @@ class Dispatcher {
     }
     if (!printerId) return { held: false };
     const release = (by) => {
+      // v158b P1（审查②）摘闸归属复核：闭包捕获的 printerId 在 await 拍照窗口（开灯
+      // 1.5s+快门+可能抬 Z，可达 10-15s）内闸可能被 holdQueue 换成 manual- 运维闸——
+      // 无条件 delete 会越权摘掉运维压闸（队列恢复→新件直打未清板机台，撞板）。
+      // 对齐 v145 sweepVisualPending 同款防线：闸已非本单 → 放弃放行留闸交人工。
+      if (this.receiptHold.get(printerId) !== recordId) {
+        console.warn(`[分发] 回执放行放弃：${recordId}（printer=${printerId}）——拍照窗口内闸已换为 ${this.receiptHold.get(printerId) || '无'}（运维意图优先），留人工裁决`);
+        return;
+      }
       this.receiptHold.delete(printerId);
       this.receiptHoldAt.delete(printerId);
       this.releaseGate.delete(printerId);
@@ -2426,12 +2434,19 @@ class Dispatcher {
           // v137：低位板（板面不可见）→ Z 抬升复审后再判
           let verdict = null;
           try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+          let verdictSnapPath = snap.path; // v158b：判定所依据的帧（自校准/取证用它，不用首拍帧）
           if (verdict && verdict.lowBed) {
             const re = await this._recheckWithLift(printerName, printerId, 'confirm');
-            if (re.verdict) verdict = re.verdict;
+            if (re.verdict) { verdict = re.verdict; }
+            // v158b P1-3：复审成功时判定与帧必须同源——低位首拍帧绝不入库做基准
+            if (re.snapPath) verdictSnapPath = re.snapPath;
           }
           if (!verdict || verdict.empty === null) {
             verdict = await ve.compareWithBaseline(printerName, snap.path);
+            // v158b P2-2：像素 fallback 判空补 cautious 防线——compareWithBaseline 无
+            // cautious 字段，灰区回退后「判空但像素大变」恒走单帧直摘，v134 二连防线
+            // 在 fallback 路径失效；对齐 V2 主判据口径（>15% 且无结构信号=谨慎）
+            if (verdict.empty === true && verdict.diffPct > 15) verdict.cautious = true;
           }
           pending.diffPct = (verdict.features && verdict.features.pixelDiff) ?? verdict.diffPct;
           pending.note = verdict.note;
@@ -2441,7 +2456,8 @@ class Dispatcher {
           } else if (verdict.empty === true) {
             // 或门视觉分支：确认即判板空 → 即时放行（程序自主，不等轮询）
             release(`视觉判板空 ${verdict.note.replace(/^板空（|）$/g, '')}`);
-            try { ve.saveBaseline(printerName, fs.readFileSync(snap.path)); } catch { /* 自校准失败不阻塞 */ }
+            // v158b P1-3：自校准用判定同源帧（复审成功=复审帧；否则首拍帧）
+            try { ve.saveBaseline(printerName, fs.readFileSync(verdictSnapPath)); } catch { /* 自校准失败不阻塞 */ }
             plaza.append({ event: '视觉取件确认', title: `${printerName} 确认取件时板面判定干净（特征差分）——队列自动继续` });
             return { held: true, printerId, queueResumed: true, visualPending: false };
           }
@@ -2604,10 +2620,18 @@ class Dispatcher {
       // v134（曼波令「程序自动识别并通知放行」「视觉主动放行是主力」）：①重判**不限次**
       // ——DM 提醒保留 3 次上限（remindCount 满后不再发私信但继续重拍，板空即放行）；
       // ②确认后 **2 分钟即首拍**（30 分钟太钝——确认动作本身就该立刻被程序复核）
+      // v158b 拆键修复：v158 把「重判节奏」与「DM 节流」合并在 lastRemindAt 一个键上，
+      // 自动放行主力被 1h 通知节流拖慢（曼波令「通知降为 1h」只管通知，不管放行）——
+      // 拆回两键：重判保持 30min（lastRecheckAt），DM 单独走 PICKUP_REMIND_MS（lastRemindAt）。
+      // remindCount 只在真发 DM 的轮次自增（原实现灰区/失败轮也占 DM 名额，3 次烧完只剩无声重拍）。
       const dmCapped = remindCount >= 3;
-      if (age > 2 * 60 * 1000 && now - (p.lastRemindAt || 0) > Number(process.env.PICKUP_REMIND_MS || 60 * 60 * 1000)) { // v158：取件通知 1h 节流（曼波令降频）
-        if (!dmCapped) p.remindCount = remindCount + 1;
-        p.lastRemindAt = now;
+      const RECHECK_MS = 30 * 60 * 1000; // v127 重判节奏：自动放行主力，不随通知节流拖慢
+      const recheckDue = now - (p.lastRecheckAt || 0) > RECHECK_MS;
+      const dmDue = now - (p.lastRemindAt || 0) > Number(process.env.PICKUP_REMIND_MS || 60 * 60 * 1000); // v158：DM 提醒 1h 节流
+      const willDm = dmDue && !dmCapped;
+      if (age > 2 * 60 * 1000 && (recheckDue || willDm)) {
+        if (willDm) { p.remindCount = remindCount + 1; p.lastRemindAt = now; }
+        p.lastRecheckAt = now;
         // v155g：复查拍照统一走 _snapWithLight（带灯+1.5s 曝光稳定+黑帧护栏）——此前裸调
         // snapshot：取件人关门后腔灯灭，暗帧对亮基准差分误判「有件」（R20261129-003 实案：
         // kumiko 14:29 真实取件，14:38 暗帧复查误报「还在板上」连发提醒）。与验收/基准/取图
@@ -2644,11 +2668,14 @@ class Dispatcher {
               this.visualPending.delete(recordId);
               this.persistState();
               this.trigger('receipt-ack');
-              try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
-              console.log(`[分发] ✅ 视觉重判 cautious 二连判空：${recordId}（${verdict.diffPct}%，连续 ${p.cautiousStreak} 轮）——场景合法变化，摘闸+基准自校准`);
+              // v158b P2-1：cautious 帧不做基准自校准——cautious 入选条件=像素大变
+              // （板位漂移/门位/光照噪声帧），拿噪声帧当基准=错误基态被永久锚定，后续
+              // 「带小件板」连环判空误放行。摘闸放行是 v155h 裁决接受的风险，校准等
+              // 下一轮正常板空确认（saveBaseline 自然吸收）
+              console.log(`[分发] ✅ 视觉重判 cautious 二连判空：${recordId}（${verdict.diffPct}%，连续 ${p.cautiousStreak} 轮）——场景合法变化，摘闸（基准不自校准，等下轮正常确认）`);
               plaza.append({ event: '视觉取件确认', title: `${p.printerName} 连续二轮判空（像素漂移=场景变化）——滞留单自动放行` });
               storeSafe(() => reservationStore.appendHistory(recordId,
-                `视觉复查连续二轮判空（像素 ${verdict.diffPct}%，场景合法变化）——取件闸自动放行，基准照已自校准`), 'visual-cautious-history');
+                `视觉复查连续二轮判空（像素 ${verdict.diffPct}%，场景合法变化）——取件闸自动放行`), 'visual-cautious-history');
               return;
             }
             console.warn(`[分发] 视觉重判 cautious：${recordId}（${verdict.note}）——保留待核，下轮重验（cautious 第 ${p.cautiousStreak} 轮）`);
@@ -2675,6 +2702,11 @@ class Dispatcher {
               `视觉复查判定板面已清（${verdict.diffPct}%）——取件闸自动放行，队列继续`), 'visual-recheck-history'); // v149：plaza off 时单据留痕
           } else if (verdict.empty === false) {
             console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）${dmCapped ? '（DM 已达上限，继续重判盯梢）' : `——DM 提醒申请人（第 ${p.remindCount} 次）`}`);
+            // v158b P2-4：自动重判「有件」补对冲轨迹——确认按钮/v158 快捷指令都是先落回执
+            // 再判定，单据轨迹停在「已确认取件」而闸实际保持，审计面读起来像已取走；
+            // 对齐 resolveVisual 人工裁决路径的 v130 对冲口径
+            storeSafe(() => reservationStore.appendHistory(recordId,
+              `视觉复查判定**未取走**（像素 ${verdict.diffPct}%）——取件回执暂缓生效，闸保持待复核`), 'visual-recheck-history');
             if (!dmCapped) {
               storeSafe(() => require('./reservation').notifyApplicantDm(recordId,
                 `📦 取件提醒：${p.printerName} 上的打印件（${recordId}）经摄像头复查**还在板上**（已提醒 ${p.remindCount}/3 次）——请尽快取件，板上件会影响后续打印。`), 'visual-auto');
@@ -2841,6 +2873,10 @@ class Dispatcher {
     st.running = true;
     st.lastAcceptFor = recordId;
     this._externalWatchState.set(pid, st);
+    // v158b P1（审查②）：捕获本单闸键——await 拍照窗口（可达 10-15s）内闸可能被
+    // holdQueue 换成 manual- 运维闸，摘闸前必须复核归属（越权摘 manual- 闸=运维压闸
+    // 被静默推翻；对齐 v145 sweepVisualPending 防线语义）
+    const rid0 = this.receiptHold.get(pid);
     try {
       const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
       const printerName = fleetState.name || `printer=${pid}`;
@@ -2871,6 +2907,11 @@ class Dispatcher {
       }
       if (!verdict) { console.warn('[视觉验收] 判定失败——闸保持'); return; }
       if (verdict.empty === true && !verdict.cautious) {
+        // v158b：摘闸前归属复核——闸已被换（manual- 运维闸/他单）则放弃自动放行
+        if (this.receiptHold.get(pid) !== rid0) {
+          console.warn(`[视觉验收] ${printerName} 板空但闸已非本单（${this.receiptHold.get(pid) || '无'}）——运维意图优先，放弃自动放行`);
+          return;
+        }
         const out = this.releaseHold(pid);
         this._externalWatchState.delete(pid);
         plaza.append({ event: '发单触发验收放行', title: `${printerName} 板面判定干净（${verdict.note}）——取件闸自动放行，新单立即开打` });
@@ -2907,6 +2948,11 @@ class Dispatcher {
           && Math.abs(dBright) < 3 && Math.abs(dDark) < 3; // 三项都在空板侧小幅波动
         st.grayStreak = (verdict.note && verdict.note.includes('灰区')) ? (st.grayStreak || 0) + 1 : 0;
         if (st.grayStreak >= 2 && stableEmpty) {
+          // v158b：灰区放行同款归属复核（await 窗口闸可能已被换）
+          if (this.receiptHold.get(pid) !== rid0) {
+            console.warn(`[视觉验收] ${printerName} 灰区连判达标但闸已非本单（${this.receiptHold.get(pid) || '无'}）——放弃自动放行`);
+            return;
+          }
           const out = this.releaseHold(pid);
           this._externalWatchState.delete(pid);
           plaza.append({ event: '灰区稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮灰区且特征稳定在空板侧（多帧一致）——判定已取走，闸自动放行` });
@@ -2963,7 +3009,10 @@ class Dispatcher {
       // 自动曝光补偿把画面恒压 ~63/255（亮机 H2D 同流程 107-127，双灯全开也只 +8）——绝对
       // 阈值 75 会永久误杀这类机型。改判「当前帧 vs 该机基准亮度」：比值 <0.55（或绝对 <30
       // 全黑）才算场景异常拒判；X1C 的暗-暗一致差分世界照常工作（基准 v155c 协议重采后同曝光态）。
-      if (lit && snap.ok) {
+      // v158b P1 修复：开灯失败（lit=false）不再绕过护栏——灯控通道故障本身即异常信号
+      // （MQTT 在而 HTTP 断），此时画面必然暗于基准，是黑帧误判高危输入；统一查暗下界
+      // （有基准才查相对门限；X1C 暗基准机型 fail-open 保持可用——基准同曝光态时差分自洽）。
+      if (snap.ok && (lit || this._hasBaselineLuma(printerName))) {
         // v156c 双向护栏：暗帧（基准相对 <0.55，X1C 曝光补偿实案）与过曝（>205，A1mini 开灯
         // 曝光炸白实案）都拒判定——过曝补救=关灯重拍（暗帧补救=等曝光重拍），方向相反。
         const luma = await this._meanLuma(snap.path).catch(() => null);
@@ -2972,6 +3021,12 @@ class Dispatcher {
         const OVER_LIMIT = Number(process.env.VISUAL_OVERLUMA || 205);
         const isDark = luma != null && luma < darkLimit;
         const isOver = luma != null && luma > OVER_LIMIT;
+        if (isDark && !lit) {
+          // v158b：开灯失败且画面过暗——灯控/相机双通道异常，必须拒判（暗基准机种 darkLimit
+          // 由基准亮度兜住不会误杀）；过曝只在开灯场景出现，非 lit 不查上界
+          console.warn(`[视觉] ${printerName} 开灯失败且画面过暗（${luma.toFixed(0)}/255，门限 ${darkLimit.toFixed(0)}）——灯控异常+黑帧，拒绝判定转人工`);
+          return { ok: false, dark: true, error: `开灯失败且黑帧（亮度 ${luma.toFixed(0)}/255）——画面异常，视觉判定停用转人工` };
+        }
         if (isDark || isOver) {
           if (isOver) {
             // 过曝：关灯重拍（灯是炸白主因）
@@ -2979,9 +3034,16 @@ class Dispatcher {
             await new Promise((r) => setTimeout(r, 2500));
             const snap2 = await shoot();
             const luma2 = await this._meanLuma(snap2.path).catch(() => null);
+            // v158b P1 修复：过曝补救帧也查暗下界——封闭机（H2D/X1C/P1S）关灯重拍=全黑帧，
+            // 原实现只查上界不查下界，黑帧穿透进差分（黑 vs 暗基准差分落空板侧）会误放行
+            // ——违背 v155b「永不在黑帧上出判定」。与暗帧路径对称双界。
             if (luma2 != null && luma2 > OVER_LIMIT) {
               console.warn(`[视觉] ${printerName} 关灯后画面仍过曝（${luma.toFixed(0)}→${luma2.toFixed(0)}/255，上界 ${OVER_LIMIT}）——画面异常，拒绝判定转人工`);
               return { ok: false, dark: true, error: `过曝帧（亮度 ${luma2.toFixed(0)}/255 > ${OVER_LIMIT}）——画面异常，视觉判定停用转人工` };
+            }
+            if (luma2 != null && luma2 < darkLimit) {
+              console.warn(`[视觉] ${printerName} 过曝关灯后转暗帧（${luma.toFixed(0)}→${luma2.toFixed(0)}/255，门限 ${darkLimit.toFixed(0)}）——拒绝黑帧判定转人工`);
+              return { ok: false, dark: true, error: `过曝补救后黑帧（亮度 ${luma2.toFixed(0)}/255 < 门限 ${darkLimit.toFixed(0)}）——画面异常，视觉判定停用转人工` };
             }
             return snap2;
           }
@@ -3032,6 +3094,14 @@ class Dispatcher {
     if (!this._baseLumaCache) this._baseLumaCache = new Map();
     this._baseLumaCache.set(printerName, { mtime, luma });
     return luma;
+  }
+
+  /** v158b：该机是否有已知基准亮度（开灯失败场景的护栏判据——有基准才做相对暗帧检查） */
+  _hasBaselineLuma(printerName) {
+    try {
+      const ve = require('./visualEvidence');
+      return ve.hasBaseline(printerName);
+    } catch { return false; }
   }
 
   /**
@@ -3152,6 +3222,7 @@ class Dispatcher {
     }
     let liftedMm = 0;
     let finalVerdict = null;
+    let finalSnapPath = null;
     for (const step of [40, 40]) {
       try {
         await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
@@ -3167,6 +3238,7 @@ class Dispatcher {
       try { v2 = await ve.analyzeBedPlate(printerName, snapN.path); } catch { v2 = null; }
       if (v2 && !v2.lowBed) {
         finalVerdict = v2;
+        finalSnapPath = snapN.path;
         console.log(`[视觉] ${printerName} 抬 Z ${liftedMm}mm 后板底可见（无高件挡视野）——复审：${v2.note}`);
         break;
       }
@@ -3179,9 +3251,11 @@ class Dispatcher {
         console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）：${err.message}`);
       }
     }
-    if (finalVerdict) return { verdict: finalVerdict, lifted: true, liftedMm };
+    // v158b P1-3 修复：返回复审帧路径——调用方基准自校准/取证必须用「判定所依据的那一帧」
+    // （原实现只回 verdict，确认链把首拍低位帧存成基准 = v137 P1S 脏基准同款成因）
+    if (finalVerdict) return { verdict: finalVerdict, lifted: true, liftedMm, snapPath: finalSnapPath };
     console.warn(`[视觉] ${printerName} 累计抬 Z ${liftedMm}mm 板面仍不可见——维持原判定下轮再试`);
-    return { verdict, lifted: liftedMm > 0, liftedMm };
+    return { verdict, lifted: liftedMm > 0, liftedMm, snapPath: null };
   }
 
   /**

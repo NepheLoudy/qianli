@@ -26,17 +26,34 @@ const { capabilitiesFor } = require('../printer/capabilities');
 const SLICE_DIR = process.env.AUTO_SLICE_DIR || path.join(os.tmpdir(), 'bambu-auto-slices');
 const BRIDGE = path.join(__dirname, '..', '..', 'scripts', 'slice-with-engine.js');
 const MAX_COPIES = 50; // 单盘份数上限（Orca 自动排布；超过手动切）
-const SLICE_TIMEOUT_MS = 10 * 60 * 1000;
+const SLICE_TIMEOUT_MS = Number(process.env.AUTO_SLICE_TIMEOUT_MS) > 0
+  ? Number(process.env.AUTO_SLICE_TIMEOUT_MS)
+  : 10 * 60 * 1000; // 环境变量可缩短：超时路径测试用（v158b）
 
 /** 异步跑切片桥（2026-10-18：**不可用 spawnSync**——分发锁内同步阻塞会让 MQTT 状态处理/
- *  网页请求全部卡死分钟级） */
+ *  网页请求全部卡死分钟级）
+ *  v158b P1 修复（runBridge 超时孤儿进程）：桥内再拉 PowerShell 调 Orca CLI，Windows 上
+ *  child.kill() 只杀 node 直子，Orca 成孤儿继续吃 CPU 十分钟级——超时分支改走
+ *  taskkill /T /F 整树强杀；非 win32 保持 kill（POSIX 进程组语义下够用） */
 function runBridge(args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { windowsHide: true });
     let out = '';
     let stderr = '';
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; try { child.kill(); } catch { /* 已退出 */ } }, SLICE_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          // taskkill 自身退出也可能卡（极端情况），不 await 它——桥 node 死后 PowerShell
+          // 失去父进程，整树由 taskkill /T 一并收割；taskkill 意外不可用时兜底单杀
+          const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+          killer.on('error', () => { try { child.kill(); } catch { /* 已退出 */ } });
+        } else {
+          child.kill();
+        }
+      } catch { /* 已退出 */ }
+    }, SLICE_TIMEOUT_MS);
     child.stdout.on('data', (d) => { out += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
     child.on('error', (err) => { clearTimeout(timer); resolve({ status: -1, out, stderr: stderr + err.message, timedOut }); });
@@ -182,16 +199,25 @@ async function sliceModel({ sourcePath, fileName, model, materialType, selection
     if (prepared.path !== sourcePath) { try { fs.unlinkSync(prepared.path); } catch { /* 已不存在 */ } }
   }
   const log = `${r.out}${r.stderr}`.trim();
-  if (r.timedOut) throw new Error(`自动切片超时（${Math.round(SLICE_TIMEOUT_MS / 60000)} 分钟）`);
-  if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
-    throw new Error(`自动切片失败（桥退出 ${r.status}）：${log.split('\n').slice(-3).join(' | ') || '无输出'}`);
-  }
-  const { objects, extraction } = inspectOutput(outPath);
-  // 件数核对（2026-10-18 审查）：产物 object 数必须等于请求份数——排布失败时
-  // Orca 可能只打 1 件，静默放行会让「4 份单」实际只出 1 件。读不出 object 数
-  // （老切片器/异常产物）才降级放行，由回读拟合与人工预览兜底
-  if (objects > 0 && objects !== copies) {
-    throw new Error(`自动切片排布核对失败：请求 ${copies} 件/盘，产物只有 ${objects} 件（切片器未正确复制排盘）——请人工切片后上传 gcode.3mf`);
+  // v158b P1 修复：超时/失败分支清半截产物——桥被强杀/非零退出时 Orca 可能已落了
+  // 半截 gcode.3mf（export 中断件），躺在切片目录会被误当有效产物（此前只成功后清）
+  let objects = 0;
+  let extraction = null;
+  try {
+    if (r.timedOut) throw new Error(`自动切片超时（${Math.round(SLICE_TIMEOUT_MS / 60000)} 分钟）`);
+    if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+      throw new Error(`自动切片失败（桥退出 ${r.status}）：${log.split('\n').slice(-3).join(' | ') || '无输出'}`);
+    }
+    ({ objects, extraction } = inspectOutput(outPath));
+    // 件数核对（2026-10-18 审查）：产物 object 数必须等于请求份数——排布失败时
+    // Orca 可能只打 1 件，静默放行会让「4 份单」实际只出 1 件。读不出 object 数
+    // （老切片器/异常产物）才降级放行，由回读拟合与人工预览兜底
+    if (objects > 0 && objects !== copies) {
+      throw new Error(`自动切片排布核对失败：请求 ${copies} 件/盘，产物只有 ${objects} 件（切片器未正确复制排盘）——请人工切片后上传 gcode.3mf`);
+    }
+  } catch (err) {
+    try { fs.unlinkSync(outPath); } catch { /* 本就不存在 */ }
+    throw err;
   }
   const fit = extraction && extraction.params ? paramFit.compare(applied.params || {}, extraction.params) : null;
   // 切片预估时长/申报耗材量（2026-10-27 特征标签批：打印完成后作 sliceStats 标签回填）
@@ -281,4 +307,57 @@ async function ensureSliced(task, printer) {
   };
 }
 
-module.exports = { sliceModel, ensureSliced, resolveSliceProfiles, normalizeMaterial, clampCopies, MAX_COPIES, SLICE_DIR };
+// ============================================================
+// 切片缓存维护（v158b P2-1：SLICE_DIR 只进不出，长跑数月盘满）
+// 产物按「单号-份数-签名」缓存（重试不重切），但**没有任何过期回收**——分发成功后
+// 缓存已失去复用价值（单终态），失败重试窗口也只有分钟级。此处提供超龄清理：
+//   · 依据 meta.json.savedAt（无 meta/损坏按文件 mtime）判超龄；
+//   · .gcode.3mf 与 .meta.json 成对清（孤儿 meta 一并扫掉，非本对形态的文件跳过）；
+//   · index.js 的挂接留给主会话收编——本模块只导出，不自动调度。
+// ============================================================
+
+/** 默认缓存保留期：7 天（重试窗口分钟级，7 天绰绰有余；分发成功/单终态后即失效） */
+const SLICE_CACHE_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+
+/** 清理 SLICE_DIR 超龄缓存产物（幂等，目录不存在/为空返回零）
+ * @param {number} [maxAgeMs] 超龄阈值（默认 7 天）
+ * @returns {{removed:number, skipped:number}} removed=删掉的文件数（3mf+meta 都计），skipped=保留数 */
+function cleanupStaleSliceCache(maxAgeMs = SLICE_CACHE_MAX_AGE_MS) {
+  const cutoff = Date.now() - Math.max(0, Number(maxAgeMs) || SLICE_CACHE_MAX_AGE_MS);
+  let removed = 0;
+  let skipped = 0;
+  let entries;
+  try {
+    entries = fs.readdirSync(SLICE_DIR);
+  } catch {
+    return { removed, skipped }; // 目录不存在（从未切过片）→ 无事可做
+  }
+  const ageOf = (p, meta) => {
+    if (meta && Number.isFinite(meta.savedAtMs)) return meta.savedAtMs;
+    if (meta && meta.savedAt) { const t = Date.parse(meta.savedAt); if (Number.isFinite(t)) return t; }
+    try { return fs.statSync(p).mtimeMs; } catch { return Infinity; } // stat 失败按未超龄跳过（fail-safe 不误删）
+  };
+  for (const name of entries) {
+    const p = path.join(SLICE_DIR, name);
+    let stat;
+    try { stat = fs.statSync(p); } catch { continue; }
+    if (stat.isDirectory()) { skipped++; continue; } // preview/ 等子目录不碰（另有口径）
+    if (!/\.gcode\.3mf$/i.test(name) && !/\.meta\.json$/i.test(name)) { skipped++; continue; }
+    let meta = null;
+    if (/\.meta\.json$/i.test(name)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+        const t = Date.parse(raw.savedAt || '');
+        meta = { savedAtMs: Number.isFinite(t) ? t : null, savedAt: raw.savedAt || null };
+      } catch { meta = null; } // 损坏 meta → 按 mtime 兜底
+    }
+    if (ageOf(p, meta) < cutoff) {
+      try { fs.unlinkSync(p); removed++; } catch { skipped++; } // 删不掉（占用等）跳过下轮再试
+    } else {
+      skipped++;
+    }
+  }
+  return { removed, skipped };
+}
+
+module.exports = { sliceModel, ensureSliced, resolveSliceProfiles, normalizeMaterial, clampCopies, MAX_COPIES, SLICE_DIR, cleanupStaleSliceCache, SLICE_CACHE_MAX_AGE_MS, _runBridge: runBridge };
