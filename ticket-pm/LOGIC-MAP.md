@@ -197,6 +197,11 @@ p2p 消息：  ① DDL逾期确认(handleP2PReply) → handled? 终止
 
 卡片工单分栏只列负责人姓名不 @（结单提醒由 ticket-bot 私聊完成）。
 
+**卡片版式与优先级自动评估（2026-12-03 看板设计迭代）**：
+
+- 卡片：项目行不再展示「优先级」行；截止日期并入首行（`· 截止 YYYY-MM-DD`）；子项目行只留项目名（组名以父行为准不逐行重复，`groupLabel` 对已带「组」结尾的组别名不再叠加成「XX组组」）；**各分栏内项目按优先级评分降序**（`projectService.sortTreeByPriority`，同分按 DDL 近者优先）。
+- 优先级自动评估（`server/src/services/priorityService.js`，cron `runPriorityRefresh` 默认每天 09:40，先于 10:00 负责人卡）：项目表 `priority` 单选按「时效压力 T(0~65) + 本人挤压度 P(0~30，名下迫近逾期/进行中件数，取成员最大值) + 卡点 K(0~9，waiting/未收尾子项目)」重算并 `batch_update` 写回（100 条/片）。滞回升降档（升 70/36、保 60/30）防抖；逾期 ≥3 天兜底至少 medium。**人工优先**：状态文件（`PRIORITY_STATE_FILE`，默认项目根 `.priority-state.json`，生产外迁 hub-data）记录算法上次写入值，发现被人工改过 → 该条锁 7 天（`PRIORITY_MANUAL_HOLD_DAYS`）不评估不写，期满以人工值为新基准；首轮接管只升不降。写表失败不落当日标记（重启/下次补跑，warn 不阻塞播报）。开关 `PRIORITY_AUTO_ENABLED`。窗口：`GET /api/priority/status`（只读）、`POST /api/priority/refresh`（X-API-Token，`{force,dryRun}`）。
+
 ### 2.3 DDL 逾期确认（`server/src/services/ddlConfirmService.js`）
 
 - 发送：仅私聊（`sentMode: 'p2p'`）；每 owner 每项目一条待确认记录；**确认时效 12 小时**（`DDL_CONFIRM_WINDOW_HOURS` 可配）——时效内回复「是/否」才认，超时记录清除、项目保持原状态、次日 12:05 播报重新询问；重复发送去重只对未过期记录生效；230013（离队/未激活）/230053（拒收）安静跳过，**不再群聊降级**。
