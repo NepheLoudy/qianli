@@ -197,10 +197,12 @@ p2p 消息：  ① DDL逾期确认(handleP2PReply) → handled? 终止
 
 卡片工单分栏只列负责人姓名不 @（结单提醒由 ticket-bot 私聊完成）。
 
-**卡片版式与优先级自动评估（2026-12-03 看板设计迭代）**：
+**卡片版式与优先级自动评估（2026-12-03 看板设计迭代；同日审查批 v143 修复）**：
 
 - 卡片：项目行不再展示「优先级」行；截止日期并入首行（`· 截止 YYYY-MM-DD`）；子项目行只留项目名（组名以父行为准不逐行重复，`groupLabel` 对已带「组」结尾的组别名不再叠加成「XX组组」）；**各分栏内项目按优先级评分降序**（`projectService.sortTreeByPriority`，同分按 DDL 近者优先）。
-- 优先级自动评估（`server/src/services/priorityService.js`，cron `runPriorityRefresh` 默认每天 09:40，先于 10:00 负责人卡）：项目表 `priority` 单选按「时效压力 T(0~65) + 本人挤压度 P(0~30，名下迫近逾期/进行中件数，取成员最大值) + 卡点 K(0~9，waiting/未收尾子项目)」重算并 `batch_update` 写回（100 条/片）。滞回升降档（升 70/36、保 60/30）防抖；逾期 ≥3 天兜底至少 medium。**人工优先**：状态文件（`PRIORITY_STATE_FILE`，默认项目根 `.priority-state.json`，生产外迁 hub-data）记录算法上次写入值，发现被人工改过 → 该条锁 7 天（`PRIORITY_MANUAL_HOLD_DAYS`）不评估不写，期满以人工值为新基准；首轮接管只升不降。写表失败不落当日标记（重启/下次补跑，warn 不阻塞播报）。开关 `PRIORITY_AUTO_ENABLED`。窗口：`GET /api/priority/status`（只读）、`POST /api/priority/refresh`（X-API-Token，`{force,dryRun}`）。
+- 优先级自动评估（`server/src/services/priorityService.js`，cron `runPriorityRefresh` 默认每天 09:40，先于 10:00 负责人卡）：项目表 `priority` 单选按「时效压力 T(0~65) + 本人挤压度 P(0~30，名下迫近逾期/进行中件数，取成员最大值) + 卡点 K(0~9，waiting/未收尾子项目)」重算并 `batch_update` 写回（100 条/片）。滞回升降档（升 70/36、保 60/30）防抖；逾期 ≥3 天兜底至少 medium。**人工优先**：状态文件（`PRIORITY_STATE_FILE`，默认项目根 `.priority-state.json`，生产外迁 hub-data）记录算法上次写入值，发现被人工改过 → 该条锁 7 天（`PRIORITY_MANUAL_HOLD_DAYS`）不评估不写，期满以人工值为新基准；首轮接管只升不降。**写表分片中途失败**（v143 P1-1 修复）：`batchUpdateRecords` 抛错带 `writtenCount`，`applyAutoPriorities` 据此落「片粒度意图基准」——只有确认写入飞书的片按目标值记基准，未写入条目保持旧基准，次日不会把失败批次半成品误判为人工手改锁 7 天；当日标记不落（次日自动重试）。开关 `PRIORITY_AUTO_ENABLED`。窗口：`GET /api/priority/status`（只读）、`POST /api/priority/refresh`（X-API-Token，`{force,dryRun}`，运维台定制中心为 action 表单）。
+- **pruneTree 父项目兜底（v143 P1-2 修复）**：父项目名下子项目全被滤（如 pending 意外暂停/无 DDL 的进行中）且非全终态时，原逻辑直接吞掉父项目——in_progress 且 DDL 在播报窗口内的父项目整条消失。修复：此情况降级为叶子行播报（不打 🧟，僵尸标注仍只认「子全终态」）。
+- **DDL 看板数据口径（v143）**：`getDDLAlerts` 剔除 died、pending 单列（行透出 `status`）、随行 `priorityScore` 并按评分降序返回；widget DDLBoard 优先级列显示「档位(分数)」、紧急徽章「临近」档对齐播报 ≤7 天、统计卡排除 pending、播报说明改 12:05；ProjectTable 状态类型/文案/选项补 waiting（待认领）与 died（已截止）。
 
 ### 2.3 DDL 逾期确认（`server/src/services/ddlConfirmService.js`）
 

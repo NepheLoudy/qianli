@@ -61,7 +61,11 @@ module.exports = {
         { m: 'GET', p: '/api/hub/policy', d: '定制项全景（审批群/值日策略源/回答表范围/播报群）' },
         { m: 'GET', p: '/api/hub/workload', d: '团队负载全景（工单+项目+被@三源评分聚合；运维台「团队负载」看板数据源；组别系数：宣运×0.25、重装/步兵/哨兵×1.2，每被@一次+0.01；ticket-bot/网关不可用各自降级标注）' },
         { m: 'GET', p: '/api/priority/status', d: '项目优先级自动评估（只读：每条项目当前评分/建议档位；评分=时效压力+本人挤压度+卡点）' },
-        { m: 'POST', p: '/api/priority/refresh', d: '手动触发优先级重算（X-API-Token；body {force,dryRun}；默认每天 09:40 自动跑，人工手改的条目 7 天内不让位）' },
+        { m: 'POST', p: '/api/priority/refresh', d: '手动触发优先级重算（默认每天 09:40 自动跑，人工手改的条目 7 天内不让位）', kind: 'action',
+          params: [
+            { key: 'force', type: 'checkbox', d: '忽略当日已重算标记强制执行' },
+            { key: 'dryRun', type: 'checkbox', d: '只算不写（预览变更）' },
+          ] },
         { m: 'GET', p: '/api/autoreplies/rules?table=group', d: '关键词回答表（未@群消息，可编辑）', kind: 'rules', table: 'group' },
         { m: 'GET', p: '/api/autoreplies/rules?table=mention', d: '@触发回答表（可编辑）', kind: 'rules', table: 'mention' },
         { m: 'POST', p: '/api/autoreplies/rules', d: '新增/更新关键词规则', kind: 'rule-edit' },

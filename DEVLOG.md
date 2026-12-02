@@ -1483,3 +1483,11 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 
 - pm-robot v142（详见其 DEVLOG）：DDL 播报卡瘦身（子行只留项目名不重复组名/优先级行移除/截止并入首行/groupLabel 消「XX组组」叠字）+ 各分栏按优先度评分排序 + 新 priorityService 每日 09:40 自动维护项目表 priority（时效压力+本人挤压度+卡点，滞回防抖，人工手改 7 天让位，写表失败自动重试）+ bitable batchUpdateRecords + /api/priority/* 两窗口 + 新桩 50 断言（十六套全绿）
 - 顶层随批：dashboard/registry.js pm-robot windows 增 /api/priority/status·refresh 两行；《机器人总成使用指南》MD+HTML（桌面+大脑仓权威副本）卡片版式与优先级自动维护说明（HTML 顺带同步贺韵洁接替口径）
+
+## v171 · 2026-12-03 · 随本提交落地 · fix
+
+**pm-robot v143 全量审查修复联动（看板/播报/运维台三域审查，曼波令）**
+
+- 服务端 P1×2：优先级写表分片失败半成品误锁人工 7 天 → batchUpdateRecords 抛错带 writtenCount + 片粒度意图基准（G8-G10 断言）；pruneTree 吞掉非终态子项目的逾期父项目 → 叶子行兜底（zombie 反例断言改写）
+- 展示联动：DDL 看板口径对齐（died 剔除/pending 单列/priorityScore 评分降序+评分列/临近≤7/12:05 文案/去前端重排）；定制中心 /api/priority/refresh 补 action 表单（修默认 GET 渲染 404）；widget 状态补全 waiting/died（tsc 零错）
+- 十六套全绿两轮 + 服务端冒烟；用户侧指南 MD+HTML 双副本同步（桌面+大脑仓）
