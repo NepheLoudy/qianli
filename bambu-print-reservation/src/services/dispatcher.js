@@ -2964,10 +2964,27 @@ class Dispatcher {
       // 阈值 75 会永久误杀这类机型。改判「当前帧 vs 该机基准亮度」：比值 <0.55（或绝对 <30
       // 全黑）才算场景异常拒判；X1C 的暗-暗一致差分世界照常工作（基准 v155c 协议重采后同曝光态）。
       if (lit && snap.ok) {
+        // v156c 双向护栏：暗帧（基准相对 <0.55，X1C 曝光补偿实案）与过曝（>205，A1mini 开灯
+        // 曝光炸白实案）都拒判定——过曝补救=关灯重拍（暗帧补救=等曝光重拍），方向相反。
         const luma = await this._meanLuma(snap.path).catch(() => null);
         const baseLuma = await this._baselineLumaCached(printerName).catch(() => null);
         const darkLimit = baseLuma != null ? Math.max(30, baseLuma * 0.55) : 75;
-        if (luma != null && luma < darkLimit) {
+        const OVER_LIMIT = Number(process.env.VISUAL_OVERLUMA || 205);
+        const isDark = luma != null && luma < darkLimit;
+        const isOver = luma != null && luma > OVER_LIMIT;
+        if (isDark || isOver) {
+          if (isOver) {
+            // 过曝：关灯重拍（灯是炸白主因）
+            try { await printerManager.lightControlOnPrinter(printerId, false, 'chamber_light'); lit = false; } catch { /* 关灯失败照拍 */ }
+            await new Promise((r) => setTimeout(r, 2500));
+            const snap2 = await shoot();
+            const luma2 = await this._meanLuma(snap2.path).catch(() => null);
+            if (luma2 != null && luma2 > OVER_LIMIT) {
+              console.warn(`[视觉] ${printerName} 关灯后画面仍过曝（${luma.toFixed(0)}→${luma2.toFixed(0)}/255，上界 ${OVER_LIMIT}）——画面异常，拒绝判定转人工`);
+              return { ok: false, dark: true, error: `过曝帧（亮度 ${luma2.toFixed(0)}/255 > ${OVER_LIMIT}）——画面异常，视觉判定停用转人工` };
+            }
+            return snap2;
+          }
           await new Promise((r) => setTimeout(r, 2500));
           const snap2 = await shoot();
           const luma2 = await this._meanLuma(snap2.path).catch(() => null);

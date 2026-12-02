@@ -200,7 +200,13 @@ async function analyzeBedPlate(printerName, jpegPath) {
   // 板面 ROI 占比过小=板子降到低位（板面大部分在画面外），本帧判定不可信 → lowBed 标记，
   // 调用方（dispatcher）抬 Z 重拍复审，绝不凭本帧放行/拦人
   const roiFrac = bestRegion.size / (cols * rows);
-  const lowBed = roiFrac < Number(process.env.VISUAL_LOWBED_ROI || 0.12);
+  // v156c（曼波令「每个机器的升板阈值都不够，要看到板子全底面」）：12% 时板面只露一条
+  // 边就「够用」了——判定质量没保障（P1S 露 25%、H2D 全底面 80%+，同一阈值没意义）。
+  // 30% = 板面必须接近画面主体才可信，否则 lowBed 抬 Z 复审取最完全帧。逐机精调走
+  // VISUAL_LOWBED_ROI_<机名>（大写无空格）环境变量覆盖。
+  const perPrinterKey = 'VISUAL_LOWBED_ROI_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const lowBedLimit = Number(process.env[perPrinterKey] || process.env.VISUAL_LOWBED_ROI || 0.30);
+  const lowBed = roiFrac < lowBedLimit;
   // ROI（块 bbox 放宽半块边距，换算像素）
   const roiX0 = Math.max(0, bestRegion.minC * BS - BS / 2);
   const roiX1 = Math.min(W - 1, (bestRegion.maxC + 1) * BS + BS / 2);
