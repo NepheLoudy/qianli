@@ -2608,7 +2608,7 @@ class Dispatcher {
         // snapshot：取件人关门后腔灯灭，暗帧对亮基准差分误判「有件」（R20261129-003 实案：
         // kumiko 14:29 真实取件，14:38 暗帧复查误报「还在板上」连发提醒）。与验收/基准/取图
         // 同一协议，所有板面结论同光源同曝光态。
-        this._snapWithLight(p.printerId, p.printerName, `recheck-${recordId}`).then(async (r) => {
+        this._snapBestView(p.printerId, p.printerName, `recheck-${recordId}`).then(async (r) => { // v156：复查同走最完全值协议
           if (!r.ok) { console.warn(`[分发] 视觉重拍失败: ${r.error}`); return; }
           const ve = require('./visualEvidence');
           let verdict = null;
@@ -2772,7 +2772,7 @@ class Dispatcher {
     const printerName = fleetState.name || `printer=${pid}`;
     let snap = null;
     try {
-      snap = await this._snapWithLight(pid, printerName, 'external-release');
+      snap = await this._snapBestView(pid, printerName, 'external-release'); // v156：判定取图走最完全值协议（lowBed 抬 Z）
     } catch (err) { snap = { ok: false, error: err.message }; }
     if (!snap.ok) {
       console.warn(`[分发] external 闸视觉放行拍照失败：${printerName} ${snap.error}——闸保持转人工`);
@@ -2849,7 +2849,7 @@ class Dispatcher {
       console.log(`[视觉验收] ${printerName} 发单触发板面验收（单 ${recordId}）…`);
       let snap = null;
       try {
-        snap = await this._snapWithLight(pid, printerName, 'accept');
+        snap = await this._snapBestView(pid, printerName, 'accept'); // v156：验收取图走最完全值协议（lowBed 抬 Z）——此前只接了基准端点，验收/复查漏配（曼波「拍不全板子自动升板没工作」实案）
       } catch (err) { snap = { ok: false, error: err.message }; }
       if (!snap.ok) { console.warn(`[视觉验收] ${printerName} 拍照失败：${snap.error}`); return; }
       const ve = require('./visualEvidence');
