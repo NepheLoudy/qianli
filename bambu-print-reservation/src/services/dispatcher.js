@@ -840,7 +840,11 @@ class Dispatcher {
     this._logExternalJob(printer.name, external.file, `finish:${how}`, external.at);
     this.persistState();
     console.log(`[分发] 🔎 机端直打${how}：${printer.name}（${external.file || '未知文件'}）——板面待人工确认，取件闸自动挂上`);
-    plaza.append({ event: '机端直打收尾', title: `${printer.name} 机端直打${how}「${external.file || '未知文件'}」——板面待取件确认，队列闸已自动挂上（确认取件/视觉判定/TTL 可摘）` });
+    // v157（曼波令「打完了开始轮询打印人取件」）：直打收尾播报升级为**点名催取**——
+    // 机端直打不知道打印人是谁（跳过了系统），但打完的时刻系统是知道的：群播明示
+    // 「谁打的请取件/其他人可代点确认」。闸侧三通道自动化全在（任何人点确认/视觉
+    // 判定板空/TTL 24h），这里补的是人的触达。
+    plaza.append({ event: '机端直打收尾', title: `📦 ${printer.name} 机端直打${how}「${external.file || '未知文件'}」——**打印人请尽快取件**（其他人看到也可在状态页代点确认）；板上有件时队列单不会开打` });
     // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
     setImmediate(() => {
       this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
