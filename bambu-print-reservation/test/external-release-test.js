@@ -212,6 +212,26 @@ async function main() {
     assert.strictEqual(r.lowBed, false, `正常板位误标 lowBed=${r.lowBed}：${r.note}`);
   });
 
+  // ============ v159b H2D 撞板实案锚：cautious 双条件补负方向边缘漂移 ============
+  // 实案：12-02 13:22 H2D 验收 6 帧 dEdge -2~-4（升板后板面入画，当前边缘远少于低位板
+  // 基准）+pixel 18-30%，v138b 的 dEdge > 1.5 只防正方向 → cautious 全没触发 → 空板判
+  // 假空放行填充件（曼波机端拦停防撞板）。修后 Math.abs(dEdge) > 1.5 双向防。
+  // 桩注：V2 内部直调模块作用域函数（CommonJS 换桩无效），判据回放走 _internals.cautionCheck。
+  check('v159b cautious 负方向：dEdge=-2.6 + pixel 19%（实案特征回放）→ cautious=true', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    assert.strictEqual(ve2._internals.cautionCheck(18.99, -2.62), true, '实案形态（H2D 12-02 13:22 放行帧）未触发 cautious');
+    assert.strictEqual(ve2._internals.cautionCheck(29.81, -4.1), true, '实案首帧（pixel 29.81/dEdge -4.1）未触发');
+    assert.strictEqual(ve2._internals.cautionCheck(21.45, -2.72), true, '实案次帧未触发');
+  });
+
+  check('v159b cautious 不误伤：P1S 反光形态（pixel 7-9%/dEdge ±0.4）→ cautious=false', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    assert.strictEqual(ve2._internals.cautionCheck(8.5, -0.4), false, '像素 8.5% 不达 15% 线，不该 cautious');
+    assert.strictEqual(ve2._internals.cautionCheck(7.9, 0.2), false, 'P1S 实测形态（全零特征+低像素抖动）不该 cautious');
+    assert.strictEqual(ve2._internals.cautionCheck(16.0, 1.2), false, '像素过线但边缘漂移 1.2 < 1.5 门限——不 cautious');
+    assert.strictEqual(ve2._internals.cautionCheck(16.0, 1.6), true, '正方向边缘漂移过双线——cautious（v138b 原语义保持）');
+  });
+
   // ============ releaseExternalVisual 流程 ============
   check('无闸 → held:false', async () => {
     const r = await dispatcher.releaseExternalVisual(21, '测试员');

@@ -484,7 +484,11 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
     // 全零（边缘+0/亮块-1/暗块+0）但像素 7-9% 抖动，cautious 连拦三轮不放行）。
     // 像素 diff 受光照/视角影响本就是噪声主导（板位漂移时 20%+），特征边缘才是结构信号：
     // dEdge > 1.5（空板阈值 2.5 的六成）+ 像素 >15% 才值得二连复核
-    if (pixelDiff != null && pixelDiff > 15 && dEdge > 1.5) {
+    // v159b（H2D 12-02 撞板实案）：补【负方向】边缘漂移——dEdge < -1.5 且像素 >15%
+    // 同样是构图剧变（升板后板面大量入画 vs 低位板基准只露一条边），6 帧 dEdge 全
+    // -2~-4 + pixel 18-30% 假空放行了填充件（曼波机端拦停）。两个方向都该 cautious：
+    // 「边缘漂移」的语义是【当前与基准的结构差异大】，不分增减。
+    if (pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5) {
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 判空但像素 ${pixelDiff}%+边缘漂移 ${dEdge}——cautious（二连确认要求）`);
     }
@@ -515,3 +519,6 @@ function _logFeatures(printerName, features, empty) {
 }
 
 module.exports = { compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures, saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX };
+// v159b：内部函数导出（单测锚用——CommonJS 内部直调不吃 module.exports 换桩，
+// cautious 双向判据的单元回放走 _internals.cautionCheck）
+module.exports._internals = { cautionCheck: (pixelDiff, dEdge) => pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5 };
