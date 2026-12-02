@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>千里战队3D打印预约中心 · 使用说明书</title>
+<link rel="stylesheet" href="/styles.css?v=20261201">
+<script>(function(){var t=null;try{t=localStorage.getItem('qli-theme')}catch(e){}if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)document.documentElement.setAttribute('data-theme','light');})();</script>
+<style>
+  /* ============ 使用说明书页面专属（共享设计系统见 /styles.css） ============ */
+  .wrap { width: min(980px, calc(100% - 32px)); margin: 0 auto; padding: 0 0 60px; }
+  a { color: var(--accent); }
+  .hd { padding: 26px 0 6px; }
+  .hd h1 { font-size: 22px; font-weight: 500; margin: 0 0 6px; }
+  .hd .sub { color: var(--subtle); font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--line); padding: 18px 22px; margin: 16px 0; }
+  .card h2 { font-size: 16px; font-weight: 500; margin: 0 0 12px; color: var(--accent); }
+  .card h3 { font-size: 13.5px; font-weight: 500; margin: 14px 0 6px; }
+  .card p, .card li { font-size: 13px; line-height: 1.9; color: var(--text); }
+  .card ol, .card ul { padding-left: 22px; margin: 6px 0; }
+  .step { display: flex; gap: 12px; margin: 10px 0; }
+  .step .n { flex: 0 0 26px; height: 26px; border: 1px solid var(--accent); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 13px; }
+  .step .b { flex: 1; font-size: 13px; line-height: 1.85; }
+  .step .b b { font-weight: 500; }
+  .tip { background: var(--accent-soft); border-left: 3px solid var(--accent); padding: 8px 14px; font-size: 12.5px; margin: 10px 0; line-height: 1.8; }
+  .warn { background: var(--warn-soft); border-left: 3px solid var(--warn); padding: 8px 14px; font-size: 12.5px; margin: 10px 0; line-height: 1.8; }
+  .kbd { border: 1px solid var(--line); background: var(--surface); padding: 0 7px; font-size: 12px; color: var(--text); }
+  .flowG { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 4px; }
+  .flowG .fg { background: var(--surface); border: 1px solid var(--line); padding: 4px 12px; font-size: 12.5px; }
+  .flowG .ar { color: var(--subtle); }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; font-size: 12.5px; text-align: left; }
+  th { color: var(--subtle); font-weight: 500; background: var(--surface); }
+  td { color: var(--text); }
+  .toc { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+  .toc a { display: inline-block; border: 1px solid var(--line); background: var(--surface); padding: 4px 14px; font-size: 12.5px; text-decoration: none; }
+  .toc a:hover { border-color: var(--accent); }
+  .fine { color: var(--subtle); font-size: 12px; }
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="brand">打印预约中心 <span class="en">PRINT RESERVATION</span></div>
+  <nav class="site-nav"><a href="/">预约中心</a><a href="/approve.html">审批台</a><a href="/train.html">训练台</a><a href="/status.html">观察台</a><a href="/guide.html" class="on">说明书</a></nav>
+</header>
+
+<div class="wrap">
+  <div class="hd">
+    <h1>使用说明书</h1>
+    <div class="sub">从提交到取件的完整指引 · 更新于 2026-12-02 · 有疑问找管理员（曼波）</div>
+  </div>
+
+  <div class="toc">
+    <a href="#submit">① 提交打印</a>
+    <a href="#queue">② 排队与开打</a>
+    <a href="#pickup">③ 取件确认</a>
+    <a href="#notify">④ 消息通知</a>
+    <a href="#faq">⑤ 常见问题</a>
+    <a href="#rules">⑥ 规则与禁忌</a>
+  </div>
+
+  <div class="card" id="submit">
+    <h2>① 提交打印</h2>
+    <div class="flowG">
+      <span class="fg">上传文件</span><span class="ar">→</span>
+      <span class="fg">勾选使用场景</span><span class="ar">→</span>
+      <span class="fg">提交</span><span class="ar">→</span>
+      <span class="fg">自动排队/开打</span>
+    </div>
+    <h3>两种文件，两种走法</h3>
+    <table>
+      <tr><th>文件类型</th><th>怎么交</th><th>系统怎么处理</th></tr>
+      <tr><td><b>切片文件</b>（.gcode.3mf，切片软件「导出切片文件」产出）</td><td>直接上传提交</td><td>自动识别机型 → 分发到同型号机排队/开打</td></tr>
+      <tr><td><b>模型文件</b>（.step / .stl，拓竹机型目标）</td><td>上传 + 勾选使用场景</td><td>规则引擎定参数 → 打印时刻自动切片 → 自动分发</td></tr>
+    </table>
+    <div class="warn">⚠️ <b>闪铸机型（A5P/C5P）不支持提交后自动切片</b>——必须先在 FlashPrint 切好、导出 .gcode.3mf 再提交。工程 3mf（未切片）会被打回。</div>
+    <h3>CAD 源文件配对（可选但推荐）</h3>
+    <p>提交切片文件时可以附带 STEP/STL 源文件——训练入库时按实体自动配对提取真几何特征，你的单会成为参数学习的高质量样本。</p>
+    <div class="tip">💡 复合件（一盘多个不同模型）：源文件一起传，切片里的实体会按<b>文件名</b>自动对应到各源模型，审批台详情可见对应关系。</div>
+    <h3>提交后立刻能看到什么</h3>
+    <p>提交成功的弹窗会说明当前状态：<b>「已自动排队：XX 当前有件在打，打完自动接棒」「已自动排队：当前有 N 单排队（你是第 N+1 位）」</b>等。<b>排队 = 正常流，请勿重复提交</b>——180 秒内重复交同一文件会被系统打回并提示已有单号。</p>
+  </div>
+
+  <div class="card" id="queue">
+    <h2>② 排队与开打</h2>
+    <h3>排队的常见原因（都会在提交回执和状态页写明）</h3>
+    <table>
+      <tr><th>原因</th><th>含义</th><th>什么时候轮到你</th></tr>
+      <tr><td>上一单在打</td><td>机器正在打别人的件</td><td>打完自动接棒，无需任何操作</td></tr>
+      <tr><td>等待取件</td><td>上一单打完了但件还在板上</td><td>取件确认后立即开打</td></tr>
+      <tr><td>机器报错挂起</td><td>断料/堵料等（群播有具体说明）</td><td>人工处理后自动恢复</td></tr>
+      <tr><td>缺料</td><td>机队里没有匹配你材料/颜色的料</td><td>补料后自动开打（群播会催）</td></tr>
+    </table>
+    <h3>进度怎么看</h3>
+    <p><a href="/status.html">观察台</a>：每台机实时画面+进度+剩余时间；预约中心首页的<b>队列时间带</b>：每台机一条泳道，你的单排在哪、还要等多久一目了然（多机并行）。</p>
+    <div class="tip">💡 <b>急单走加急</b>：提交时勾加急（或找管理员置顶），排队自动跳到最前。</div>
+    <h3>取消 / 复刻</h3>
+    <p>状态页自己的单可取消（排队中随时可取消，打印中需到机器屏上停）；打完的历史单可「复刻」一键重提（免重传，带原参数）。</p>
+  </div>
+
+  <div class="card" id="pickup">
+    <h2>③ 取件确认</h2>
+    <h3>为什么重要</h3>
+    <p>打完后<b>板上件没取走，下一单不会开打</b>（系统会拍照确认板面）。全队共用机器，及时取件就是给别人让路。</p>
+    <div class="step"><div class="n">1</div><div class="b">打印完成 → 你会收到飞书私信（含 6 位取件码），群播也会播报。</div></div>
+    <div class="step"><div class="n">2</div><div class="b">到机器旁取走你的件。</div></div>
+    <div class="step"><div class="n">3</div><div class="b">确认取件——三选一：<br>
+      ㊀ 飞书直接发 <span class="kbd">已取件</span> 三个字（最快，自动确认你名下所有已完成单）；<br>
+      ㊁ 回复私信里的取件码（<span class="kbd">/print-pickup 六位码</span>）；<br>
+      ㊂ 状态页点「确认取件」按钮。</div></div>
+    <div class="step"><div class="n">4</div><div class="b">系统摄像头复核板面：确认空板 → 闸摘 → 队列下一单自动开打。</div></div>
+    <div class="tip">💡 帮别人取了件也可以代点确认（状态页任何人可点）——公共空间互相搭把手。</div>
+    <div class="warn">⚠️ 点确认前请真的取走件——摄像头复核发现「确认了但板上还有件」会警告确认人；长期不取的单 24 小时后系统自动放行（视为已取）。</div>
+  </div>
+
+  <div class="card" id="notify">
+    <h2>④ 消息通知</h2>
+    <table>
+      <tr><th>事件</th><th>通知方式</th><th>频率</th></tr>
+      <tr><td>提交成功</td><td>页面弹窗（含排队原因）</td><td>即时</td></tr>
+      <tr><td>开始打印 / 打印完成 / 失败 / 取消</td><td>飞书私信</td><td>即时</td></tr>
+      <tr><td>机端暂停（断料/堵料/开门等）</td><td>群播 + 单据轨迹（含原因与处理建议）</td><td>即时，30 分钟同因节流</td></tr>
+      <tr><td>取件催办</td><td>飞书私信（打完 2 分钟首催）</td><td><b>每 1 小时</b>一次</td></tr>
+      <tr><td>缺料 / 机器服务异常</td><td>群播</td><td>节流</td></tr>
+    </table>
+    <h3>飞书快捷指令</h3>
+    <table>
+      <tr><th>发送内容</th><th>作用</th></tr>
+      <tr><td><span class="kbd">已取件</span></td><td>确认取件（名下所有已完成单），立即触发放行</td></tr>
+      <tr><td><span class="kbd">/print-status</span></td><td>看机队实时状态</td></tr>
+      <tr><td><span class="kbd">/print-list</span></td><td>看自己的单</td></tr>
+      <tr><td><span class="kbd">/print-bind 码</span></td><td>绑定飞书（网页个人页生成码）</td></tr>
+      <tr><td><span class="kbd">/print-help</span></td><td>全部指令</td></tr>
+    </table>
+  </div>
+
+  <div class="card" id="faq">
+    <h2>⑤ 常见问题</h2>
+    <h3>Q：提交后一直「排队中」，是不是没交上？</h3>
+    <p>A：<b>不是</b>。排队是正常流——提交回执和状态页都写明了在等什么（在打/等取件/机器报错/缺料）。<b>180 秒内重交同一文件会被打回</b>（防手滑双交，会有双份）。真着急找管理员置顶。</p>
+    <h3>Q：交完显示「网络错误」，到底交上没有？</h3>
+    <p>A：可能交上了（响应回不来）。先去状态页看有没有你的单，<b>没有再重交</b>——系统对 180 秒内重复提交有防护。</p>
+    <h3>Q：为什么我的单被分到这台机器？</h3>
+    <p>A：切片文件内嵌机型锁死（只能同型号机打）；模型直投由<b>机型学习选机</b>：同型号优先 → 历史成功率 → 最近使用，全程可审计（单据历史里写着依据）。</p>
+    <h3>Q：机器暂停了怎么办？</h3>
+    <p>A：群播会说明原因和动作（大多是「续料后在机器屏幕点恢复」）。恢复后打印继续、队列不受影响。</p>
+    <h3>Q：摄像头判定和实际不符？</h3>
+    <p>A：判定保守（灰区转人工、暗帧/过曝拒判），不会误放行；你的单被卡住时管理员会人工复核。板面反光/划痕导致的误报重采基准即可。</p>
+    <h3>Q：机端直打的件（没走系统直接在机器上打的）系统管吗？</h3>
+    <p>A：管。开始即登记、打完自动挂取件闸、群播催取、板上件取走后排队自动继续——但<b>直打没有优先级信息</b>（系统不知道谁急），强烈建议走系统提交。</p>
+  </div>
+
+  <div class="card" id="rules">
+    <h2>⑥ 规则与禁忌</h2>
+    <ul>
+      <li><b>取件确认前请先取走实物</b>——摄像头会复核，空口确认会收到警告。</li>
+      <li><b>不要在机器屏幕上取消系统派的单</b>——去状态页取消，系统才能正确重排/通知；屏上取消的单不会自动重发。</li>
+      <li><b>不要机端直打插队</b>——系统全程监听直打（开始/打完/取件），但直打件没有优先级，还会让排队单干等；着急走加急。</li>
+      <li><b>特种耗材（AMS 特种槽）</b>：提单时手动指定槽位，登记料型要与实际卷对齐。</li>
+      <li><b>双喷嘴（H2D）</b>：切片时选对喷嘴——外挂盘接左喷嘴，AMS 料走右喷嘴。</li>
+      <li><b>机器灯常闭</b>：系统拍照会自动开关灯；人工开灯 30 分钟后自动关闭。</li>
+    </ul>
+    <p class="fine">本说明书随系统版本更新（当前 v158）。发现文档与实际不符请直接找曼波，改起来很快。</p>
+  </div>
+</div>
+
+<script src="/status-dock.js?v=20261201"></script>
+<script src="/fleet-dock.js?v=20261201"></script>
+</body>
+</html>
