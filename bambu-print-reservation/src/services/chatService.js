@@ -288,6 +288,39 @@ async function handlePrintPickupCommand(args, ctx) {
   }
 }
 
+/**
+ * v158（曼波令「提交人飞书发了已取件就立刻触发放行」）：快捷取件指令——
+ * 免取件码免确认，senderId 反查账号，名下所有「已完成无回执」单逐单确认取件；
+ * 触发视觉判定（板空即摘闸放行队列）。文案极简：用户发「已取件」即可（hub 侧
+ * 自然语言命中转发 /picked）。
+ */
+async function handlePickedCommand(args, ctx) {
+  const senderId = (ctx && (ctx.senderId || ctx.openId)) || '';
+  if (!senderId) return '❌ 未取到你的飞书身份——请私聊机器人发送（群聊需 @机器人）';
+  const store = require('./reservationStore');
+  const authStore = require('./authStore');
+  const me = authStore.listUsers().find((u) => u.feishuOpenId === senderId) || null;
+  if (!me) return '❌ 未找到绑定账号——先发 /print-bind 绑定后再用「已取件」';
+  const mine = store.list().filter((r) => r.submittedBy === me.id
+    && r.status === '已完成'
+    && !(r.receipt && r.receipt.byId));
+  if (!mine.length) {
+    // 也许他名下有排队单等待别人取件——如实说
+    const queued = store.list().filter((r) => r.submittedBy === me.id && r.status === '排队中');
+    return queued.length ? `你名下没有待取件的单（${queued[0].id} 还在排队）。取件确认是给「已完成」单用的——板上如果是别人的件，请帮忙在状态页代点确认。` : '你名下没有待取件的单。';
+  }
+  const dispatcher = require('./dispatcher');
+  const results = [];
+  for (const r of mine.slice(0, 6)) {
+    try {
+      const rec = store.acknowledgeReceipt(r.id, { id: me.id, displayName: me.displayName });
+      const ack = await dispatcher.acknowledgeReceipt(r.id);
+      results.push(`#${r.id}${ack.released ? '（闸已放行，队列继续）' : ''}`);
+    } catch (err) { results.push(`#${r.id} 失败：${err.message}`); }
+  }
+  return `✅ 已取件确认 ${results.length} 单：${results.join('、')}`;
+}
+
 const commandHandlers = {
   '/help': handleHelpCommand,
   '/print-help': handlePrintHelpCommand,
@@ -297,6 +330,8 @@ const commandHandlers = {
   '/print-pending': handlePrintPendingCommand,
   '/print-bind': handlePrintBindCommand, // 飞书自助绑定（2026-10-29）
   '/print-pickup': handlePrintPickupCommand, // 取件回执（2026-10-29：DM 取件码回复即回执+清机端）
+  '/picked': handlePickedCommand, // v158「已取件」快捷指令（免码，senderId 反查名下待取件单）
+  '/已取件': handlePickedCommand, // v158 中文别名
   // /print-dispatch 已移除（2026-10-05 曼波定：聊天通道仅保留查看类指令）——
   // 人工指定分发的管理动作走 HTTP（页面/运维台，reviewer 及以上）
 };

@@ -2605,7 +2605,7 @@ class Dispatcher {
       // ——DM 提醒保留 3 次上限（remindCount 满后不再发私信但继续重拍，板空即放行）；
       // ②确认后 **2 分钟即首拍**（30 分钟太钝——确认动作本身就该立刻被程序复核）
       const dmCapped = remindCount >= 3;
-      if (age > 2 * 60 * 1000 && now - (p.lastRemindAt || 0) > 30 * 60 * 1000) {
+      if (age > 2 * 60 * 1000 && now - (p.lastRemindAt || 0) > Number(process.env.PICKUP_REMIND_MS || 60 * 60 * 1000)) { // v158：取件通知 1h 节流（曼波令降频）
         if (!dmCapped) p.remindCount = remindCount + 1;
         p.lastRemindAt = now;
         // v155g：复查拍照统一走 _snapWithLight（带灯+1.5s 曝光稳定+黑帧护栏）——此前裸调
@@ -2888,7 +2888,7 @@ class Dispatcher {
           const dmKey = `${pid}|${prevRec.receipt.byId}`;
           const dmNow = Date.now();
           const dmLast = this._acceptPrevDmThrottle.get(dmKey);
-          if (!dmLast || dmNow - dmLast > 30 * 60 * 1000) {
+          if (!dmLast || dmNow - dmLast > Number(process.env.PICKUP_REMIND_MS || 60 * 60 * 1000)) { // v158：1h 节流对齐
             if (this._acceptPrevDmThrottle.size > 400) this._acceptPrevDmThrottle.clear();
             this._acceptPrevDmThrottle.set(dmKey, dmNow);
             notifyUserDm(prevRec.receipt.byId,
