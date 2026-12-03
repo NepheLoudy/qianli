@@ -1532,6 +1532,13 @@ class Dispatcher {
         if (!task._prefUnavailLoggedAt || now - task._prefUnavailLoggedAt > 10 * 60 * 1000) {
           task._prefUnavailLoggedAt = now;
           console.warn(`[分发] ${task.applicationNo || task.recordId} 指定打印机「${task.assignedPrinter}」当前不可用（品牌不符/忙/失联）——滞留等待人工，不改派`);
+          // v159d 失联检测：指定机 stateStale（长时间无报文）——上一次已知状态供文案
+          const staleP = printerManager.getApiStates().find((p) => p.name === task.assignedPrinter);
+          const named0_stale = Boolean(staleP && staleP.stateStale);
+          const staleFailNote = staleP ? `${staleP.status}${staleP.gcodeState ? '/' + staleP.gcodeState : ''}` : '';
+          if (named0_stale) {
+            console.warn(`[分发] ⚠️ ${task.assignedPrinter} 失联（stateStale，最后状态 ${staleFailNote}）——${task.applicationNo || task.recordId} 滞留，需现场查机`);
+          }
           // 受控改派提示（2026-10-27 曼波令）：模型直投单（STEP/STL）分发时刻才现场切片，
           // 物理上可在同品牌空闲机间改派——把「可改派到谁」播报出来（30 分钟节流），
           // 一键改派走 POST /api/dispatch/manual；3mf/gcode 直通件机型锁定，无此选项
@@ -1547,6 +1554,23 @@ class Dispatcher {
                 ),
                 (err) => console.error('[分发] 改派建议播报失败:', err.message)
               );
+            }
+          }
+          // v159d（X1C 2026-12-02 实案：FAILED 后整机失联，重排单卡 26h 无人知晓需重启）：
+          // 指定机**失联**（stateStale）时滞留单主动 DM 申请人+群播——不是所有滞留都
+          // 静默等。忙机/闸等会自然恢复无需打扰；失联=需要人来现场，不说没人知道。
+          // 1 小时节流（与改派建议同量级）。
+          if (named0_stale && (!task._staleHintAt || Date.now() - task._staleHintAt > 60 * 60 * 1000)) {
+            task._staleHintAt = Date.now();
+            const staleMsg = `📡 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 已失联（长时间无状态报文${staleFailNote ? `，最后状态：${staleFailNote}` : ''}）——该单滞留等待中。可能需要现场查看机器（死机/断网需重启恢复）；管理员可在主页对该单操作或等待机器恢复后自动继续。`;
+            announce(
+              `机器失联提醒 ${task.recordId}`,
+              require('../feishu/bot').buildTextCard(staleMsg),
+              (err) => console.error('[分发] 失联提醒播报失败:', err.message)
+            );
+            if (task.recordId && task.submittedBy) {
+              require('./reservation').notifyApplicantDm(task.recordId,
+                `📡 你的打印单（${(task.fileName || '').slice(0, 30)}）滞留：指定打印机 ${task.assignedPrinter} 已失联${staleFailNote ? `（${staleFailNote}）` : ''}——需要现场查看/重启机器后自动继续，或联系管理员改派`);
             }
           }
         }
