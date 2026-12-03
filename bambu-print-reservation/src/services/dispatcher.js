@@ -421,8 +421,30 @@ function materialMatch(required, trayType) {
 function announce(name, card, onError, targetUrl) {
   // 群播全面关闭（2026-10-28 曼波令「机械组播报全面关闭」）：打印进程改私信申请人本人
   // （notifyApplicantDm，见各事件钩子）——完成/失败/取消等状态 DM 到人，页面与放弃池兜底。
-  // 此函数保留骨架供将来定向播报复活，当前一律丢弃（含完成卡）
-  return;
+  // v160 复活为「管理员简报通道」（全量审查 A/D 线 P0 实锤：15 处调用点全静默丢弃——
+  // 改派建议/缺料/放弃池/失联播报全部假发送，注释声称已播报实际零触达）：转投
+  // sendFailureReport 同款 webhook（PRINTER_ALERT_WEBHOOK_URL，绕静默期直发），30min 同名节流。
+  // 管理员简报≠用户通知：用户触达仍走 notifyApplicantDm 各事件钩子。
+  try {
+    const text = typeof card === 'string' ? card
+      : (card && card.elements && card.elements[0] && card.elements[0].content) || JSON.stringify(card).slice(0, 200);
+    if (!text) return;
+    const now = Date.now();
+    if (!announce._throttle) announce._throttle = new Map();
+    const last = announce._throttle.get(name);
+    if (last && now - last < 30 * 60 * 1000) return; // 同名 30min 节流
+    announce._throttle.set(name, now);
+    if (announce._throttle.size > 200) announce._throttle.clear();
+    const webhook = process.env.PRINTER_ALERT_WEBHOOK_URL || process.env.BOT_WEBHOOK_URL;
+    if (!webhook) return;
+    const payload = { msg_type: 'text', content: { text: `【${name}】${text}` } };
+    require('http').request(webhook.startsWith('https') ? webhook : webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, timeout: 8000 }, (res) => {
+      res.resume();
+    }).on('error', (err) => console.warn(`[简报] ${name} 发送失败:`, err.message))
+      .end(JSON.stringify(payload));
+  } catch (err) {
+    console.warn(`[简报] ${name} 组装失败:`, err.message);
+  }
 }
 
 /**
@@ -649,6 +671,12 @@ class Dispatcher {
         if (task) {
           storeSafe(() => reservationStore.appendHistory(task.recordId,
             `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');
+          // v160 F2（全量审查 D 线 P0 实案：A5P 断料暂停夜间零 DM，申请人可能永远不知道）：
+          // 暂停即 DM 申请人（含人话原因+可执行动作）——静默期自动积压晨发；30min 同单节流
+          storeSafe(() => {
+            require('./reservation').notifyApplicantDm(task.recordId,
+              `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)}）在 ${printer.name} 上自动暂停：${reasonLine}${actionLine}${progress ? `（当前进度 ${progress}%）` : ''}`);
+          }, 'paused-dm');
           // v159c 熔断（曼波令「文件到机子断了的报错程序应该主动熔断取消掉打印并通知其报错
           // 而不是让我手动取消」——R20261202-008 实案：14:04:15 开打 → 14:05:52 HMS 196649
           // （0300-0029 运动控制段）暂停 progress=0 → 只播报等人工，曼波被迫手动取消）：
@@ -750,10 +778,16 @@ class Dispatcher {
           const file = String(printer.subtaskName || rawStatus || '').trim() || '未知文件';
           if (this.receiptHold.has(printer.id)) {
             // v131b（核查 #5，曼波裁决「先警示」）：持闸机上又起机端直打——板上原有件
-            // 未取，直打撞板风险高。不登记不拦（拦不住机端行为），plaza 高声警示
-            console.warn(`[分发] ⚠️ ${printer.name} 取件闸挂起期间开始机端直打「${file}」——板上可能还有未取件，撞板风险！`);
-            plaza.append({ event: '持闸机直打警告', title: `⚠️ ${printer.name} 板上未确认取件却又开始机端直打「${file}」——请立即到场确认，撞板风险！` });
+            // 未取，直打撞板风险高。不拦（拦不住机端行为），plaza 高声警示。
+            // v160 F6（全量审查 C 线 R2 P1 实锤：持闸机直打此前不登记——finish/failed/idle
+            // 收尾分支 task 与 external 均空→直打完成零收尾，闸对着新件判「有件」永不放行，
+            // 队列等 24h TTL 放行时新件还在板上→撞板）：补登记 externalBusy（underHold 标记），
+            // 完成收尾走 _settleExternal 换新闸覆盖。
+            const file = String(printer.subtaskName || rawStatus || '').trim() || '未知文件';
+            this.externalBusy.set(printer.id, { at: Date.now(), file, event: 'start', underHold: this.receiptHold.get(printer.id) });
             this._logExternalJob(printer.name, file, 'start:持闸机上直打（撞板风险警示）', Date.now()); // v149：plaza off 时留档
+            console.warn(`[分发] ⚠️ ${printer.name} 取件闸挂起期间开始机端直打「${file}」——已登记跟踪，完成时置新闸；板上可能还有未取件，撞板风险！`);
+            plaza.append({ event: '持闸机直打警告', title: `⚠️ ${printer.name} 板上未确认取件却又开始机端直打「${file}」——请立即到场确认，撞板风险！` });
           } else {
             // v131：外部占用开始（机端「再次打印」/Studio 直打）——系统纳入监控，
             // 选机层按忙机排队；完成/异常由 finish/failed/idle 的 external 分支收尾置闸
@@ -1897,6 +1931,18 @@ class Dispatcher {
       task.startedAt = Date.now();
       // 盘内多件已一次成型：开打成功后关闭续件（失败路径保持原 remaining，重试仍按原份数切片）
       if (autoSliced) task.remaining = 0;
+      // v160 F5（全量审查 C 线 R1 P0 实锤：下发 await 窗口内取消——checkCancelled 通过后
+      // startProjectOnPrinter 秒级执行期间用户取消，dequeue 对 inFlight 只置 cancelled 标志
+      // 不发 stop，机器照常开打已取消单，DB 已 CANCELLED 而完成收尾被状态机拒绝）：
+      // 下发成功后复查 cancelled，命中即立即停机+清理——堵住最后一窗。
+      if (task.cancelled) {
+        console.warn(`[分发] 任务 ${task.recordId} 在下发窗口内被取消——机端已开打，立即停机止损`);
+        this.printing.set(printer.id, task); // 先入 printing 让 stopWithRetry 有抓手
+        printerManager.updateState(printer.id, { activeTask: task });
+        task.humanStopRequested = true; // 取消语义：按人工终止收尾（不重排）
+        this.stopWithRetry(printer.id, task, printer, 1);
+        return;
+      }
       this.printing.set(printer.id, task);
       // 重试计数口径（2026-10-16 热修4）：**成功分发不清零**——此前每次开打成功即清零，
       // 「开打→快速失败→重排」循环永远停在计数 1、够不到上限 3，配合残留放行（方案B）
@@ -1971,6 +2017,12 @@ class Dispatcher {
         // 保留到 givenUp（2026-09-13）：审批源任务 recordId=instance_code 不在镜像表，
         // 不保留则 /print-dispatch 永远找不到它——人工恢复通道（B4）
         this.givenUp.set(task.recordId, task);
+        // v160 F4（全量审查 A 线 P0 实案：重试耗尽申请人零触达，末次 DM 还说「已重新排队」
+        // 误导——失败终局必须说清楚「没打+为什么+怎么办」）：终局 DM 申请人
+        if (fromLocal) {
+          require('./reservation').notifyApplicantDm(task.recordId,
+            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || reason || '未知原因').slice(0, 60)}）——已转人工处理：管理员可在页面「放弃池」恢复重试，或你直接「复刻」重新提交`);
+        }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复
           storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, '分发重试耗尽，转人工恢复'), 'given-up');

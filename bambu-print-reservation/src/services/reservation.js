@@ -75,6 +75,23 @@ class ReservationService {
       }, embedLine);
       if (!quietHours.gatePayload('webhook-card', card, `预约审批提醒卡 ${reservation.id}`)) {
         await sendMessage(card, config.bot.approvalWebhookUrl || undefined); // 「有人预约需要审批」走话题群专用钩子（2026-10-16 曼波令）
+      } else {
+        // v160 F3（全量审查 A/D 线 P0 实案：夜间提交的审批提醒被静默闸直接丢弃，审批人
+        // 永远收不到——高阳洋单卡审批池被取消的完整路径之一）：改走 dm-text 积压语义，
+        // 09:00 晨发直达审批人（ REVIEWERS 首位有 openId 才发；文本卡替代图片卡）
+        try {
+          const reviewers = config.reviewers || [];
+          for (const rv of reviewers) {
+            const u = require('./authStore').listUsers().find((x) => x.username === rv || x.displayName === rv);
+            if (u && u.feishuOpenId) {
+              quietHours.gatePayload('dm-text', {
+                openId: u.feishuOpenId,
+                text: `🔔 审批提醒（夜间积压补发）：${reservation.applicant} 提交了打印预约「${reservation.fileName}」——请到打印预约页审批`,
+              }, `审批提醒晨发 ${reservation.id}`);
+              break; // 一份提醒即可（首位有绑定的审批人）
+            }
+          }
+        } catch { /* 晨发失败不阻塞主流程 */ }
       }
     } catch (err) {
       console.error('[预约服务] 通知审批人失败:', err.message);
