@@ -95,6 +95,35 @@ async function synthBedHighNoise(file, opts = {}) {
   return file;
 }
 
+/** v159e：昼夜双态合成照——bgGray 控背景亮度（模拟昼/夜环境光），bedGray 控板面亮度。
+ *  用于验证 V2 亮度归一化：同板面不同环境光下判定应一致（不触发曝光漂移防线）。 */
+async function synthDayNight(file, opts = {}) {
+  const Jimp = require('jimp');
+  const W = 640, H = 480;
+  const img = new Jimp(W, H, 0x303030ff);
+  const bgGray = opts.bgGray != null ? opts.bgGray : 20;
+  const bedGray = opts.bedGray != null ? opts.bedGray : 60;
+  // 背景：高纹理噪声（同 v158b 教训——纯色背景被连通域扩大化吞掉信号）
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const n = ((x * 31 + y * 17) % 90) - 45;
+      const g = Math.max(0, Math.min(255, bgGray + n));
+      img.setPixelColor(Jimp.rgbaToInt(g, g, g, 255), x, y);
+    }
+  }
+  // 板面：占下半（正常板位）
+  const bedTop = Math.floor(H * 0.5);
+  for (let y = bedTop; y < H; y++) {
+    for (let x = 40; x < W - 40; x++) {
+      const n = ((x * 7 + y * 13) % 12) - 6;
+      const g = Math.max(0, Math.min(255, bedGray + n));
+      img.setPixelColor(Jimp.rgbaToInt(g, g, Math.max(0, g - 20), 255), x, y);
+    }
+  }
+  await img.writeAsync(file);
+  return file;
+}
+
 async function main() {
   const dispatcher = require('../src/services/dispatcher');
   const ve = require('../src/services/visualEvidence');
@@ -241,6 +270,35 @@ async function main() {
     assert.strictEqual(ve2._internals.expShiftCheck(92, 90), false, '同曝光态（差 2）不该触发——正常判定路径');
     assert.strictEqual(ve2._internals.expShiftCheck(80, 96), true, '负方向漂移（当前比基准暗 16>15）同样触发');
     assert.strictEqual(ve2._internals.expShiftCheck(87, 95), false, '差 8 在限内——不触发');
+  });
+
+  // ============ v159e 亮度归一化（昼夜循环实案锚） ============
+  // 实案：基准夜间采 median 113 vs 白天帧 95 差 18——v159c 防线每天把闸卡成转人工死循环。
+  // 修复：median 比例缩放（界 [0.7,1.4] 内）吸收亮度差后正常判定。
+  // 真合成图路线（V2 内部直调 CommonJS 作用域函数，module.exports 换桩无效——v159b 同款坑）：
+  // base 暗背景暗板（低 median），cur 亮背景（高 median）——亮度差靠背景灰度拉出。
+  check('v159e 亮度归一化：昼夜亮度差被归一化吸收 → 正常判空不触发防线', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    // 实测：extractFeatures 的 median 由梯形带（42%-98%H）主导≈板面亮度——昼夜差打在 bedGray 上
+    // base=夜间板（bedGray 60 → median ~51），cur=白天板（bedGray 85 → median ~78，比例 ~0.65?）
+    // 控比例在 [0.7,1.4]：base 70 / cur 92（比例 70/92≈0.76 界内）
+    const baseF = await synthDayNight(path.join(tmp, `v159e-base2-${process.pid}.jpg`), { bgGray: 20, bedGray: 70 });
+    ve2.saveBaseline('TEST-V159E2', fs.readFileSync(baseF));
+    const curF = await synthDayNight(path.join(tmp, `v159e-cur2-${process.pid}.jpg`), { bgGray: 20, bedGray: 92 });
+    const r = await ve2.analyzeBedPlate('TEST-V159E2', curF);
+    assert.strictEqual(r.empty, true, `昼夜亮度差应被归一化吸收判空：${r.note}`);
+    assert.ok(!/曝光态漂移/.test(r.note), `不该触发防线：${r.note}`);
+  });
+
+  check('v159e 归一化边界：极端暗（比例超 [0.7,1.4]）→ 防线转人工不硬判', async () => {
+    const ve2 = require('../src/services/visualEvidence');
+    // 自存基准（不依赖前锚遗留状态）；cur 全黑帧 bedGray=8 vs base bedGray=70 比例超界
+    const baseF = await synthDayNight(path.join(tmp, `v159e-ext-base-${process.pid}.jpg`), { bgGray: 20, bedGray: 70 });
+    ve2.saveBaseline('TEST-V159E-EXT', fs.readFileSync(baseF));
+    const curF = await synthDayNight(path.join(tmp, `v159e-ext-${process.pid}.jpg`), { bgGray: 5, bedGray: 8 });
+    const r = await ve2.analyzeBedPlate('TEST-V159E-EXT', curF);
+    assert.ok(/曝光态漂移|定位失败|转人工/.test(r.note), `极端态应交防线或转人工：${r.note}`);
+    assert.notStrictEqual(r.empty, true, '极端暗帧绝不判空放行');
   });
 
   // ============ releaseExternalVisual 流程 ============

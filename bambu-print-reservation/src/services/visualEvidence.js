@@ -456,34 +456,48 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   if (hasBaseline(printerName)) {
     try { pixelDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { pixelDiff = null; }
   }
+  // v159e 亮度归一化（H2D 12-03 实案：基准夜间采 median 113 vs 白天帧 95 差 18——
+  // 昼夜循环下基准每天过时，v159c 曝光漂移防线每天都会把闸卡成转人工死循环）。
+  // 正解：特征差分前把 cur 特征按 median 比例归一到基准亮度（median 比例缩放，
+  // 与 compareWithBaseline 的 brightnessShift 补偿同思想）——曝光差异被吸收，件出现
+  // 造成的【相对结构变化】保留。缩放只作用于亮度敏感通道（bright/dark/median），
+  // edge 是结构信号不缩放。缩放后中位差归零，防线只在【归一化后仍超限】的极端态
+  // （灯控故障/相机异常）才触发转人工。
+  const medianRatio = base.feats.median > 0 ? (base.feats.median / cur.median) : 1;
+  const curNorm = medianRatio >= 0.7 && medianRatio <= 1.4
+    ? {
+        ...cur,
+        bright: +(cur.bright * medianRatio).toFixed(2),
+        dark: +(cur.dark * medianRatio).toFixed(2),
+        median: +(cur.median * medianRatio).toFixed(0),
+      }
+    : cur; // 比例超 [0.7,1.4] = 不是简单亮度差（灯控/相机异常），不做归一化交给防线
   const dEdge = +(cur.edge - base.feats.edge).toFixed(2);
   // 亮暗拆独立通道（v133d 校准）：max(bright,dark) 会让「基准的暗背景」与「当前的亮件」
   // 互相抵消（合成图实证 dBlob +2.52 漏检 24% 白件）——分通道差分互不淹没
-  const dBright = +(cur.bright - base.feats.bright).toFixed(2);
-  const dDark = +(cur.dark - base.feats.dark).toFixed(2);
+  const dBright = +(curNorm.bright - base.feats.bright).toFixed(2);
+  const dDark = +(curNorm.dark - base.feats.dark).toFixed(2);
   const dAnomaly = +Math.max(dBright, dDark).toFixed(2);
   const occEdge = Number(process.env.VISUAL_D_EDGE_OCC || 4);
   const occBlob = Number(process.env.VISUAL_D_BLOB_OCC || 6);
   const empEdge = Number(process.env.VISUAL_D_EDGE_EMPTY || 2.5);
   const empBlob = Number(process.env.VISUAL_D_BLOB_EMPTY || 3);
   let empty = null;
-  // v159c 曝光态漂移防线（H2D 12-02 14:36 实案）：当前帧 median 与基准 median 差超阈
-  // =两帧不在同一曝光态（开灯失败/自动曝光补偿跳变）——特征差分全部失真（实案：板面
-  // 全空，median 90→114 漂 24 点 → dBright+11.4 判 occupied 假有件卡闸）。此态下不判
-  // 有件/空板，直接灰区转人工（fail-closed）——先解决「为什么曝光不同」再谈判定。
-  // ⚠ lowBed 不受此防线影响（几何构图信号与亮度无关）——升板协议先解决构图，
-  // lowBed 照常传播给调用方抬 Z，升到位曝光若仍漂再由本防线拦判定。
-  const dMedian = +(cur.median - base.feats.median).toFixed(1);
+  // v159c 曝光态漂移防线（H2D 12-02 14:36 实案）：median 差超阈=两帧不同曝光态。
+  // v159e 起防线对【归一化后】的 median 差判定——正常亮度差（昼夜/灯光微变）被
+  // 归一化吸收后不触发；只有归一化无效（比例超界未缩放）或缩放后仍超限的极端态才转人工。
+  // ⚠ lowBed 不受此防线影响（几何构图信号与亮度无关）。
+  const dMedian = +(curNorm.median - base.feats.median).toFixed(1);
   const expShiftLimit = Number(process.env.VISUAL_EXP_SHIFT || 15);
   if (!lowBed && Math.abs(dMedian) > expShiftLimit) {
-    const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff, dMedian };
+    const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff, dMedian, normalized: medianRatio !== 1 };
     _logFeatures(printerName, features, null);
     return {
       empty: null,
       features,
       cautious: false,
       lowBed,
-      note: `曝光态漂移（基准中位 ${base.feats.median} vs 当前 ${cur.median}，差 ${dMedian} 超 ${expShiftLimit}）——两帧不同曝光态，特征差分不可信，转人工/重采`,
+      note: `曝光态漂移（基准中位 ${base.feats.median} vs 当前 ${cur.median}，归一化后差 ${dMedian} 仍超 ${expShiftLimit}）——非简单亮度差，特征差分不可信，转人工/重采`,
     };
   }
   // v133c 校准（合成图+真机双验证）：像素 diff 在板高度变化下全图错位爆炸（板低位→高位
@@ -512,7 +526,7 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       console.warn(`[视觉] ${printerName || '?'} 判空但像素 ${pixelDiff}%+边缘漂移 ${dEdge}——cautious（二连确认要求）`);
     }
   }
-  const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff };
+  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff };
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/亮块${dBright >= 0 ? '+' : ''}${dBright}/暗块${dDark >= 0 ? '+' : ''}${dDark}`;
   const note = empty === true
     ? `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`
