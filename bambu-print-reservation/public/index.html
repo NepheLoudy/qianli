@@ -341,6 +341,19 @@ let authMode = 'login';
 let COLORS = [];         // 颜色字典（/api/print/colors，datalist + 未识别提示）
 let COLOR_MAP = {};      // 色名↔RGB 表（v97 切片色板最近色命名提示）
 let PRINTER_NAMES = []; // 已登记打印机名（/api/printers，指定打印机 datalist 与 givenUp 恢复下拉）
+// v160 F9b（E 线 P0 实案：轮询静默失败=列表静默停摆无提示）：连接状态横幅
+let _connFailCount = 0;
+function showConnBanner(failed) {
+  _connFailCount = failed ? _connFailCount + 1 : 0;
+  let bar = document.getElementById('connBanner');
+  if (_connFailCount >= 2 && !bar) {
+    bar = document.createElement('div');
+    bar.id = 'connBanner';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9998;background:#e65100;color:#fff;padding:8px 16px;font-size:13px;text-align:center';
+    bar.textContent = '⚠️ 连接中断，数据未更新——自动重试中…';
+    document.body.appendChild(bar);
+  } else if (_connFailCount < 2 && bar) bar.remove();
+}
 let GIVEN_UP_IDS = new Set(); // 放弃池单号集合（列表行显形用，loadGivenUp 刷新）
 const $ = (id) => document.getElementById(id);
 
@@ -1571,7 +1584,9 @@ function doSubmit() {
 }
 
 async function loadList() {
-  const res = await fetch('/api/reservations');
+  let res = null;
+  try { res = await fetch('/api/reservations'); } catch { showConnBanner(true); return; }
+  showConnBanner(false);
   if (res.status === 401) { ME = null; renderIdentity(); return; }
   const records = await res.json();
   window.__records = records; // 行内操作从缓存取单（避免 onclick 内联 JSON 截断）
