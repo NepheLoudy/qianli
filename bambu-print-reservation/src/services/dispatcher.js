@@ -3037,6 +3037,31 @@ class Dispatcher {
         if (re.verdict) verdict = re.verdict;
       }
       if (!verdict) { console.warn('[视觉验收] 判定失败——闸保持'); return; }
+      // v160f（C5P/H2D 双机卡死实案）：判空+cautious（v160c blockWarn 扩面后常态出现）
+      // 不再一脚踢进灰区分支等「下个发单」——lastAcceptFor 永久去重让它变成永久死锁
+      // （同单不再触发 → 闸挂到 24h TTL）。修复=cautious 判空按「灰区第 0 轮」计数，
+      // 走 grayStreak 多帧稳定确认链——连续 2 轮稳定即放行，不靠「下个发单」重触发。
+      // C 线审查 R6（验收永久去重）就此根治：只有 empty===true 才计入 lastAcceptFor 去重
+      // 之前已经被记录的，cautious 轮重置 lastAcceptFor 让下轮同单可再试。
+      if (verdict.empty === true && verdict.cautious) {
+        st.lastAcceptFor = null; // v160f：cautious 判空不算「已验收」——允许同单重试
+        st.grayStreak = (st.grayStreak || 0) + 1;
+        const dEdgeC = verdict.features ? verdict.features.dEdge : null;
+        const stableEmptyC = dEdgeC != null && Math.abs(dEdgeC) < 2.5;
+        if (st.grayStreak >= 2 && stableEmptyC) {
+          if (this.receiptHold.get(pid) !== rid0) {
+            console.warn(`[视觉验收] ${printerName} cautious 连判达标但闸已非本单——放弃自动放行`);
+            return;
+          }
+          const out = this.releaseHold(pid);
+          this._externalWatchState.delete(pid);
+          plaza.append({ event: 'cautious 稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮判空+cautious（edge 稳定在空板侧）——判定已取走，闸自动放行` });
+          console.log(`[分发] ✅ cautious 连判放行：${printerName}——${out.recordId} 闸摘（cautious ${st.grayStreak} 轮 edge 稳定），队列继续`);
+        } else {
+          console.log(`[视觉验收] ${printerName} 判空+cautious（${verdict.note}）——闸保持，下轮 queue-sweep 再验（cautious 第 ${st.grayStreak} 轮）`);
+        }
+        return;
+      }
       if (verdict.empty === true && !verdict.cautious) {
         // v158b：摘闸前归属复核——闸已被换（manual- 运维闸/他单）则放弃自动放行
         if (this.receiptHold.get(pid) !== rid0) {
