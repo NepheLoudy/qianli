@@ -104,15 +104,15 @@ check('审批逐条指定（prefTrays）指定即权威：不吃用户色映射�
 
 check('v161 材料闸：文件要 PETG、槽里只有 PETG-CF 必须拒（P1S 打废实案反转）', () => {
   // 旧断言期望 family 降级兜底放行——正是 2026-12-04 P1S 事故根因（PETG 件落 CF 槽
-  // 打废机器）。v161 起 CF 与基材互斥：无同材料有料槽时 buildAmsMapping 抛错转人工
-  // （调用方按分发失败处理），而不是静默映射到 CF 槽。
+  // 打废机器）。v161 起 CF 与基材互斥：无同材料有料槽时 buildAmsMapping 抛错拒收
+  // （v161b rejection 标记 → humanTerminateTask 终局，不滞留不烧重试）。
   assert.throws(
     () => buildAmsMapping(
       TASK(''),
       PRINTER([tray(1, 'PETG-CF', '1B1B1B')]),
       { filaments: [{ type: 'PETG', colorHex: '26A69A' }] },
     ),
-    /无同材料有料槽——转人工核对供料/,
+    /料位不匹配（无同材料有料槽，CF 与基材互斥）——拒收/,
   );
 });
 

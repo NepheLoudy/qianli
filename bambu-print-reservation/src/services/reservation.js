@@ -869,15 +869,21 @@ function precheckSlicedSubmission(input = {}) {
   const lists = Array.isArray(input.filaments) ? input.filaments.filter((f) => f && f.type) : [];
   if (lists.length) {
     const states = input.apiStates || [];
-    // 与 dispatcher.materialMatch 同口径（exact/家族前缀软匹配）——本地实现避免 require
-    // dispatcher（其模块 init 会连生产打印机，轻量消费方/单测 require reservation 即被拖连）
+    // 与 dispatcher.materialMatch 同口径（exact/家族前缀软匹配 + v161 CF 互斥闸）——
+    // 本地实现避免 require dispatcher（其模块 init 会连生产打印机，轻量消费方/单测
+    // require reservation 即被拖连）。cfOf 边界与 dispatcher 逐字对齐，改一处必须
+    // 同步另一处（test/dispatcher-test.js 有口径断言）
+    const cfOf = (s) => /(^|[-_])CF([-_]|$)/.test(String(s || '').toUpperCase());
     const materialMatch = (required, trayType) => {
       const a = String(required || '').trim().toUpperCase();
       const b = String(trayType || '').trim().toUpperCase();
       if (!a || !b) return false;
       if (a === b) return 'exact';
-      if (b.startsWith(a + '-') || a.startsWith(b + '-')) return 'family';
-      return false;
+      const isPrefixed = b.startsWith(a + '-') || a.startsWith(b + '-');
+      if (!isPrefixed) return false;
+      // v161：基材↔-CF 跨界=拒（P1S 打废实案）——PETG 件不能落 PETG-CF 槽
+      if (cfOf(a) !== cfOf(b)) return false;
+      return 'family';
     };
     const verdicts = targets.map((p) => {
       const st = states.find((s) => String(s.id) === String(p.id));
@@ -894,7 +900,16 @@ function precheckSlicedSubmission(input = {}) {
     const anyTrusted = verdicts.some((v) => v.ok !== null);
     if (anyTrusted && !verdicts.some((v) => v.ok === true)) {
       const missing = lists.map((f) => f.type).join('、');
-      errors.push(`同型号机（${targetNames}）机端料位没有本件所需耗材（${missing}）——请先上料，或用机端现有料型重新切片后再提交`);
+      // CF 互斥点明（2026-12-04 P1S 实案）：文件含 CF 与机端有料槽 CF 态相反 → 提示互斥
+      const fileCf = lists.some((f) => cfOf(f.type));
+      const trayCf = verdicts.some((v) => {
+        const st = states.find((s) => String(s.id) === String(v.p.id));
+        return Array.isArray(st && st.ams) && st.ams.some((t) => t.type && cfOf(t.type));
+      });
+      const cfHit = fileCf !== trayCf;
+      errors.push(
+        `同型号机（${targetNames}）机端料位没有本件所需耗材（${missing}）${cfHit ? '——碳纤维增强（CF）与普通基材参数互斥，不能混用' : ''}。请先上料，或用机端现有料型重新切片后再提交`
+      );
       return { blocked: true, errors, warnings, targets: targetNames };
     }
     if (!anyTrusted) warnings.push(`同型号机（${targetNames}）状态失联，耗材初审跳过——以审批与分发时刻实况为准`);

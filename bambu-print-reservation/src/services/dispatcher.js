@@ -203,7 +203,7 @@ function autoMapEntry(f, trays, prefColorHex = null) {
   const want = String((f && f.type) || '').trim().toUpperCase();
   if (!want) {
     // v102「跨耗材不许瞎配」+ v142（曼波令「老是分发到左喷嘴卡死」）：材料未知时不再
-    // 回落默认槽（可能空槽/跨材料/左喷嘴外挂）——直接抛错转人工，宁可人审不可打废
+    // 回落默认槽（可能空槽/跨材料/左喷嘴外挂）——直接抛错，宁可人审不可打废
     throw new Error('文件用料材料未知——无法自动映射供料槽（转人工核对）');
   }
   const target = prefColorHex || (f && f.colorHex ? String(f.colorHex).replace('#', '').toUpperCase() : null);
@@ -220,8 +220,11 @@ function autoMapEntry(f, trays, prefColorHex = null) {
   let hit = pick('exact') || pick('family');
   if (!hit) {
     // v142（左喷嘴卡死实案）：无同材料槽不再回落默认槽（AMS0·0 可能空/跨材料/喷嘴错侧）
-    // ——抛错走「分发失败转人工」，轨迹会写明缺料原因
-    throw new Error(`文件用料「${(f && f.type) || '未知'}」在本机 AMS 无同材料有料槽——转人工核对供料`);
+    // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：材料不匹配=确定性
+    // 拒收（rejection=true → humanTerminateTask 终局，不滞留队列不烧重试不进放弃池）
+    const rejErr = new Error(`文件用料「${(f && f.type) || '未知'}」与本机 AMS 料位不匹配（无同材料有料槽，CF 与基材互斥）——拒收`);
+    rejErr.rejection = true;
+    throw rejErr;
   }
   const level = prefColorHex
     ? (hit.dist <= config.dispatch.colorDistanceThreshold ? 'user-exact' : 'user-downgrade')
@@ -1646,14 +1649,16 @@ class Dispatcher {
         const wantType = (Array.isArray(task.filaments) && task.filaments[fi] && task.filaments[fi].type)
           || task.materialType;
         if (wantType && materialMatch(wantType, tray.type) === false) {
-          console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——滞留等待人工核对换料`);
-          announce(
-            `换料核对 ${task.recordId}`,
-            require('../feishu/bot').buildTextCard(
-              `⚠️ ${task.applicationNo} 指定 ${named.name}·${pt.slot}，但槽内现为 ${tray.type}，文件要的是「${wantType}」——已滞留不派，请核对换料或改派。`
-            ),
-            (err) => console.error('[分发] 换料核对播报失败:', err.message)
-          );
+          // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：审批指定槽料型
+          // 与文件用料不符=确定性拒收——不再滞留等人工换料，按取消收尾（v146 同款
+          // 残件闸语义：换料后重新提交，闸随板面干净自动放行）
+          console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——拒收（材料不匹配）`);
+          const taskObj = this.queue.find((t) => t.recordId === task.recordId) || task;
+          this.humanTerminateTask(taskObj, named, {
+            noteText: `❌ 材料不匹配拒收：审批指定槽 ${pt.slot} 现为 ${tray.type}，与文件用料「${wantType}」不符（CF 与基材互斥）——系统直接拒收不滞留`,
+            dmText: `❌ 你的打印单被系统拒收：指定槽位（${pt.slot}）内材料为 ${tray.type}，与文件要求的「${wantType}」不匹配——碳纤维增强（CF）与普通基材参数互斥不能混用。请确认机端装料后重新提交（提交口会实时初审料位）`,
+            gateReason: `材料不匹配拒收：${String(wantType).slice(0, 30)}`,
+          }).catch((err) => console.error('[分发] 材料拒收收尾失败:', err.message));
           return null;
         }
       }
@@ -1972,6 +1977,20 @@ class Dispatcher {
         this.printing.delete(printer.id);
         return;
       }
+      // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：材料不匹配（v161 CF
+      // 互斥闸/autoMapEntry 无同料槽）=确定性拒收——按取消收尾（落已取消+DM 申请人
+      // 改材料重提+残件闸），不滞留队列不烧重试不进放弃池。与 noRetry（放弃池路径）
+      // 分野：拒收是「这单不可能对」，放弃池是「等条件恢复重试」——材料错的单没有
+      // 「条件恢复」可言，机端换料后该单的用料映射还是错的，必须重新提交过初审。
+      if (err.rejection) {
+        console.warn(`[分发] ❌ 材料不匹配拒收：${task.recordId}（${err.message}）——按取消收尾，不重排不进放弃池`);
+        await this.humanTerminateTask(task, printer, {
+          noteText: `❌ 材料不匹配拒收：${err.message}——系统直接取消（CF 与基材互斥，换料后请重新提交）`,
+          dmText: `❌ 你的打印单被系统拒收：${err.message}。机端当前装料与文件要求不匹配（碳纤维增强与普通基材参数互斥）——请确认机端装料或回切片软件改材料后重新提交，提交口会实时初审料位`,
+          gateReason: `材料不匹配拒收：${String(err.message).slice(0, 40)}`,
+        }).catch((e) => console.error('[分发] 材料拒收收尾失败:', e.message));
+        return;
+      }
       // v129b 闪铸 Web 服务半死熔断（曼波令「程序架构设计问题」实案 R20261122-005）：
       // terminated=8080 RST 指纹（A5P 固件挂死）——确定性失败，重试必败。首轮即熔断
       // 转放弃池+播报，不烧 3 次重试；恢复（断电重启）后人工从放弃池恢复
@@ -2216,7 +2235,10 @@ class Dispatcher {
     const noteText = opts.noteText || '已被人工取消（打印机屏幕或控制台）——系统不自动重发（如需继续请「复刻」该单）';
     const dmText = opts.dmText || '⏹ 你的打印单已被人工停止（打印机屏幕或控制台）——系统不自动重发；如需继续，请在预约页面用「复刻」重新提交';
     const gateReason = opts.gateReason || '人工取消';
-    if (this.printing.get(printer.id) !== task) return;
+    // v161b：printing 守卫改为可放行——分发期拒收（材料不匹配）时任务还没进 printing
+    // map（autoMapEntry 在 uploadFile 前/后抛错），但必须完成「置已取消+DM+残件闸」收尾；
+    // 打印期取消（屏幕/熔断）时任务在 printing，原守卫继续生效防双收尾
+    if (this.printing.get(printer.id) && this.printing.get(printer.id) !== task) return; // 机器上是别的任务——不是本任务的收尾
     this.printing.delete(printer.id);
     printerManager.updateState(printer.id, { activeTask: null });
     // v146（曼波裁决「失败/取消也走视觉模块」）：人工取消收尾挂闸——板上常有半成品

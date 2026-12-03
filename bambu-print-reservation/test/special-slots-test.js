@@ -60,8 +60,10 @@ check('分发自动映射：特种槽被排除——普通槽照选', () => {
   specialSlotsStore.set('H2D', []);
 });
 
-check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错转人工（宁可人审不可打废）', () => {
+check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错拒收（v161b：不瞎回落也不滞留）', () => {
   specialSlotsStore.set('H2D', ['AMS 0·槽1', 'AMS 0·槽2']);
+  // v161b 语义升级：材料维度无可用槽=确定性拒收（rejection→取消收尾），
+  // 旧文案「转人工核对」随曼波令「不要人工，直接拒收」退役
   assert.throws(() => buildAmsMapping(
     { color: '', materialExclude: [] },
     { name: 'H2D', ams: [
@@ -69,7 +71,7 @@ check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错转人工（�
       { slot: 'AMS 0·槽2', type: 'PETG', colorHex: '00FF00', amsId: 0, trayId: 2 },
     ] },
     { filaments: [{ type: 'PETG', colorHex: '00FF00' }] },
-  ), /无同材料有料槽——转人工/, '全隔离不再瞎回落默认槽（可能空槽/跨材料/左喷嘴外挂）');
+  ), /料位不匹配（无同材料有料槽/, '全隔离不再瞎回落默认槽（可能空槽/跨材料/左喷嘴外挂）——拒收不滞留');
   specialSlotsStore.set('H2D', []);
   // v142 外挂盘排除：左喷嘴外挂（external:true amsId 254）绝不进自动映射——
   // 林心怡实案（PLA 黑件色距最近命中外挂左盘→左喷嘴→外挂无料卡死）

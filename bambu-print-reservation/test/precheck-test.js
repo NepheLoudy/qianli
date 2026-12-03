@@ -72,12 +72,35 @@ async function main() {
     assert.strictEqual(v.errors.length, 0);
   }]);
 
-  checks.push(['家族软匹配：PLA-CF 用料对 PLA 料位按 family 放行', async () => {
+  // v161（P1S 打废实案 2026-12-04）：CF 与基材互斥——初审本地 materialMatch 同步 cfOf 闸
+  // 旧断言「PLA-CF 对 PLA 料位 family 放行」随事故语义反转：这正是放 PETG 件进 CF 槽的同款缺口
+  checks.push(['v161 CF 互斥：PLA-CF 用料对普通 PLA 料位必须拦（事故根因场景反转）', async () => {
     const v = precheckSlicedSubmission({
       machineModel: 'A1 mini', filaments: [{ type: 'PLA-CF' }],
       printers: [printers[0]], apiStates: [a1Online],
     });
-    assert.strictEqual(v.blocked, false, 'family 级放行（与分发映射同口径）');
+    assert.strictEqual(v.blocked, true, 'CF 需求对普通 PLA 槽必须拦（cfOf 边界）');
+    assert.ok(/没有本件所需耗材/.test(v.errors[0]));
+  }]);
+
+  checks.push(['v161 CF 互斥：PETG 用料对 PETG-CF 料位必须拦并点明互斥语义', async () => {
+    const v = precheckSlicedSubmission({
+      machineModel: 'A1 mini', filaments: [{ type: 'PETG' }],
+      printers: [printers[0]],
+      apiStates: [{ id: '1', stateStale: false, ams: [{ slot: 'AMS 0·槽1', type: 'PETG-CF', amsId: 0, trayId: 1 }] }],
+    });
+    assert.strictEqual(v.blocked, true, 'CF 槽喂普通 PETG 件必须拦（P1S 实案）');
+    assert.ok(/没有本件所需耗材/.test(v.errors[0]));
+    assert.ok(/CF/.test(v.errors[0]), '应点明 CF 互斥语义');
+  }]);
+
+  checks.push(['v161 CF 同 CF：PETG-CF 用料对 PETG-CF 料位放行', async () => {
+    const v = precheckSlicedSubmission({
+      machineModel: 'A1 mini', filaments: [{ type: 'PETG-CF' }],
+      printers: [printers[0]],
+      apiStates: [{ id: '1', stateStale: false, ams: [{ slot: 'AMS 0·槽1', type: 'PETG-CF', amsId: 0, trayId: 1 }] }],
+    });
+    assert.strictEqual(v.blocked, false, 'CF 对 CF 同料型放行');
   }]);
 
   checks.push(['状态失联：耗材初审降级为警告不误杀', async () => {
