@@ -195,6 +195,20 @@ check('v119 回归（H2D 007 实案）：FAILED 挂态同型号机 → 排队等
   assert.strictEqual(stuck.name, 'H2D', 'FAILED 挂态同型号机必须入选排队');
 });
 
+check('v159h 回归（高阳洋 R004/R005 实案）：暂停态（断料等续料）同型号机 → 排队等待续料恢复，不转人工', () => {
+  // C5P 大符断料暂停（等人工续料），高阳洋同型号新单提交——应排队接上而非转人工。
+  // v159h 前 busySame 只认 打印中/FAILED 挂态，暂停态漏出 → 同型号机「不存在」误报。
+  const paused = chooseMachineForSliced(
+    'Flashforge Creator 5 Pro',
+    [
+      { name: 'H2D', model: 'H2D', state: 'ready' },
+      { name: 'C5P', model: 'Creator 5 Pro', state: 'busy' }, // 暂停态（候选并入 busySame；生产登记 model=Creator 5 Pro）
+    ],
+    [],
+  );
+  assert.strictEqual(paused.name, 'C5P', '暂停态同型号机必须入选排队（v159h 口子）');
+});
+
 check('v123 回归锚（审查 P0）：calibratedEta 必须有定义——排队池 ETA 不再 ReferenceError', () => {
   const approve = fs.readFileSync(path.join(__dirname, '../public/approve.html'), 'utf8');
   assert.ok(/const calibratedEta = \(printerName, mins\)/.test(approve), 'calibratedEta 函数定义必须存在（v121 遗漏实案）');

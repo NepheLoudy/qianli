@@ -155,11 +155,17 @@ class ReservationService {
       // 存储坏着排队没意义）。candidateState：ready=空闲无闸 / held=空闲持闸 / busy=打印中
       // v119 补口子（曼波令「口子补上」，H2D R20261119-007 实案）：FAILED 挂态机（指令
       // 免疫需断电重启）同型号唯一时转人工了——并入忙机排队，重启恢复后滞留匹配自动开打
+      // v159h 补口子（高阳洋 R004/R005 实案：C5P 大符断料暂停，同型号新单转人工卡审批池
+      // 被取消）：**暂停态也参与忙机排队**——断料暂停在等人工续料，续料后恢复打印，
+      // 排队单接上即可；此前暂停态既不进 cand 也不进 busySame → 同型号机「不存在」误报。
+      // 注意排除持闸/熔断/失联（失联机的暂停态不可信，等恢复后再算）。
       const busySame = apiStates.filter((p) => p.autoDispatch
         && (p.status === '打印中'
+          || p.status === '暂停' // v159h：断料/堵料暂停=等人工续料，续后恢复——可排队
           || (p.status === '故障' && String(p.gcodeState || '').toUpperCase() === 'FAILED' && !p.stateStale)
           || extBusyHas(p.id)) // v131b（核查次级）：externalBusy 在册但 status 矧空闲的窗口也按忙机排队（防唯一同型号机转人工）
-        && !storageHoldHas(p.id));
+        && !storageHoldHas(p.id)
+        && !p.stateStale); // v159h：失联机的暂停/故障态不可信（旧报文），不参与排队
       const candStateOf = (p) => {
         if (holdHas(p.id)) return 'held';
         if (extBusyHas(p.id)) return 'busy'; // v131：机端直打占用=busy 排队

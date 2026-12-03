@@ -475,6 +475,13 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   const dEdge = +(cur.edge - base.feats.edge).toFixed(2);
   // 亮暗拆独立通道（v133d 校准）：max(bright,dark) 会让「基准的暗背景」与「当前的亮件」
   // 互相抵消（合成图实证 dBlob +2.52 漏检 24% 白件）——分通道差分互不淹没
+  // v159g（曼波令「曝光问题能不能通过迭代视觉方案解决，效果太差了」——H2D 12-03 实案链：
+  // 全帧 bright/dark 占比特征被昼夜环境光改写 → v159f 弃用后只剩 edge 单通道，判定变弱）：
+  // **块级自适应阈值**——把全帧「单一中位±45」换成板面 ROI 内 4x4 分块、每块独立中位
+  // 算亮暗占比。局部光照差异（昼夜渐变/灯光偏侧/反光斑）被块级自适应吸收；件出现的块内
+  // bright 骤增依然锐利。判定统计量从「占比差」换「超阈块计数」（|dBright|>10 或 |dDark|>10
+  // 的块数，阈值 env 可调）——实验实证（H2D 三帧真机照）：有件 6 超阈块 vs 空板 2 块，可分。
+  const blockDiff = await blockAnomalyDiff(base.feats, printerName, jpegPath, medianRatio);
   const dBright = +(curNorm.bright - base.feats.bright).toFixed(2);
   const dDark = +(curNorm.dark - base.feats.dark).toFixed(2);
   const dAnomaly = +Math.max(dBright, dDark).toFixed(2);
@@ -482,6 +489,9 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   const occBlob = Number(process.env.VISUAL_D_BLOB_OCC || 6);
   const empEdge = Number(process.env.VISUAL_D_EDGE_EMPTY || 2.5);
   const empBlob = Number(process.env.VISUAL_D_BLOB_EMPTY || 3);
+  // v159g 块级通道阈值：超阈块计数 ≥3 判有件信号；≤1 判空信号；2=灰（env 可调）
+  const blockOcc = Number(process.env.VISUAL_BLOCK_OCC || 3);
+  const blockEmp = Number(process.env.VISUAL_BLOCK_EMP || 1);
   let empty = null;
   // v159c 曝光态漂移防线（H2D 12-02 14:36 实案）：median 差超阈=两帧不同曝光态。
   // v159e 起防线对【归一化后】的 median 差判定——正常亮度差（昼夜/灯光微变）被
@@ -503,9 +513,8 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   // v159f（H2D 12-03 08:00 实案）：median 归一化对 bright/dark【比例特征】无效——
   // 它们是「超阈像素占比」，亮度≠对比度线性缩放；且 H2D 梯形带（42-98%H）混入背景，
   // 昼夜环境光直接改写 bright/dark（白天背景高光像素大量入带，归一化后仍 dBright+12）。
-  // 正解：亮度敏感通道（bright/dark）在两帧 median 不一致时【降权弃用】，只信 edge
-  // （Sobel 结构信号，与均匀亮度无关）；median 一致时三通道全权。edge 判据不变
-  // （occ 4/emp 2.5），bright/dark 仅在 median 差 ≤ 8 时参与判定。
+  // v159g 起全帧 bright/dark 判定权移交块级超阈块计数（blockDiff）；全帧值仅记录不再参与判定。
+  // edge 通道保留全帧判定（结构信号，跨光照稳定）。
   const medianAligned = Math.abs(cur.median - base.feats.median) <= 8;
   const dEdgeEff = dEdge;
   const dBrightEff = medianAligned ? dBright : 0;
@@ -515,29 +524,31 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   // v134 曼波令「视觉主动放行是主力，程序自己处理」：判空但像素大变（>8%）=板位漂移
   // 或盲区异物——降级为「保守放行」：empty=true 但标 cautious，调用方首拍后需要二连
   // 确认（自动轮询天然做二连），不做仅凭此帧的摘闸。日志保留。
-  const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlob || dDarkEff >= occBlob;
-  const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlob && dDarkEff <= empBlob;
+  // v159g 判定矩阵（构图一致性门控版）：
+  //   pixelDiff ≤15%（构图一致）：edge + 块级超阈块计数 双通道全权——
+  //     跨帧块阈值已按整帧亮度比归一，光照差被吸收，件出现的块内偏离锐利。
+  //   pixelDiff >15%（构图大变——板位移动/换件/取件必然发生）：块级通道与全帧
+  //     bright/dark 一并弃用（块内容对不上号，跨帧阈值会爆——板高位锚实案），
+  //     退回 edge 单通道 + cautious（v159b 双向判定）——fail-closed，二连确认防误判。
+  const compositionStable = pixelDiff != null && pixelDiff <= 15;
+  const blockEff = compositionStable ? blockDiff.hotBlocks : 0;
+  const occupiedHit = dEdgeEff >= occEdge || blockEff >= blockOcc;
+  const emptyOk = dEdgeEff <= empEdge && blockEff <= blockEmp;
   let cautious = false;
   if (occupiedHit) {
     empty = false;
   } else if (emptyOk) {
     empty = true;
-    // v138b（P1S 实测校准）：cautious 收窄为「像素大变 + 特征边缘漂移」双条件——
-    // 单凭像素 >8% 会把低位板反光/LED 闪烁的真空板卡死在二连里（P1S 实测：特征差分
-    // 全零（边缘+0/亮块-1/暗块+0）但像素 7-9% 抖动，cautious 连拦三轮不放行）。
-    // 像素 diff 受光照/视角影响本就是噪声主导（板位漂移时 20%+），特征边缘才是结构信号：
-    // dEdge > 1.5（空板阈值 2.5 的六成）+ 像素 >15% 才值得二连复核
-    // v159b（H2D 12-02 撞板实案）：补【负方向】边缘漂移——dEdge < -1.5 且像素 >15%
-    // 同样是构图剧变（升板后板面大量入画 vs 低位板基准只露一条边），6 帧 dEdge 全
-    // -2~-4 + pixel 18-30% 假空放行了填充件（曼波机端拦停）。两个方向都该 cautious：
-    // 「边缘漂移」的语义是【当前与基准的结构差异大】，不分增减。
-    if (pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5) {
+    // v159b（H2D 12-02 撞板实案）：构图大变（像素>15%）= 块级通道已弃用，edge 单通道
+    // 判定可信度下降 → 必 cautious（二连确认兜底）；构图稳定时块级通道已参与判定，
+    // 正常判空无需 cautious。
+    if (!compositionStable) {
       cautious = true;
-      console.warn(`[视觉] ${printerName || '?'} 判空但像素 ${pixelDiff}%+边缘漂移 ${dEdge}——cautious（二连确认要求）`);
+      console.warn(`[视觉] ${printerName || '?'} 构图大变（像素 ${pixelDiff}%）——edge 单通道判定，cautious（二连确认要求）`);
     }
   }
-  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff };
-  const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/亮块${dBright >= 0 ? '+' : ''}${dBright}/暗块${dDark >= 0 ? '+' : ''}${dDark}`;
+  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff, blockDiff };
+  const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）`;
   const note = empty === true
     ? `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`
     : empty === false
@@ -548,9 +559,116 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   return { empty, features, note, cautious, lowBed }; // v158b：lowBed 补齐（升板协议判定链恢复）
 }
 
+/**
+ * v159g 块级异常差分（板面 ROI 内 4x4 分块）：
+ * 阈值参考 = 基准同块的中位（跨帧阈值）——块内中位自适应会「自噬」（大件占满块时
+ * 块中位被件同化，件相对块中位不再是异常——12-03 回放实证），必须用基准同块中位
+ * 作固定参考：cur 块内像素相对 base 块中位 ±45 的偏离计数，逐块差分。
+ * 返回超阈块计数与明细（调试可见）。
+ */
+const _blockCache = new Map(); // printerName → {mtime, blocks}
+async function blockAnomalyDiff(baseFeats, printerName, jpegPath, medianRatio = 1) {
+  const Jimp = require('jimp');
+  const GX = 4, GY = 4, ANOM = Number(process.env.VISUAL_BLOCK_ANOM || 10);
+  const blockOf = async (file) => {
+    const img = await Jimp.read(file);
+    if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+    const W = img.bitmap.width, H = img.bitmap.height, data = img.bitmap.data;
+    const gray = new Float32Array(W * H);
+    for (let i = 0, p = 0; p < W * H; i += 4, p++) gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+    const yTop = Math.floor(H * 0.42), yBot = Math.min(H - 2, Math.floor(H * 0.98));
+    const bright = new Float32Array(GX * GY), dark = new Float32Array(GX * GY), medians = new Float32Array(GX * GY);
+    const yRange = yBot - yTop;
+    for (let gy = 0; gy < GY; gy++) {
+      const y0 = yTop + Math.floor(yRange * gy / GY), y1 = yTop + Math.floor(yRange * (gy + 1) / GY);
+      for (let gx = 0; gx < GX; gx++) {
+        const x0 = Math.floor(W * (0.15 + 0.7 * gx / GX)), x1 = Math.floor(W * (0.15 + 0.7 * (gx + 1) / GX));
+        const vals = [];
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) vals.push(gray[y * W + x]);
+        vals.sort((a, b) => a - b);
+        const med = vals[Math.floor(vals.length / 2)] || 0;
+        medians[gy * GX + gx] = med;
+        if (arguments[2] !== 'mediansOnly') {
+          let b = 0, d = 0, n = 0;
+          for (const g of vals) { if (g > med + 45) b++; if (g < med - 45) d++; n++; }
+          bright[gy * GX + gx] = n ? (100 * b) / n : 0;
+          dark[gy * GX + gx] = n ? (100 * d) / n : 0;
+        }
+      }
+    }
+    return { bright: Array.from(bright), dark: Array.from(dark), medians: Array.from(medians) };
+  };
+  // 基准照块特征（mtime 缓存——基准更新自动重算）；基准只取块中位作阈值参考
+  const baseFile = baselinePath(printerName);
+  let baseBlocks = null;
+  if (printerName && fs.existsSync(baseFile)) {
+    let mtime = 0;
+    try { mtime = fs.statSync(baseFile).mtimeMs; } catch { mtime = 0; }
+    const hit = _blockCache.get(printerName);
+    if (hit && hit.mtime === mtime) baseBlocks = hit.blocks;
+    else {
+      try {
+        const img = await Jimp.read(baseFile);
+        if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+        const W = img.bitmap.width, H = img.bitmap.height, data = img.bitmap.data;
+        const gray = new Float32Array(W * H);
+        for (let i = 0, p = 0; p < W * H; i += 4, p++) gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+        const yTop = Math.floor(H * 0.42), yBot = Math.min(H - 2, Math.floor(H * 0.98));
+        const medians = new Float32Array(GX * GY);
+        const yRange = yBot - yTop;
+        for (let gy = 0; gy < GY; gy++) {
+          const y0 = yTop + Math.floor(yRange * gy / GY), y1 = yTop + Math.floor(yRange * (gy + 1) / GY);
+          for (let gx = 0; gx < GX; gx++) {
+            const x0 = Math.floor(W * (0.15 + 0.7 * gx / GX)), x1 = Math.floor(W * (0.15 + 0.7 * (gx + 1) / GX));
+            const vals = [];
+            for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) vals.push(gray[y * W + x]);
+            vals.sort((a, b) => a - b);
+            medians[gy * GX + gx] = vals[Math.floor(vals.length / 2)] || 0;
+          }
+        }
+        baseBlocks = { medians: Array.from(medians) };
+        _blockCache.set(printerName, { mtime, blocks: baseBlocks });
+      } catch { baseBlocks = null; }
+    }
+  }
+  if (!baseBlocks) return { hotBlocks: 0, blocks: [], available: false };
+  // 当前帧：按基准同块中位 ±45 计偏离占比（跨帧阈值，防自噬）
+  const img = await Jimp.read(jpegPath);
+  if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+  const W = img.bitmap.width, H = img.bitmap.height, data = img.bitmap.data;
+  const gray = new Float32Array(W * H);
+  for (let i = 0, p = 0; p < W * H; i += 4, p++) gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+  const yTop = Math.floor(H * 0.42), yBot = Math.min(H - 2, Math.floor(H * 0.98));
+  const yRange = yBot - yTop;
+  let hotBlocks = 0;
+  const blocks = [];
+  for (let gy = 0; gy < GY; gy++) {
+    const y0 = yTop + Math.floor(yRange * gy / GY), y1 = yTop + Math.floor(yRange * (gy + 1) / GY);
+    for (let gx = 0; gx < GX; gx++) {
+      const i = gy * GX + gx;
+      // 跨帧阈值参考 = base 同块中位 × 整帧亮度比（v159e 归一化思想下沉到块级：
+      // 先吸收整帧亮度差，块级参考才可比；比例超界时 medianRatio=1 不缩放）
+      const refMed = (baseBlocks.medians[i] || 0) * medianRatio;
+      const x0 = Math.floor(W * (0.15 + 0.7 * gx / GX)), x1 = Math.floor(W * (0.15 + 0.7 * (gx + 1) / GX));
+      let b = 0, d = 0, n = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const g = gray[y * W + x];
+        if (g > refMed + 45) b++;
+        else if (g < refMed - 45) d++;
+        n++;
+      }
+      const dB = n ? +((100 * b) / n).toFixed(2) : 0;
+      const dD = n ? +((100 * d) / n).toFixed(2) : 0;
+      const hot = dB > ANOM || dD > ANOM;
+      if (hot) hotBlocks++;
+      blocks.push({ i, dB, dD, hot });
+    }
+  }
+  return { hotBlocks, blocks, available: true };
+}
+
 /** 特征样本落盘（v133 拟合数据集，JSONL per printer） */
-function _logFeatures(printerName, features, empty) {
-  try {
+function _logFeatures(printerName, features, empty) {  try {
     const dir = process.env.VISUAL_SAMPLES_DIR || path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_samples');
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, `${printerName}.features.jsonl`), JSON.stringify({
