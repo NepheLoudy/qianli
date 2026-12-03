@@ -525,26 +525,31 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   // 或盲区异物——降级为「保守放行」：empty=true 但标 cautious，调用方首拍后需要二连
   // 确认（自动轮询天然做二连），不做仅凭此帧的摘闸。日志保留。
   // v159g 判定矩阵（构图一致性门控版）：
-  //   pixelDiff ≤15%（构图一致）：edge + 块级超阈块计数 双通道全权——
-  //     跨帧块阈值已按整帧亮度比归一，光照差被吸收，件出现的块内偏离锐利。
-  //   pixelDiff >15%（构图大变——板位移动/换件/取件必然发生）：块级通道与全帧
-  //     bright/dark 一并弃用（块内容对不上号，跨帧阈值会爆——板高位锚实案），
-  //     退回 edge 单通道 + cautious（v159b 双向判定）——fail-closed，二连确认防误判。
+  // v160 修正（X1C 实案迭代）：bright/dark 通道【保留但阈值自适应】——
+  // 块间漂移（driftB/driftD，光照变化的幅度度量）按比例放大 occ/emp 阈值：
+  // 光照稳定（漂移<3）=原阈值；光照变化大（漂移 20+）=阈值×(1+漂移/10)，
+  // 件信号（幅度远超光照底噪）仍可命中，光照误报被吸收。
+  // 块级 hotBlocks 计数不再直接参与 occupied（跨光照误报源头），仅作 cautious warn。
   const compositionStable = pixelDiff != null && pixelDiff <= 15;
-  const blockEff = compositionStable ? blockDiff.hotBlocks : 0;
-  const occupiedHit = dEdgeEff >= occEdge || blockEff >= blockOcc;
-  const emptyOk = dEdgeEff <= empEdge && blockEff <= blockEmp;
+  const blockWarn = compositionStable && blockDiff.hotBlocks >= blockOcc; // 仅警示
+  const adaptB = 1 + Math.min(2, Math.abs(blockDiff.driftB || 0) / 10);
+  const adaptD = 1 + Math.min(2, Math.abs(blockDiff.driftD || 0) / 10);
+  const occBlobEff = occBlob * (medianAligned ? 1 : 1) * adaptB;
+  const empBlobEff = empBlob * (medianAligned ? 1 : 1) * adaptB;
+  const dDarkBlobEff = occBlob * adaptD;
+  const dDarkEmpEff = empBlob * adaptD;
+  const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlobEff || dDarkEff >= dDarkBlobEff;
+  const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff;
   let cautious = false;
   if (occupiedHit) {
     empty = false;
   } else if (emptyOk) {
     empty = true;
-    // v159b（H2D 12-02 撞板实案）：构图大变（像素>15%）= 块级通道已弃用，edge 单通道
-    // 判定可信度下降 → 必 cautious（二连确认兜底）；构图稳定时块级通道已参与判定，
-    // 正常判空无需 cautious。
-    if (!compositionStable) {
+    // v159b/v159g：两类场景必 cautious——①构图大变（pixelDiff>15%，块级已弃用，
+    // edge 单通道可信度下降）②块级 warn（光照/反光的局部异常信号，人工二连把关）
+    if (!compositionStable || blockWarn) {
       cautious = true;
-      console.warn(`[视觉] ${printerName || '?'} 构图大变（像素 ${pixelDiff}%）——edge 单通道判定，cautious（二连确认要求）`);
+      console.warn(`[视觉] ${printerName || '?'} 判空但${!compositionStable ? `构图大变（像素 ${pixelDiff}%）` : `块级 warn（${blockDiff.hotBlocks} 块超阈，光照/反光疑似）`}——cautious（二连确认要求）`);
     }
   }
   const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff, blockDiff };
@@ -640,7 +645,6 @@ async function blockAnomalyDiff(baseFeats, printerName, jpegPath, medianRatio = 
   for (let i = 0, p = 0; p < W * H; i += 4, p++) gray[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
   const yTop = Math.floor(H * 0.42), yBot = Math.min(H - 2, Math.floor(H * 0.98));
   const yRange = yBot - yTop;
-  let hotBlocks = 0;
   const blocks = [];
   for (let gy = 0; gy < GY; gy++) {
     const y0 = yTop + Math.floor(yRange * gy / GY), y1 = yTop + Math.floor(yRange * (gy + 1) / GY);
@@ -659,12 +663,25 @@ async function blockAnomalyDiff(baseFeats, printerName, jpegPath, medianRatio = 
       }
       const dB = n ? +((100 * b) / n).toFixed(2) : 0;
       const dD = n ? +((100 * d) / n).toFixed(2) : 0;
-      const hot = dB > ANOM || dD > ANOM;
-      if (hot) hotBlocks++;
-      blocks.push({ i, dB, dD, hot });
+      blocks.push({ i, dB, dD, hot: false });
     }
   }
-  return { hotBlocks, blocks, available: true };
+  // v160 X1C 实案修正（曼波实拍：板空但 4 块 dDark +20~44 判有件）：**先去全局漂移**
+  // ——光照变化让全部块同向暴涨（median 差仅 3 但低尾分布变化剧烈，median 门控失效），
+  // 件的信号是【离群块】（只有件所在块暴涨）。修正：每块减去 16 块的中位漂移，
+  // 残差才是异物信号；|残差| > ANOM 才计 hot。
+  const dAll = blocks.map((b) => [b.dB, b.dD]);
+  const medOf = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)] || 0; };
+  const driftB = medOf(dAll.map((x) => x[0]));
+  const driftD = medOf(dAll.map((x) => x[1]));
+  let hotBlocks = 0;
+  for (const b of blocks) {
+    b.dB = +(b.dB - driftB).toFixed(2);
+    b.dD = +(b.dD - driftD).toFixed(2);
+    b.hot = Math.abs(b.dB) > ANOM || Math.abs(b.dD) > ANOM;
+    if (b.hot) hotBlocks++;
+  }
+  return { hotBlocks, blocks, available: true, driftB: +driftB.toFixed(2), driftD: +driftD.toFixed(2) };
 }
 
 /** 特征样本落盘（v133 拟合数据集，JSONL per printer） */
