@@ -176,7 +176,14 @@ class PrinterClient {
     const resp = await this.client.getMqttClient().sendCommand(JSON.stringify(payload), seqForSend, true);
     const r = (resp && (resp.print || resp.system)) || {};
     if (String(r.result || '').toUpperCase() === 'FAIL') {
-      throw new Error(`打印机拒绝命令（${r.command || '?'}）: ${r.reason || '未知原因'}`);
+      const reason = String(r.reason || '未知原因');
+      // v160d（H2D 12-03 实案：RUNNING 17% 切速度被拒 ERROR STATE）：固件异常残留态
+      // （与 FAILED/失联翻转同族）拒绝一切控制命令。ERROR STATE = 需要【屏幕确认清错】
+      // 或重启——不是本命令的问题，重试也没用。报错文案直说人话+可执行动作。
+      if (reason === 'ERROR STATE') {
+        throw new Error(`打印机内部错误状态（ERROR STATE）拒绝控制命令（${r.command || '?'}）——固件异常残留（打印可能还在继续），需要到打印机屏幕确认/清除错误后重试；如持续拒绝请重启打印机`);
+      }
+      throw new Error(`打印机拒绝命令（${r.command || '?'}）: ${reason}`);
     }
     return resp;
   }
