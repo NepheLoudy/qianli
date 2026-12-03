@@ -2421,6 +2421,34 @@ class Dispatcher {
         plaza.append({ event: '打印完成', title: `${task.applicationNo || task.recordId} @ ${state.name || printerId}（巡检补记）` });
         released = true;
       }
+      // v160 R3/R5（全量审查 C 线 P1 实锤）：打印中任务的两类「永久挂起」补出口——
+      // ①机器失联（stateStale）：单据「打印中」forever，无 DM 无闸（X1C 搬走实案的同款形态）；
+      // ②机器暂停（断料/堵料）超时无人处理：占坑+排队单陪等（C5P 断料夜间实案）。
+      // 两者都按「滞留升级」处理：先 DM+简报喊人（1h 节流×3 次），超 6h 仍无进展 →
+      // 按 FAILED 收尾重排（对齐 failTask：挂残件闸+申请人 DM），绝不无限占坑。
+      else if (state.stateStale || state.status === '暂停') {
+        const staleKey = `stale-printing-${printerId}`;
+        if (!this._stalePrintingRemind) this._stalePrintingRemind = new Map();
+        const first = this._stalePrintingRemind.get(staleKey);
+        const hoursGone = Math.round(ageMs / 3600000);
+        const remindCount = first ? first.count : 0;
+        if (!first) {
+          this._stalePrintingRemind.set(staleKey, { since: Date.now(), count: 1 });
+          console.warn(`[分发] ⏳ 滞留升级：${task.applicationNo || task.recordId} @ ${state.name || printerId} 打印中但机器${state.stateStale ? '失联' : '暂停'}——DM 申请人+简报喊人（6h 后按失败收尾重排）`);
+          require('./reservation').notifyApplicantDm(task.recordId,
+            `⏳ 你的打印单（${(task.fileName || '').slice(0, 30)}）在 ${state.name || printerId} 上出现异常：机器${state.stateStale ? '失联（长时间无状态报文，可能死机/断网）' : '暂停（断料/堵料等，需要人工续料）'}已 ${hoursGone}h——已通知管理员处理；机器恢复后自动继续，超 6h 无进展系统将按失败收尾重排`);
+          announce(`滞留升级 ${task.recordId}`, `打印中任务滞留：${state.name || printerId} ${state.stateStale ? '失联' : '暂停'} ${hoursGone}h——需要现场处理（重启/续料），6h 后任务将按失败收尾重排`, (err) => console.error('[分发] 滞留升级简报失败:', err.message));
+        } else if (Date.now() - first.since > 6 * 3600000) {
+          console.warn(`[分发] ⏳ 滞留超 6h：${task.applicationNo || task.recordId} @ ${state.name || printerId}——按失败收尾重排（残件闸保护）`);
+          this._stalePrintingRemind.delete(staleKey);
+          this.failTask(task, printer, `滞留超 6h（机器${state.stateStale ? '失联' : '暂停'}无人处理）——自动收尾重排`);
+          released = true;
+        } else if (Date.now() - first.since > 60 * 60 * 1000 * (remindCount + 1) && remindCount < 3) {
+          first.count = remindCount + 1; // 每小时重催一次（×3）
+          require('./reservation').notifyApplicantDm(task.recordId,
+            `⏳ 提醒（第 ${first.count}/3 次）：你的打印单在 ${state.name || printerId} 上${state.stateStale ? '失联' : '暂停'}已 ${hoursGone}h——仍需现场处理，超 6h 将按失败收尾重排`);
+        }
+      }
     }
     // 收尾必须落盘（2026-09-17）：不落盘则崩溃后幽灵 printing 从状态文件复活，重复补发完成卡；
     // 释放出的打印机立即补一轮匹配让队列任务顶上（matching 串行闸防重入，幂等）
@@ -3380,7 +3408,27 @@ class Dispatcher {
       const st = printerManager.getApiStates().find((p) => String(p.id) === String(pid));
       let sdOK = false;
       try { sdOK = st && st.raw?.print?.sdcard === true; } catch { /* 缺报文视为未恢复 */ }
-      if (!sdOK) continue;
+      if (!sdOK) {
+        // v160 R4（全量审查 C 线 P1 实案：X1C U盘熔断 3 天无人插回，滞留单静默零提醒）：
+        // 熔断滞留超 2h 升级提醒（申请人 DM+简报），4h 节流重催——不再「一次播报后沉默」
+        const hangMs = Date.now() - (info.at || Date.now());
+        if (hangMs > 2 * 3600000) {
+          const key = `storage-${pid}`;
+          if (!this._storageRemind) this._storageRemind = new Map();
+          const last = this._storageRemind.get(key) || 0;
+          if (Date.now() - last > 4 * 3600000) {
+            this._storageRemind.set(key, Date.now());
+            const name = (st && st.name) || `printer=${pid}`;
+            console.warn(`[分发] ⏳ 存储熔断滞留升级：${name} sdcard 挂起 ${Math.round(hangMs / 3600000)}h——滞留单需要人插回 U 盘或改派`);
+            plaza.append({ event: '熔断滞留', title: `⏳ ${name} 存储熔断已 ${Math.round(hangMs / 3600000)}h——需要人插回 U 盘/重启机器，滞留单等待中` });
+            if (info.recordId) {
+              require('./reservation').notifyApplicantDm(info.recordId,
+                `⏳ 你的打印单滞留：${name} 的存储（U 盘）掉挂载已 ${Math.round(hangMs / 3600000)}h 无人处理——请现场插回 U 盘或重启机器恢复；也可联系管理员改派其它机器`);
+            }
+          }
+        }
+        continue;
+      }
       this.storageHold.delete(pid);
       this.trigger('queue-sweep'); // 解除即补一轮匹配——熔断期间滞留的任务自动继续
       const name = (st && st.name) || `printer=${pid}`;

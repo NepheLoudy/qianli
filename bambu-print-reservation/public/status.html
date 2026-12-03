@@ -223,9 +223,15 @@ function applyRole() {
 }
 
 async function loadMe() {
-  const res = await fetch('/api/auth/me');
-  if (res.ok) { ME = await res.json(); applyRole(); return true; }
-  return false;
+  try {
+    const res = await fetch('/api/auth/me');
+    if (res.ok) { ME = await res.json(); applyRole(); return true; }
+    return false;
+  } catch (err) {
+    // v160 F9（E 线 P0 实案：服务重启/断网时 fetch reject 未捕获——init 整页白屏无提示）
+    console.warn('[loadMe] 网络异常:', err.message);
+    throw err; // 交由 init 的兜底渲染横幅
+  }
 }
 
 async function doLogin() {
@@ -1279,8 +1285,17 @@ function closeH264Stream(id) {
 
 // ---------- 启动 ----------
 (async function init() {
-  if (await loadMe()) enter();
-  else $('loginBox').style.display = 'block';
+  try {
+    if (await loadMe()) { enter(); return; }
+    $('loginBox').style.display = 'block';
+  } catch (err) {
+    // v160 F9：服务不可达——渲染重试横幅而非白屏
+    const bar = document.createElement('div');
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#b71c1c;color:#fff;padding:10px 16px;font-size:14px';
+    bar.textContent = '⚠️ 服务暂时不可达，正在自动重试…';
+    document.body.appendChild(bar);
+    setTimeout(() => location.reload(), 5000); // 5s 自动重试
+  }
 })();
 </script>
 </body>

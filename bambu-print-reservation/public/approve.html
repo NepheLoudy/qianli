@@ -1244,7 +1244,17 @@ document.addEventListener('keydown', (e) => {
 });
 // ---------- 启动（v76：loadMe 与首屏数据并行——原串行 await 链每环抖动叠加） ----------
 (async () => {
-  await loadMe();
+  try {
+    await loadMe();
+  } catch (err) {
+    // v160 F9：服务不可达——渲染重试横幅而非白屏
+    const bar = document.createElement('div');
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#b71c1c;color:#fff;padding:10px 16px;font-size:14px';
+    bar.textContent = '⚠️ 服务暂时不可达，正在自动重试…';
+    document.body.appendChild(bar);
+    setTimeout(() => location.reload(), 5000);
+    return;
+  }
   renderIdentity();
   if (isReviewer()) { enter(); loadOverview(); } // v91：总览首屏即拉（loadAll 维持原轮询时序，首拉仍由 enter 的轮询接管）
   else if (ME) renderIdentity();

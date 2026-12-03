@@ -1757,9 +1757,12 @@ async function loadGivenUp() {
   if (!res.ok) { $('givenUpBar').innerHTML = ''; return; }
   const data = await res.json();
   renderQueueBar(data.queue, data.printing); // 队列明细+ETA 条（全员）
+  // v160 F7（E 线 P0 实案：GIVEN_UP_IDS 填充被 isReviewer 分支提前 return 跳过——member
+  // 永远看不到自己单上的「分发失败·放弃池」死因标红，看就是「排队中但永远不动」）：
+  // 填充移到 reviewer 分支之前（数据后端本就全员返回），黄条按钮仍 reviewer 专属。
+  GIVEN_UP_IDS = new Set((data.givenUp || []).map((g) => g.recordId));
   if (!isReviewer()) { $('givenUpBar').innerHTML = ''; return; }
   const given = data.givenUp || [];
-  GIVEN_UP_IDS = new Set(given.map((g) => g.recordId));
   if (!given.length) { $('givenUpBar').innerHTML = ''; return; }
   $('givenUpBar').innerHTML = `<div class="warnbar">⚠️ <b>${given.length}</b> 单自动重试耗尽待人工恢复：` +
     given.map(g => `#${esc(g.recordId)} ${esc(g.fileName || '')}（${g.error ? '原因：' + esc(g.error) + '；' : ''}<button class="mini" onclick="recoverGivenUp('${g.recordId}')">指定打印机恢复</button><button class="mini" onclick="dismissGivenUp('${g.recordId}')" title="不要了：移出放弃池，预约单落「已取消」">丢弃</button>`).join('　') + `</div>`;
