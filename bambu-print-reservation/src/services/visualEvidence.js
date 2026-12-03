@@ -500,13 +500,23 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       note: `曝光态漂移（基准中位 ${base.feats.median} vs 当前 ${cur.median}，归一化后差 ${dMedian} 仍超 ${expShiftLimit}）——非简单亮度差，特征差分不可信，转人工/重采`,
     };
   }
+  // v159f（H2D 12-03 08:00 实案）：median 归一化对 bright/dark【比例特征】无效——
+  // 它们是「超阈像素占比」，亮度≠对比度线性缩放；且 H2D 梯形带（42-98%H）混入背景，
+  // 昼夜环境光直接改写 bright/dark（白天背景高光像素大量入带，归一化后仍 dBright+12）。
+  // 正解：亮度敏感通道（bright/dark）在两帧 median 不一致时【降权弃用】，只信 edge
+  // （Sobel 结构信号，与均匀亮度无关）；median 一致时三通道全权。edge 判据不变
+  // （occ 4/emp 2.5），bright/dark 仅在 median 差 ≤ 8 时参与判定。
+  const medianAligned = Math.abs(cur.median - base.feats.median) <= 8;
+  const dEdgeEff = dEdge;
+  const dBrightEff = medianAligned ? dBright : 0;
+  const dDarkEff = medianAligned ? dDark : 0;
   // v133c 校准（合成图+真机双验证）：像素 diff 在板高度变化下全图错位爆炸（板低位→高位
   // 实测 23.7%），**拿掉触发权**——特征差分是唯一主判据（板还是那块板，特征统计稳定）。
   // v134 曼波令「视觉主动放行是主力，程序自己处理」：判空但像素大变（>8%）=板位漂移
   // 或盲区异物——降级为「保守放行」：empty=true 但标 cautious，调用方首拍后需要二连
   // 确认（自动轮询天然做二连），不做仅凭此帧的摘闸。日志保留。
-  const occupiedHit = dEdge >= occEdge || dBright >= occBlob || dDark >= occBlob;
-  const emptyOk = dEdge <= empEdge && dBright <= empBlob && dDark <= empBlob;
+  const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlob || dDarkEff >= occBlob;
+  const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlob && dDarkEff <= empBlob;
   let cautious = false;
   if (occupiedHit) {
     empty = false;
