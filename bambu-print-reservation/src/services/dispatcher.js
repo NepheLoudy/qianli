@@ -3047,7 +3047,10 @@ class Dispatcher {
         st.lastAcceptFor = null; // v160f：cautious 判空不算「已验收」——允许同单重试
         st.grayStreak = (st.grayStreak || 0) + 1;
         const dEdgeC = verdict.features ? verdict.features.dEdge : null;
-        const stableEmptyC = dEdgeC != null && Math.abs(dEdgeC) < 2.5;
+        // v160f.1：判据与模块判空语义对齐——occupiedHit 只测正向（件只加边缘），
+        // 负向 edge 是光照软化（C5P 三轮 -3.1~-3.3 实案），不是「有件」信号。
+        // 空=emptyOk 已过（dEdge ≤ empEdge 上界），只要不越 occupied 线即为稳定空侧。
+        const stableEmptyC = dEdgeC != null && dEdgeC < 5;
         if (st.grayStreak >= 2 && stableEmptyC) {
           if (this.receiptHold.get(pid) !== rid0) {
             console.warn(`[视觉验收] ${printerName} cautious 连判达标但闸已非本单——放弃自动放行`);
