@@ -404,14 +404,24 @@ function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-/** 材料类型匹配：精确匹配；家族前缀（PLA-CF ⊂ PLA）作为软匹配 */
+/** 材料类型匹配：精确匹配；家族前缀（PLA-CF ⊂ PLA）作为软匹配
+ * v161（P1S 打废实案 2026-12-04 曼波令「PETG 和 PETG-CF 不能混用参数，必须拒绝」）：
+ * -CF 碳纤维变体与基材互斥——耐磨纤维磨普通喷嘴、增强料参数档完全不同，
+ * 旧 family 软匹配把 PETG×PETG-CF 放行正是事故根因。CF 边界规则：
+ * 只有「双方都是变体」（CF↔非CF变体，如 PLA-CF×PLA-HF）或「双方同 CF 态」
+ * 才算家族；基材↔-CF 跨界一律 false（转人工）。
+ */
 function materialMatch(required, trayType) {
   const a = String(required || '').trim().toUpperCase();
   const b = String(trayType || '').trim().toUpperCase();
   if (!a || !b) return false;
   if (a === b) return 'exact';
-  if (b.startsWith(a + '-') || a.startsWith(b + '-')) return 'family';
-  return false;
+  const isPrefixed = b.startsWith(a + '-') || a.startsWith(b + '-');
+  if (!isPrefixed) return false;
+  // v161 CF 互斥闸：基材↔-CF 变体跨界=不同材料（喷嘴磨损+参数档），必须拒绝
+  const cfOf = (s) => /(^|[-_])CF([-_]|$)/.test(s);
+  if (cfOf(a) !== cfOf(b)) return false;
+  return 'family';
 }
 
 /**

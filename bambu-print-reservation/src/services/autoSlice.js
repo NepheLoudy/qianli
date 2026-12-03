@@ -90,6 +90,12 @@ function normalizeMaterial(materialType) {
   const raw = String(materialType || 'PLA').toUpperCase().replace(/\s+/g, '');
   const base = raw.split(/[+＋/、,，]/)[0] || 'PLA';
   if (MATERIAL_PROFILES[base]) return { key: base, profile: MATERIAL_PROFILES[base], note: '' };
+  // v161（P1S 打废实案）：-CF 是碳纤维增强材料（硬化喷嘴专用+独立参数档），
+  // 不再剥 CF 回落基材档切片——那是给 CF 件打普通料参数，直接打废。
+  // 未知 -CF 材料=无独立档，诚实抛错走人工预切片，不静默降级。
+  if (/(^|[-_])CF([-_]|$)/.test(base)) {
+    throw new Error(`材料「${base}」无独立切片档（碳纤维增强需专用参数）——请预先切好 gcode 提交，勿按基材档自动切片`);
+  }
   const stripped = base.replace(/-CF$/, '');
   if (stripped !== base && MATERIAL_PROFILES[stripped]) {
     return { key: stripped, profile: MATERIAL_PROFILES[stripped], note: `材料 ${base} 无独立档，按 ${stripped} 基材档切片` };

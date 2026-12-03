@@ -40,6 +40,14 @@ check('材料归一：CF 档直取、未知材料回落 PLA 并给出提示', ()
   assert.ok(unknown.note.includes('PLA'), '未知材料应有回落提示');
 });
 
+check('v161：未知 -CF 材料不再剥 CF 回落基材档（P1S 打废实案）', () => {
+  // CF 是碳纤维增强（专用参数+硬化喷嘴），静默降级=打废件；必须诚实抛错走人工
+  assert.throws(() => normalizeMaterial('PA-GF-CF'), /碳纤维增强/);
+  assert.throws(() => normalizeMaterial('ABS-CF'), /碳纤维增强/);
+  // 已注册 CF 档（PLA-CF/PETG-CF/PA-CF）仍直取独立档，不受影响
+  assert.equal(normalizeMaterial('PA-CF').profile, 'Bambu PA-CF @BBL X1C');
+});
+
 check('份数钳制：≥1 且 ≤50', () => {
   assert.equal(clampCopies(0), 1);
   assert.equal(clampCopies(4), 4);

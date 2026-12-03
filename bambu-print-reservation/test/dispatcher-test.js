@@ -47,14 +47,36 @@ check('非法 hex 返回 Infinity', () => {
 check('PLA = PLA 精确匹配', () => {
   assert.equal(materialMatch('PLA', 'PLA'), 'exact');
 });
-check('PLA-CF 与 PLA 家族匹配', () => {
-  assert.equal(materialMatch('PLA-CF', 'PLA'), 'family');
+check('PLA-CF × PLA 必须拒绝（v161：旧家族软匹配断言反转——CF 与基材互斥）', () => {
+  assert.ok(!materialMatch('PLA-CF', 'PLA'));
 });
 check('PETG 与 PLA 不匹配', () => {
   assert.ok(!materialMatch('PETG', 'PLA'));
 });
 check('大小写与空格归一', () => {
   assert.equal(materialMatch(' petg ', 'PETG-HF'), 'family');
+});
+// v161（P1S 打废实案 2026-12-04 曼波令「PETG 和 PETG-CF 不能混用参数，必须拒绝」）：
+// -CF 与基材互斥——耐磨纤维磨坏普通喷嘴、增强料参数档不同。family 旧语义把
+// 「PETG × PETG-CF」放行正是事故根因。CF 边界规则：cfOf（含 CF）不等=拒——
+// 基材↔-CF、-CF↔普通变体都算跨界；两边同为 CF（exact）或同为非 CF 变体（family）合法。
+check('PETG × PETG-CF 必须拒绝（v161 事故根因）', () => {
+  assert.ok(!materialMatch('PETG', 'PETG-CF'));
+});
+check('PETG-CF × PETG 必须拒绝（反向同理）', () => {
+  assert.ok(!materialMatch('PETG-CF', 'PETG'));
+});
+check('PLA × PLA-CF 必须拒绝', () => {
+  assert.ok(!materialMatch('PLA', 'PLA-CF'));
+});
+check('PLA-CF 需求 × PLA-CF 槽 exact（CF 对 CF 合法）', () => {
+  assert.equal(materialMatch('PLA-CF', 'PLA-CF'), 'exact');
+});
+check('PLA-CF × PLA-HF 必须拒绝（CF 件不能落普通变体槽）', () => {
+  assert.ok(!materialMatch('PLA-CF', 'PLA-HF'));
+});
+check('PETG-HF × PETG 无 CF 跨界家族匹配（普通变体）', () => {
+  assert.equal(materialMatch('PETG-HF', 'PETG'), 'family');
 });
 
 // ---------- 选机逻辑 ----------

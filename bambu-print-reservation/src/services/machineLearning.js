@@ -199,8 +199,12 @@ function chooseTrayForTask(task, trays, slotStats = {}) {
     const x = String(a || '').trim().toUpperCase(), y = String(b || '').trim().toUpperCase();
     if (!x || !y) return false;
     if (x === y) return 'exact';
-    if (y.startsWith(x + '-') || x.startsWith(y + '-')) return 'family';
-    return false;
+    const isPrefixed = y.startsWith(x + '-') || x.startsWith(y + '-');
+    if (!isPrefixed) return false;
+    // v161 CF 互斥闸（与 dispatcher.materialMatch 同规则）：基材↔-CF 跨界=拒
+    const cfOf = (s) => /(^|[-_])CF([-_]|$)/.test(s);
+    if (cfOf(x) !== cfOf(y)) return false;
+    return 'family';
   };
   const cands = trays.filter((t) => t.type && Number(t.remain ?? 1) > 5); // 余量 ≤5% 的槽不选（防半途断料）
   if (!cands.length) return null;
