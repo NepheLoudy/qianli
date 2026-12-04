@@ -37,6 +37,8 @@
 | 闪铸 5M/5M Pro（AD5M 系） | HTTP REST 8898（LAN Only 模式；serialNumber+checkCode 认证，复用 PRINTER_SERIALS/PRINTER_ACCESS_CODES） | ✅（.gcode.3mf，分发链提内嵌 gcode 直发；纯 .gcode/.gx/.g 已拒收，2026-11-06） | 8080 MJPEG 代理（v53） |
 | 闪铸 Creator 5 Pro（四喷头） | 按 5M 兼容实现，协议社区未覆盖——真机以 /debug rawState 校后修 | ✅（.gcode.3mf 同 5M 口径，待真机验证） | 同上 |
 
+- **闪铸控制面资产（v164/v165）**：8898 HTTP /control（printerCtl_cmd/temperatureCtl_cmd，速度 50-150 钳位/风扇 0-100/温度 nozzle+bed，全部带回读验证）+ 8899 TCP `~M114`（免认证实时坐标，一查询一连接 3s 超时）；Z 移动类 G-code 闪铸固件 v5.1.9 吞指令——升板复审维持不可行（A5P/C5P 双机实测）。
+
 - **文件格式↔品牌隔离（v53）**：拓竹吃 Bambu Studio 3mf、闪铸吃 FlashPrint/Orca（闪铸 profile）切片产物——切片格式互不兼容，分发匹配按**内嵌机型指纹**隔离（切片文件内嵌 printer_model 优先，扩展名仅兜底），跨品牌机不可见；提交口径两品牌统一 .gcode.3mf（纯 .gcode/.gx/.g 一律 400 拒收，2026-11-06 曼波令终裁）。
 - **纯内网形态（2026-10-14，4A 拔线批）**：打印机区 192.168.2.x 经 4A 上行主网（wan 拔线=无云），机器人（31.57）经静态路由 192.168.2.0/24→192.168.31.98 直连打印机 LAN 端口；拓竹本地端口（8883/990/6000）云模式/LAN 模式均常开（10-07 实测），闪铸需在屏幕开「LAN Only 模式」。主网设备看画面/观察台走本服务代理（/status.html），无需自身加路由。
 - **状态观察台（v53）**：`/status.html`——机队卡片（状态/进度/温度/AMS 槽位盘）+ 画面（闪铸 MJPEG、拓竹 WebCodecs）+ 指令条（暂停/恢复/腔灯/停止，admin）。机队卡显示态区分（v115）：打完挂取件闸的机器黄标「等取件 📦」，与「空闲/已完成（可接单）」分开——观察台徽章、预约页机队坞、审批台改派下拉三处统一口径。
@@ -68,6 +70,11 @@
 > **CF 材料互斥（v161，2026-12-04 P1S 打废实案）**：碳纤维增强（-CF）与普通基材/普通变体**互斥不族配**——PETG 件不落 PETG-CF 槽、PLA-CF 需求不落 PLA-HF 槽（耐磨纤维磨普通喷嘴+参数档不同）；只有 CF 对 CF 同型才放行。三层拦截：提交口 precheck 即拒（400+互斥文案）→ 分发时刻 autoMapEntry 抛 rejection 走**取消收尾**（置已取消+DM 改材料重提+残件闸，不滞留不烧重试不进放弃池，v161b）→ 审批指定槽料型不符同款拒收。材料维度不匹配=确定性错误，没有「等条件恢复」可言。
 
 > **排队池语义（v99/v105/v113/v119/v159h）**：同型号机在忙（打印中/**暂停（断料等续料，v159h）**/等取件回执挂闸/FAILED 挂态）时，本单照常入队排队——机子释放（取件确认/TTL 超时 `DISPATCH_RECEIPT_TTL_HOURS` 默认 24h/故障恢复/续料恢复）后，下一轮匹配自动开打；仅「机队无此型号/全部失联」转人工。
+
+> **视觉验收与队列可观测（v162/v164）**：排队单的单据轨迹实时显示「👁 视觉模块工作中…」进度（验收启动/cautious 连判轮次/持闸排队等待三处状态量）；观察台 status.html 有**队列总览卡**（六机泳道+待分配道+闸/熔断徽标）；单据详情有 6 阶段时间轴；材料被拒的单有**自查向导**（三步指引+一键改料重提）；排队者可**催办**上一单取件人（`POST /api/dispatch/queue/:id/nudge`，每单每日 1 次，manual/external 闸单拒办）。
+
+> **闪铸直控（v165）**：速度/风扇/温度三命令上线——`POST /api/printers/:id/ff/speed|fan|temp`（reviewer+，8898 printerCtl_cmd/temperatureCtl_cmd）。带回读验证（_waitForDetailReflect 轮询 /detail），**reflected:false 时 HTTP 202**（已受理但状态未体现，UI 不得当成功撒报）；坐标查询 `GET /api/printers/:id/position`（8899 ~M114，仅闪铸）。
+
 
 ## 分发互斥（2026-09-13）
 

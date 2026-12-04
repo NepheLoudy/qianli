@@ -92,4 +92,18 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 
 主线串行（工位回收后）：E-c 催办端点（dispatcher.js 与 C 工位同文件，等回收）→ 8899 端点接入（index.js 单独动）→ 验收+部署+生产验证。
 
+### v164 交付（commit 71bac0 前批，2026-12-05 午后）
+四工位全部验收：A 队列可视化（status.html 六机泳道）/B 时间轴+拒收向导+邀请码拆除/C pure.js（399 行 22 导出，reservation 双份口径消灭）/D 8899 queryPosition+_parseM114；主线 /position 端点+nudgeQueueHolder 催办端点。616 断言绿。
+
+### v165 批（commit 54e7087，2026-12-05 晚）
+三线合一，已部署生产（health 200 六机全连）：
+1. **gates 上下文收敛**：六闸 Map→`_gateSet/_gateClear/_gateSnapshot` 三原子方法，12 处挂/摘闸点迁移。迁移即修漏 ×2（TTL 路径漏 _externalWatchState、与门漏 C5 迟到回码清）。不可迁三处：failed-stuck 标记/holdQueue manual 豁免/externalBusy 数据载体。
+2. **闪铸 8898 三命令**：协议层（_waitForDetailReflect 回读验证，受理≠动作不假成功）+manager 转发+`/ff/speed /ff/fan /ff/temp` 端点（reflected:false 回 202）。
+3. **printers 路由组拆分**（G 工位）：33 端点→routes/printers.js+shared.js，index.js 2991→2339 行，防护三件套（启动自检 fail-fast+遮蔽测试+挂载锚）。
+
+### v165 第二步（进行中，2026-12-05 深夜）
+- 工位：acceptance.js 拆分（installAcceptance 原型挂载，验收+闸运维域 ~35 方法）/ G 续作 reservations 路由组（21 端点）
+- 主线：guide v162→v165 速赢 ✅ / 本蓝图更新 ✅
+- 待办：工位回收验收→全量→提交→部署；文档维护（交付文档+README 对齐）
+
 ### 轮次历史（前五轮，2026-12-05 上午）
