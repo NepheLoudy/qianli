@@ -181,9 +181,11 @@ async function loadQuickOps() {
     if (mine || isReviewer) ops.push(`<button class="mini" onclick="qkReprint('${esc(r.id)}')">复刻</button>`);
     if (mine || isReviewer) ops.push(`<button class="mini ghost" onclick="qkCancel('${esc(r.id)}')">取消</button>`);
     // v155l：排队单带排因副行——「排队中」裸状态被误读成被打回（二连打同族误读源）
+    // v163 轮1（E 线实锤）：正则表补「视觉」——v162 新状态量「👁 视觉模块工作中」
+    // 是排队等待的高频原因，原表吃不到它，quickOps 里渲染不出排因副行
     const qReason = r.status === '排队中'
       ? (() => {
-        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒|失败|报错|缺料|重排/.test(n))) || '';
+        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒|失败|报错|缺料|重排|视觉/.test(n))) || '';
         return note ? `<div class="detail" style="margin-top:2px">⏳ ${esc(note.slice(0, 70))}</div>` : '';
       })()
       : '';

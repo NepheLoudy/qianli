@@ -878,6 +878,11 @@ class Dispatcher {
   _gateResidueAfterStop(printer, task, reason) {
     const fileShort = String(task.fileName || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w一-龥.-]/g, '') || 'job';
     const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    // v163 轮1（D 线 P1 泄漏）：覆盖闸前清旧闸的单据 pending——确认判「有件」进
+    // visualPending 后闸被本函数顶替，旧 pending 的 rid 无人消费=孤儿（对齐 holdQueue
+    // :2904-2909 既有先例）；pending 还随 statePayload 落盘，孤儿会同步膨胀状态文件
+    const prevRid = this.receiptHold.get(printer.id);
+    if (prevRid && !String(prevRid).startsWith('external-')) this.visualPending.delete(prevRid);
     this.receiptHold.set(printer.id, holdId);
     this.receiptHoldAt.set(printer.id, Date.now());
     this._logExternalJob(printer.name, task.fileName, `gate:${reason}`, task.startedAt);
@@ -905,6 +910,9 @@ class Dispatcher {
     // 完全无持久化痕迹——v131 前的直打更是零感知）
     const fileShort = String(external.file || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w\u4e00-\u9fa5.-]/g, '') || 'job';
     const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    // v163 轮1（D 线 P1 泄漏）：同 _gateResidueAfterStop——覆盖闸前清旧闸 pending 孤儿
+    const prevRid = this.receiptHold.get(printer.id);
+    if (prevRid && !String(prevRid).startsWith('external-')) this.visualPending.delete(prevRid);
     this.receiptHold.set(printer.id, holdId);
     this.receiptHoldAt.set(printer.id, Date.now());
     this._logExternalJob(printer.name, external.file, `finish:${how}`, external.at);

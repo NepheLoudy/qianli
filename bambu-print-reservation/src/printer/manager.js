@@ -361,7 +361,11 @@ class PrinterManager {
         try {
           const hold = require('../services/dispatcher').receiptHold;
           if ((p.status === '已完成' || p.status === '空闲') && hold && hold.has(p.id)) return '等取件';
-        } catch { /* 循环依赖防御 */ }
+        } catch (err) {
+          // v163 轮1（D 线 P0）：静默吞→记日志——dispatcher require 异常会让「等取件」黄标
+          // 整条静默失效，历史「manager require 断链两代上线即死」事故同款形态
+          console.warn('[打印机管理] displayStatus 取闸失败（dispatcher require 异常）:', err.message);
+        }
         return p.status;
       })();
       return {
@@ -369,7 +373,14 @@ class PrinterManager {
         displayStatus,
         // v124 特种隔离：该机的隔离槽位名清单（机队坞/观察台 🧪 标记 + 提单侧槽选器标注）
         specialSlots: (() => {
-          try { return require('../services/specialSlotsStore').get(p.name); } catch { return []; }
+          // v163 轮1（D 线 P0）：catch→[] 会让特种槽隔离静默失效——清单读失败时整机按
+          // 「无特种槽」参与匹配，单子会打在特种废料上（真实耗材浪费非纯可观测性）。
+          // 区分「无清单」（合法空）与「读失败」（要人知道）
+          try { return require('../services/specialSlotsStore').get(p.name); }
+          catch (err) {
+            console.warn(`[打印机管理] ${p.name} 特种槽清单读取失败（隔离暂按空处理，请检查文件）:`, err.message);
+            return [];
+          }
         })(),
         stateStale: client ? client.isStateStale() : true,
         // 最后一条 state 报文的毫秒时间戳（0=从未收到）——观察台离线标注展示
