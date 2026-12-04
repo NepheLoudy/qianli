@@ -1556,10 +1556,16 @@ class Dispatcher {
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」等待取件回执放行——本单排队中，闸摘后自动开打`);
           // v162（曼波令「加一个状态量叫视觉模块工作中」）：排队单轨迹落可见状态——
           // 用户看得到「在等视觉确认」而不是以为系统卡死；节流 10min 与日志口径一致
+          // v163 轮3（A 线 P2-1）：末条同文案不追加——10min 节流窗内每轮都 append 新条
+          // 会把关键历史顶出 HISTORY_CAP（持闸 24h ≈144 条同文案刷屏）
           try {
             if (reservationStore.get(task.recordId)) {
-              storeSafe(() => reservationStore.appendHistory(task.recordId,
-                `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`), 'visual-working');
+              const rec = reservationStore.get(task.recordId);
+              const lastNote = Array.isArray(rec.history) && rec.history.length ? String(rec.history[rec.history.length - 1].note || '') : '';
+              const noteTxt = `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`;
+              if (!lastNote.includes('视觉模块工作中') || lastNote !== noteTxt) {
+                storeSafe(() => reservationStore.appendHistory(task.recordId, noteTxt), 'visual-working');
+              }
             }
           } catch { /* external/镜像单跳过 */ }
         }
@@ -1668,9 +1674,17 @@ class Dispatcher {
           // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：审批指定槽料型
           // 与文件用料不符=确定性拒收——不再滞留等人工换料，按取消收尾（v146 同款
           // 残件闸语义：换料后重新提交，闸随板面干净自动放行）
-          console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——拒收（材料不匹配）`);
-          const taskObj = this.queue.find((t) => t.recordId === task.recordId) || task;
-          this.humanTerminateTask(taskObj, named, {
+          // v163 轮3（C 线 C2 P0）：拒收必须出队——原实现只 fire 收尾不清队列，任务
+          // 成永生僵尸（queue-sweep 每 60s 重复收尾：DM+终止卡+残件闸+状态机报错刷
+          // 日志）；用户取消走终态短路径跳过 dequeue=无通道能移出引擎，持久化重启也
+          // 杀不死。补：出队+幂等标记（同轮 match/findAnyMatch 双扫防双 fire）
+          if (task._rejectionNoted) return null; // 已拒收过——防同轮双扫/跨轮重复收尾
+          task._rejectionNoted = true;
+          console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——拒收（材料不匹配，已出队）`);
+          this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
+          this.givenUp.delete(task.recordId);
+          this.persistState();
+          this.humanTerminateTask(task, named, {
             noteText: `❌ 材料不匹配拒收：审批指定槽 ${pt.slot} 现为 ${tray.type}，与文件用料「${wantType}」不符（CF 与基材互斥）——系统直接拒收不滞留`,
             dmText: `❌ 你的打印单被系统拒收：指定槽位（${pt.slot}）内材料为 ${tray.type}，与文件要求的「${wantType}」不匹配——碳纤维增强（CF）与普通基材参数互斥不能混用。请确认机端装料后重新提交（提交口会实时初审料位）`,
             gateReason: `材料不匹配拒收：${String(wantType).slice(0, 30)}`,
@@ -1846,6 +1860,10 @@ class Dispatcher {
       const remoteName = `print_${task.recordId}.${srcExt}`;
       if (await checkCancelled('上传')) return;
       let buffer = await loadTaskFile(task);
+      // v163 轮3（C 线 C4）：下载/切片是全链最长 await 窗口（审批附件分钟级/STEP 切片
+      // 分钟级）——v160 F5 只堵了秒级下发窗，取消落在下载/切片内要等上传完才被察觉
+      // （已取消单文件仍被完整上传=纯浪费）。两处补检查点
+      if (await checkCancelled('文件下载后')) return;
       // 模型单自动切片（2026-10-18 曼波令）：需求链路单（stl/step）按勾选参数与审批份数
       // 在分发时刻自动切片——份数 = 盘内多件（Orca 原生排布、一次成型），此后按已切片单走
       // 上传；盘已含全部份数 → 关闭续件（remaining=0）
@@ -1859,6 +1877,7 @@ class Dispatcher {
           || (task.embeddedParams && task.embeddedParams.source === 'engineering'));
       if ((isUnslicedFileName(task.fileName || '') || isEngineering3mf) && isLocalTask(task)) {
         autoSliced = await autoSlice.ensureSliced(task, printer);
+        if (await checkCancelled('切片完成后')) return; // v163 轮3 C4：切片分钟级窗口取消检查点
         buffer = autoSliced.buffer;
         // 实际生效摆向（2026-10-27 特征标签批）：打印成功后按此回填自举标签——
         // changed=false 的直通（原姿态/keep）candidateUpAxis 恒 +Z，同样有效
@@ -2065,8 +2084,10 @@ class Dispatcher {
         // v160 F4（全量审查 A 线 P0 实案：重试耗尽申请人零触达，末次 DM 还说「已重新排队」
         // 误导——失败终局必须说清楚「没打+为什么+怎么办」）：终局 DM 申请人
         if (fromLocal) {
+          // v163 轮3（A 线 P1-4）：复刻白名单只收 已完成/已取消，放弃池单状态是「排队中」
+          // ——旧文案教用户直接复刻=前端按钮不显示/API 400 死胡同。真实出路先说清。
           require('./reservation').notifyApplicantDm(task.recordId,
-            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || reason || '未知原因').slice(0, 60)}）——已转人工处理：管理员可在页面「放弃池」恢复重试，或你直接「复刻」重新提交`);
+            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || reason || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
         }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复
@@ -2251,6 +2272,11 @@ class Dispatcher {
     const noteText = opts.noteText || '已被人工取消（打印机屏幕或控制台）——系统不自动重发（如需继续请「复刻」该单）';
     const dmText = opts.dmText || '⏹ 你的打印单已被人工停止（打印机屏幕或控制台）——系统不自动重发；如需继续，请在预约页面用「复刻」重新提交';
     const gateReason = opts.gateReason || '人工取消';
+    // v163 轮3（C 线 C3）：幂等标记——v161b 放宽 printing 守卫后「printing 为空时二次
+    // 调用全量重跑」（再挂闸/再 DM/再终止卡），双 fire 场景（同轮 match+findAnyMatch
+    // 双扫、控制台 stop 与 failed 事件同时到达）失去防线。一次性收尾标记随任务对象。
+    if (task && task._terminated) return;
+    if (task) task._terminated = true;
     // v161b：printing 守卫改为可放行——分发期拒收（材料不匹配）时任务还没进 printing
     // map（autoMapEntry 在 uploadFile 前/后抛错），但必须完成「置已取消+DM+残件闸」收尾；
     // 打印期取消（屏幕/熔断）时任务在 printing，原守卫继续生效防双收尾
@@ -2475,7 +2501,9 @@ class Dispatcher {
       // 两者都按「滞留升级」处理：先 DM+简报喊人（1h 节流×3 次），超 6h 仍无进展 →
       // 按 FAILED 收尾重排（对齐 failTask：挂残件闸+申请人 DM），绝不无限占坑。
       else if (state.stateStale || state.status === '暂停') {
-        const staleKey = `stale-printing-${printerId}`;
+        // v163 轮3（C 线 C6）：键带 recordId——按机键控时同机下一单会继承上一单的陈旧
+        // 计时（恢复打完后键不清，下一单短暂暂停直接跳过 1h×3 催办进 6h 收尾）
+        const staleKey = `stale-printing-${printerId}-${task.recordId}`;
         if (!this._stalePrintingRemind) this._stalePrintingRemind = new Map();
         const first = this._stalePrintingRemind.get(staleKey);
         const hoursGone = Math.round(ageMs / 3600000);
@@ -2489,7 +2517,12 @@ class Dispatcher {
         } else if (Date.now() - first.since > 6 * 3600000) {
           console.warn(`[分发] ⏳ 滞留超 6h：${task.applicationNo || task.recordId} @ ${state.name || printerId}——按失败收尾重排（残件闸保护）`);
           this._stalePrintingRemind.delete(staleKey);
-          this.failTask(task, printer, `滞留超 6h（机器${state.stateStale ? '失联' : '暂停'}无人处理）——自动收尾重排`);
+          // v163 轮3（C 线 C1 P0）：`printer is not defined` ReferenceError 实锤（v160b 引入
+          // 后 6h 到点必崩+毒化整轮巡检——异常穿透 for 循环让后续滞留机全跳过且每 10min
+          // 重演）。failTask 消费 printer.id/name/brand，从 state 重建最小对象。
+          // C6 顺修：键带 recordId——同机下一单的 1h 催办缓冲期不再被上一单的陈旧计时跳过
+          this._stalePrintingRemind.delete(`stale-printing-${printerId}-${task.recordId}`);
+          this.failTask(task, { ...state, id: printerId }, `滞留超 6h（机器${state.stateStale ? '失联' : '暂停'}无人处理）——自动收尾重排`);
           released = true;
         } else if (Date.now() - first.since > 60 * 60 * 1000 * (remindCount + 1) && remindCount < 3) {
           first.count = remindCount + 1; // 每小时重催一次（×3）
@@ -2565,6 +2598,7 @@ class Dispatcher {
       this.releaseGate.delete(printerId);
       this.externalBusy.delete(printerId); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
       this._externalWatchState.delete(printerId); // v145（审查 P1）：轮询 streak/liftTotal 跨闸残留清
+      this._clearPickupCodesFor(recordId); // v163 轮3（C 线 C5）：确认视觉放行路径补清——防迟到回码对在打新任务发清错
       this.persistState();
       this.trigger('receipt-ack');
       console.log(`[分发] 回执取件（${by}）：${recordId}（printer=${printerId}）——闸清，队列继续`);
@@ -2845,6 +2879,7 @@ class Dispatcher {
               this.releaseGate.delete(p.printerId);
               this.externalBusy.delete(p.printerId);
               this.visualPending.delete(recordId);
+              this._clearPickupCodesFor(recordId); // v163 轮3（C 线 C5）：四路径防线补齐
               this.persistState();
               this.trigger('receipt-ack');
               // v158b P2-1：cautious 帧不做基准自校准——cautious 入选条件=像素大变
@@ -2872,6 +2907,7 @@ class Dispatcher {
             this.releaseGate.delete(p.printerId); // v130 补：同 resolveVisual，三 Map 同步清
             this.externalBusy.delete(p.printerId); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
             this.visualPending.delete(recordId);
+            this._clearPickupCodesFor(recordId); // v163 轮3（C 线 C5）：四路径防线补齐
             this.persistState();
             this.trigger('receipt-ack');
             try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
@@ -3063,16 +3099,33 @@ class Dispatcher {
       if (workStates.includes(String(fleetState.status || ''))) return; // v140 状态门
       if (!String(this.receiptHold.get(pid) || '').startsWith('external-')) {
         // R 系闸：单据闸的取件验收仅在有有效空板基准时做（差分可靠），否则交人工/TTL
-        if (!require('./visualEvidence').hasBaseline(printerName)) return;
+        // v163 轮3（A 线 P1-1）：无基准 return 前落真实轨迹——此前轨迹 1 承诺「摄像头
+        // 确认中无需人工」然后验收空转，用户干等 24h TTL（空承诺实锤）。真实出口说清。
+        if (!require('./visualEvidence').hasBaseline(printerName)) {
+          try {
+            if (reservationStore.get(recordId)) {
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `⏸ ${printerName} 未配置视觉基准，自动验收暂不可用——上一单申请人点「确认取件」可立即放行，或 24h 后自动放行（如急请联系管理员采集空板基准）`), 'no-baseline-hold');
+            }
+          } catch { /* external 单跳过 */ }
+          console.warn(`[视觉验收] ${printerName} 无空板基准——R 系闸验收跳过（交人工/TTL）`);
+          return;
+        }
       }
       console.log(`[视觉验收] ${printerName} 发单触发板面验收（单 ${recordId}）…`);
       // v162（曼波令「加一个状态量叫视觉模块工作中」）：验收启动即把「工作中」写进
       // 排队单据轨迹——用户页面可见为什么在等（不是卡死，是摄像头正在确认板面）。
-      // 闸摘/收尾由各放行分支落终态轨迹；镜像表单/不存在的外部 id 自动跳过不阻塞。
+      // v163 轮3（C 线 C7）：轨迹节流——lastAcceptFor 被 v160f/A 线重置后每轮 queue-sweep
+      // （60s）都重新触发验收+重新落轨迹，3-4h 即可把关键历史顶出 HISTORY_CAP=200。
+      // 末条已是视觉工作中文案则不重复追加（持闸等待场景 10min 一条已足够可见性）
       try {
-        if (reservationStore.get(recordId)) {
-          storeSafe(() => reservationStore.appendHistory(recordId,
-            `👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`), 'visual-working');
+        const rec0 = reservationStore.get(recordId);
+        if (rec0) {
+          const lastNote0 = Array.isArray(rec0.history) && rec0.history.length ? String(rec0.history[rec0.history.length - 1].note || '') : '';
+          if (!lastNote0.includes('视觉模块工作中')) {
+            storeSafe(() => reservationStore.appendHistory(recordId,
+              `👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`), 'visual-working');
+          }
         }
       } catch { /* 单不在本地 store（external/镜像）——跳过轨迹，验收照常 */ }
       let snap = null;
@@ -3120,12 +3173,17 @@ class Dispatcher {
         } else {
           console.log(`[视觉验收] ${printerName} 判空+cautious（${verdict.note}）——闸保持，下轮 queue-sweep 再验（cautious 第 ${st.grayStreak} 轮）`);
           // v162：连判轮次进单据轨迹——用户能看到视觉模块在推进（第 N/2 轮），不是卡死
-          try {
-            if (reservationStore.get(recordId)) {
-              storeSafe(() => reservationStore.appendHistory(recordId,
-                `👁 视觉模块工作中：${printerName} 板面初判为空，进行二连确认（第 ${st.grayStreak}/2 轮，约 1 分钟/轮）——通过后自动开打`), 'visual-working');
-            }
-          } catch { /* external 单跳过 */ }
+          // v163 轮3（C 线 C7）：轮次轨迹只在 N 变化时落（1/2 与 2/2 两足条）——轮次
+          // 不涨时（grayStreak 卡 1）不重复刷 HISTORY_CAP
+          if (!st._lastRoundNoted || st._lastRoundNoted !== st.grayStreak) {
+            st._lastRoundNoted = st.grayStreak;
+            try {
+              if (reservationStore.get(recordId)) {
+                storeSafe(() => reservationStore.appendHistory(recordId,
+                  `👁 视觉模块工作中：${printerName} 板面初判为空，进行二连确认（第 ${st.grayStreak}/2 轮，约 1 分钟/轮）——通过后自动开打`), 'visual-working');
+              }
+            } catch { /* external 单跳过 */ }
+          }
         }
         return;
       }
@@ -3140,6 +3198,10 @@ class Dispatcher {
         plaza.append({ event: '发单触发验收放行', title: `${printerName} 板面判定干净（${verdict.note}）——取件闸自动放行，新单立即开打` });
         console.log(`[分发] ✅ 发单触发验收放行：${printerName}——${out.recordId} 闸摘，队列继续`);
       } else if (verdict.empty === false) {
+        // v163 轮3（C 线 C8）：有件分支清零 grayStreak——「连续 2 轮稳定」的声明语义
+        // 要求三处分支口径对齐（空累加/有件清零/灰区按 note 判定），原实现有件不清
+        // =「累计 2 轮」而非「连续 2 轮」
+        st.grayStreak = 0;
         // v148（审查 P2 修正）：板上的件是**上一单**的——提醒发给上一单确认人（可查），
         // 不发给新单申请人（他不该被要求去取别人的件）
         const prevRec = this._acceptancePrevRecord(pid);
@@ -3181,7 +3243,12 @@ class Dispatcher {
           plaza.append({ event: '灰区稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮灰区且特征稳定在空板侧（多帧一致）——判定已取走，闸自动放行` });
           console.log(`[分发] ✅ 灰区连判放行：${printerName}——${out.recordId} 闸摘（灰区 ${st.grayStreak} 轮特征稳定），队列继续`);
         } else {
-          console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下个发单再试${st.grayStreak >= 2 && !stableEmpty ? '（特征漂移超空板侧，不放行）' : `（灰区第 ${st.grayStreak} 轮）`}`);
+          // v163 轮3（A 线 P1-2）：纯灰区对齐 v160f cautious 语义——重置 lastAcceptFor
+          // 让下轮 queue-sweep（60s）可再触发第 2 轮连判。原实现只踢 cautious 分支，
+          // 纯灰区（empty===null）不重置=同单第 2 轮永远不来（v160f 声称根治的 R6
+          // 同款停摆，灰区漏网）。
+          st.lastAcceptFor = null;
+          console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下轮 queue-sweep 再验${st.grayStreak >= 2 && !stableEmpty ? '（特征漂移超空板侧，不放行）' : `（灰区第 ${st.grayStreak} 轮）`}`);
         }
       }
     } finally {
@@ -3545,6 +3612,7 @@ class Dispatcher {
       this.releaseGate.delete(pid); // v130：三 Map 同步清（卫生修复，防与门接线后漏）
       this.externalBusy.delete(pid); // v131b：闸摘=外部占用周期结束，failed-stuck 残留同步洗
       this.visualPending.delete(rid); // v130：TTL 放行后待核态无意义，残留会让 reviewer 对已放行的闸裁决
+      this._clearPickupCodesFor(rid); // v163 轮3（C 线 C5）：迟到回码防线四路径补齐——TTL 放行后码仍有效，迟到消费会对在打新任务的机器发清错
       this.persistState();
       this.trigger('receipt-ack'); // 触发一轮匹配——排队中被闸挡住的下一件随即开打
       console.warn(`[分发] 取件闸超时自动放行：printer=${pid}（${rid}，挂置 ${ageHours.toFixed(1)}h ≥ TTL ${config.dispatch.receiptTtlHours}h）——队列恢复，请人工确认台板件已取走`);
