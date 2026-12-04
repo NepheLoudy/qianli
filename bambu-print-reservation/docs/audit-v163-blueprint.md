@@ -80,4 +80,16 @@ A 线：P1-2 灰区 lastAcceptFor 重置 ✅ / P1-1 无基准真实轨迹 ✅ / 
 C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 / C3 幂等标记（与 C2 同款）
 待轮 4：C4 检查点 / C5 取件码四路径 / C6-C8 卫生批
 
-### 轮 4-5：修复批 2 + 验证轮 + 总汇报
+## 追加推进轮（曼波令「都推进都做」，2026-12-05）
+
+四工位并行（文件域互斥防双写）：
+| 工位 | 任务 | 文件域 |
+|---|---|---|
+| A | E-b 队列可视化全量版（status.html 新卡） | public/status.html |
+| B | E-a 时间轴 + E-d 拒收向导 + A-P0-1 邀请码适配 | public/index.html |
+| C | D-4 pure.js 拆分 + 消灭 reservation 双份 materialMatch + 测试锚同步 | dispatcher.js + dispatch/pure.js + reservation.js + 测试锚 |
+| D | B-① 8899 queryPosition + 死代码清理 | flashforge.js + client.js + manager.js |
+
+主线串行（工位回收后）：E-c 催办端点（dispatcher.js 与 C 工位同文件，等回收）→ 8899 端点接入（index.js 单独动）→ 验收+部署+生产验证。
+
+### 轮次历史（前五轮，2026-12-05 上午）
