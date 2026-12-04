@@ -50,4 +50,16 @@
 3. D 线 P1：visualPending 孤儿通道补 delete
 4. E 线速赢：guide.html 版本号更新 v162
 
-### 轮 2-5：待报告收编后逐轮展开
+**B 线核心裁决（跨品牌功能矩阵轴，18 分钟 90 工具调用）**：
+- **P1×2**：①`/api/printers/:id/print` 是 22 个控制端点里唯一无品牌守卫的（闪铸直调→TypeError 500，三层死链可整体退役：提交口已封死裸 gcode）；②model 别名 A5P/C5P 撞穿品牌识别（错误登记→闪铸机当拓竹连 MQTT→必败）
+- **闪铸命令链缺口**：速度/风扇/温度/移轴/回零/校准/退料/gcode/AMS 切槽 9 类零实现但守卫人话（合格降级）；8898 printerCtl_cmd 系协议存在未核验=升级机会
+- **多层发散结论**：拓竹链合格（ERROR STATE 专档+回执超时自愈+分发 3 次重试）；闪铸两步式停止=全场最佳实践；命令×品牌支持散落 5 处无单一事实源（capabilities.js 可扩表）
+- **8899 机会**：~M114 实时坐标（视觉 lowBed 闪铸侧板位确认）/速度三命令（需真机核验「受理≠动作」灯控前车之鉴）/G1 移动维持不可行
+- **死代码清单**：startPrint 链/sftpPut+SSH2 依赖/P1A1 RTSPS 兜底分支/flashforge listFiles/serviceHalfDead 标记零消费
+
+### 轮 2（进行中）：B 线修复批
+1. P1：/print 端点品牌守卫（manager.startPrintOnPrinter）
+2. P1：capabilities REGISTRY 补 A5P/C5P/AD5 别名行
+3. P2：guide/死代码清单留轮 3 批量处理
+
+### 轮 2-5：待 A/C 线报告后继续展开

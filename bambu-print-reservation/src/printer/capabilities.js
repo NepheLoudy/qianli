@@ -18,7 +18,9 @@ const REGISTRY = [
   { match: /H2/i, brand: 'bambu', generation: 'new', camera: 'rtsp', commandTopic: 'request' },
   { match: /X1/i, brand: 'bambu', generation: 'new', camera: 'rtsp', commandTopic: 'request' },
   { match: /P1|A1/i, brand: 'bambu', generation: 'old', camera: 'mjpeg', commandTopic: 'report' },
-  { match: /CREATOR|AD5|5M/i, brand: 'flashforge', generation: 'ff', camera: 'mjpeg', commandTopic: 'http' },
+  // v163 轮2（B 线 P1）：补短昵称 A5P/C5P/AD5X——机队登记常用缩写，原表咬不住会
+  // 回落拓竹老世代默认（闪铸机被当拓竹连 MQTT 必败+无品牌错配提示）。A5P 无相机。
+  { match: /CREATOR|C5P|A5P|AD5|AD5X|5M/i, brand: 'flashforge', generation: 'ff', camera: 'mjpeg', commandTopic: 'http' },
 ];
 
 const DEFAULT_CAP = { brand: 'bambu', generation: 'old', camera: null, commandTopic: 'report' };

@@ -72,7 +72,8 @@ function modelBrand(model) {
   if (BRAND_OF_KEY[key]) return BRAND_OF_KEY[key];
   const s = String(model || '').toLowerCase();
   if (/bambu/.test(s)) return 'bambu';
-  if (/flashforge|adventurer|ad\d|creator/.test(s)) return 'flashforge';
+  // v163 轮2（B 线 P1）：补 a5p/c5p 短昵称——原 ad\d 咬不住，缩写登记会被判 unknown
+  if (/flashforge|adventurer|ad\d|a5p|c5p|creator/.test(s)) return 'flashforge';
   return 'unknown';
 }
 

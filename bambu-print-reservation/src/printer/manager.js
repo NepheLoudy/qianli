@@ -657,6 +657,12 @@ class PrinterManager {
     if (!client || !client.connected) {
       throw new Error('打印机未连接');
     }
+    // v163 轮2（B 线 P1）：22 个控制端点里唯一漏品牌守卫的——闪铸 client 无 startPrint
+    // 方法，直调=TypeError 500 裸错（裸 gcode 通道拓竹专属，提交口 2026-11-06 已封死）
+    const { capabilitiesFor } = require('./capabilities');
+    if (capabilitiesFor(client.config && client.config.model).brand !== 'bambu') {
+      throw new Error('该机型品牌不支持此指令（裸 gcode 直打仅拓竹链路）');
+    }
 
     await client.startPrint(filePath);
   }
