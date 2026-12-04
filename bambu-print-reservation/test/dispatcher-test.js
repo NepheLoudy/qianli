@@ -174,5 +174,15 @@ check('加急任务排在普通任务前', () => {
   dispatcher.queue = [];
 });
 
+// ---------- v162 视觉模块工作中状态量（静态锚） ----------
+check('v162 静态锚：「视觉模块工作中」三处接线（验收启动/连判轮次/持闸排队）', () => {
+  const fs = require('fs');
+  const src = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  assert.ok(src.includes('👁 视觉模块工作中'), '验收启动轨迹必须含状态量文案');
+  assert.ok((src.match(/视觉模块工作中/g) || []).length >= 3, '三处落点（发单触发验收/cautious 轮次/持闸排队）都要在');
+  const idx = fs.readFileSync(require('path').join(__dirname, '../src/index.js'), 'utf8');
+  assert.ok(idx.includes('视觉模块工作中'), 'queueHint 提交回执也要说视觉确认中');
+});
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

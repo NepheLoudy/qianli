@@ -1546,6 +1546,14 @@ class Dispatcher {
         if (!task._holdWaitLoggedAt || now - task._holdWaitLoggedAt > 10 * 60 * 1000) {
           task._holdWaitLoggedAt = now;
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」等待取件回执放行——本单排队中，闸摘后自动开打`);
+          // v162（曼波令「加一个状态量叫视觉模块工作中」）：排队单轨迹落可见状态——
+          // 用户看得到「在等视觉确认」而不是以为系统卡死；节流 10min 与日志口径一致
+          try {
+            if (reservationStore.get(task.recordId)) {
+              storeSafe(() => reservationStore.appendHistory(task.recordId,
+                `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`), 'visual-working');
+            }
+          } catch { /* external/镜像单跳过 */ }
         }
         // v146（曼波裁决「下一个人发单时才触发视觉验收」）：发单被闸挡住即触发一次板面
         // 验收（板空自动放行本单随即开打；有件提醒取件）——机器不知道用户何时取件，
@@ -3050,6 +3058,15 @@ class Dispatcher {
         if (!require('./visualEvidence').hasBaseline(printerName)) return;
       }
       console.log(`[视觉验收] ${printerName} 发单触发板面验收（单 ${recordId}）…`);
+      // v162（曼波令「加一个状态量叫视觉模块工作中」）：验收启动即把「工作中」写进
+      // 排队单据轨迹——用户页面可见为什么在等（不是卡死，是摄像头正在确认板面）。
+      // 闸摘/收尾由各放行分支落终态轨迹；镜像表单/不存在的外部 id 自动跳过不阻塞。
+      try {
+        if (reservationStore.get(recordId)) {
+          storeSafe(() => reservationStore.appendHistory(recordId,
+            `👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`), 'visual-working');
+        }
+      } catch { /* 单不在本地 store（external/镜像）——跳过轨迹，验收照常 */ }
       let snap = null;
       try {
         snap = await this._snapBestView(pid, printerName, 'accept'); // v156：验收取图走最完全值协议（lowBed 抬 Z）——此前只接了基准端点，验收/复查漏配（曼波「拍不全板子自动升板没工作」实案）
@@ -3094,6 +3111,13 @@ class Dispatcher {
           console.log(`[分发] ✅ cautious 连判放行：${printerName}——${out.recordId} 闸摘（cautious ${st.grayStreak} 轮 edge 稳定），队列继续`);
         } else {
           console.log(`[视觉验收] ${printerName} 判空+cautious（${verdict.note}）——闸保持，下轮 queue-sweep 再验（cautious 第 ${st.grayStreak} 轮）`);
+          // v162：连判轮次进单据轨迹——用户能看到视觉模块在推进（第 N/2 轮），不是卡死
+          try {
+            if (reservationStore.get(recordId)) {
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `👁 视觉模块工作中：${printerName} 板面初判为空，进行二连确认（第 ${st.grayStreak}/2 轮，约 1 分钟/轮）——通过后自动开打`), 'visual-working');
+            }
+          } catch { /* external 单跳过 */ }
         }
         return;
       }

@@ -1817,7 +1817,7 @@ app.post('/api/reservations', requireUser(), upload.fields([
             const ec = require('./services/errorCodes');
             const d = ec.describe(Number(hp.failReason) || 0);
             reason = `⚠️ ${target} 机器当前报错挂起${d ? `（${d.desc}）` : `（码 ${hp.failReason || '未知'}）`}——修复清障后自动恢复排队开打，无需重交`;
-          } else if (held) reason = `${target} 上一单件还没取（取件闸）——取走后自动开打`;
+          } else if (held) reason = `${target} 上一单件还没取——视觉模块工作中：摄像头确认板面清空后即自动开打（约 1-3 分钟），上一单申请人点「确认取件」可立即放行`;
           else if (printing) reason = `${target} 当前有件在打，打完自动接棒`;
         }
         if (!reason) {
