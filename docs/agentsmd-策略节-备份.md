@@ -58,6 +58,8 @@
 - **v4.1 大更新适配**：五网关组升一等模型（magpie/group/*），CreateWorkflow subagent_model 挂组；组 id 双命名（ZCode 层 magpie/group/、网关层 group/）；同名覆盖 general-purpose 被读取（model=magpie/group/dev-swarm 待新会话复验）；agent 定义不热载。
 - **v4.0.2 hook 空转事故**：0.17 hook stdout 严格 JSON schema，裸文本整条丢弃——三脚本已改 additionalContext；验证三步=stdout 合法 JSON+日志无 hook.run.failed+真实会话 rollout 搜注入文本；「脚本手动跑通」≠「hook 生效」。
 - **v4.2 免费顺位制度**→**v4.3 优先跨平台**（--avoid/--group+平台相撞拦截，--cross-platform-ok 放行）→**v4.4 大扩容适配**（平台 5→9、catalog 30、勤务兵团 group/aux 8 成员、质量链扩容 codearts/autoclaw/zed 异源重炮）——细节见 qianli docs 全量审查报告。
+- **v4.10 周限额闭环（2026-12-03，拓竹会话实证：子工位 1310/429 撞墙 142+266 次）**：①**根因**：group/dev 的 smart 路由语义=「renewing soonest first」→ 近 24h 80% 请求压向 raccoon 单平台，跑爆周限额（1310，每周四 15:03 重置）后仍被继续派发（周限额不在 magpie quota 视野，balance not configured）；②**修复双保险**：group/dev 改 **rotate+stays=session**（消除单平台倾斜）；**provider fallback**（magpie 原生：`magpie provider fallback <id> <备份…>` 语义=「out of quota, rate limited or down」自动切）——raccoon→workbuddy→codearts、workbuddy→codearts→zcode、trae-cn→codearts→raccoon；③**铁律**：主力平台必须配 provider fallback（周限额/限流不可预知，网关层自动换比上层调度快）；④fallback-for-others=no 可禁止某平台当救火队员（防连锁过载）。
+
 ### v4.x 修正档案
 - v4.2 免费顺位→v4.3 优先跨平台（--avoid/--group+相撞拦截）→v4.4 大扩容+免费定位纠偏（免费=外围打杂勤务兵团，质量链零免费）→v4.4.1 P0（dev 链混入 hy3 已摘）→v4.5 智能化分发（并发嗅探灌限额 workbuddy6/raccoon4/trae-cn3、限速灵敏度 4h 窗+ttft2×/立即换组员、跨对话让路）→v4.5.1 嗅探数据收编→**v4.5.2 本次恢复**。
 
