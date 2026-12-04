@@ -49,6 +49,34 @@
   .selSummary .sumClear { color: var(--bad); cursor: pointer; font-size: 12px; user-select: none; }
   .selSummary .sumClear:hover { text-decoration: underline; }
 
+  /* ---- 单据时间轴（E 线提案 a：6 阶段分组节点，深色主题复用设计令牌） ---- */
+  .tl { margin: 6px 0 2px; padding-left: 4px; }
+  .tl-row { display: flex; align-items: flex-start; gap: 0; }
+  .tl-node { position: relative; flex: 0 0 88px; text-align: center; padding: 3px 0 10px; }
+  /* 连线：贯穿节点列中心（12px = 圆点中心线，border 定在 11px 防覆盖圆点边缘） */
+  .tl-node::before { content: ''; position: absolute; left: 44px; top: 14px; bottom: -2px; border-left: 1px solid var(--line); }
+  .tl-row:last-child .tl-node::before { display: none; } /* 尾节点不出线 */
+  .tl-dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--surface); border: 1.5px solid var(--line); }
+  .tl-node.tl-hit .tl-dot { background: var(--accent); border-color: var(--accent); }
+  .tl-node.tl-cur .tl-dot { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .tl-name { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .tl-node.tl-cur .tl-name { color: var(--accent); font-weight: 600; }
+  .tl-node.tl-hit .tl-name { color: var(--text); }
+  .tl-badge { display: inline-block; min-width: 14px; padding: 0 3px; margin-top: 2px; font-size: 10px; line-height: 1.5;
+    color: var(--subtle); background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  .tl-node.tl-hit .tl-badge { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+  .tl-body { flex: 1; padding: 2px 0 8px; font-size: 12px; color: var(--muted); line-height: 1.6; min-width: 0; }
+  .tl-body .tl-empty { color: var(--subtle); }
+  .tl-time { color: var(--subtle); font-size: 11px; margin-right: 5px; }
+  .tl-node.tl-cur .tl-body { color: var(--text); }
+  .tl-node.tl-cur .tl-body .tl-time { color: var(--muted); }
+
+  /* ---- 拒收/失败自查向导（E 线提案 d：终态单详情展开时按关键词触发） ---- */
+  .rjGuide { border: 1px solid var(--bad); background: var(--bad-soft); padding: 8px 12px; margin: 6px 0; font-size: 12.5px; line-height: 1.9; }
+  .rjGuide .rjHead { color: var(--bad); font-weight: 600; margin-bottom: 2px; }
+  .rjGuide .rjStep { color: var(--text); }
+  .rjGuide button { border-color: var(--bad); color: var(--bad); background: var(--card-bg); margin-top: 4px; }
+
   /* ---- 队列行 / 陈旧标记 / 轨迹开关 ---- */
   .queueLine { font-size: 13px; color: var(--muted); margin-bottom: 8px; line-height: 1.8; }
   .queueLine b { color: var(--accent); }
@@ -376,11 +404,23 @@ async function doAuth() {
   const username = $('authUsername').value.trim();
   const password = $('authPassword').value;
   const url = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
-  const body = authMode === 'login' ? { username, password }
+  let body = authMode === 'login' ? { username, password }
     : { username, password, displayName: $('authDisplayNameInput').value.trim() };
+  // A 线 P0-1（注册邀请码地雷）：若邀请码框已插入，注册请求带上 inviteCode——
+  // 后端 REGISTER_INVITE_CODE 未开启时该字段被忽略，开启时校验通过
+  if (authMode === 'register' && $('authInvite') && $('authInvite').value.trim()) body.inviteCode = $('authInvite').value.trim();
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json();
-  if (!res.ok) { $('authHint').className = 'hint bad'; $('authHint').textContent = data.error; return; }
+  if (!res.ok) {
+    $('authHint').className = 'hint bad'; $('authHint').textContent = data.error;
+    // 邀请码地雷拆除：注册失败且错误信息含「邀请码」（或后端发 inviteRequired 标记）→
+    // 动态插入邀请码输入框，用户补填后重试自动带 inviteCode 字段
+    if (authMode === 'register' && (data.inviteRequired || /邀请码/.test(String(data.error || '')))) {
+      ensureInviteBox();
+      $('authInvite')?.focus();
+    }
+    return;
+  }
   if (authMode === 'register') { toast('✅ 注册成功，已登录为「' + data.displayName + '」'); }
   $('authHint').textContent = '';
   await loadMe();
@@ -1618,11 +1658,15 @@ async function loadList() {
         ? `<span style="color:#e5484d">⚠ 切片告警×${r.embeddedParams.sliceWarnings.length}${Array.isArray(r.embeddedParams.nozzleDiameters) && r.embeddedParams.nozzleDiameters.length ? `｜喷嘴 ${esc(r.embeddedParams.nozzleDiameters.join('/'))}` : ''}</span><br>`
         : '');
     const rules = (r.appliedRules || []).map(x => esc(x.reason)).join('；');
-    // 状态轨迹折叠（2026-10-08 展示优化）：默认最近 2 条，展开全部（跨 15s 刷新保留）
+    // 状态轨迹（E 线提案 a：默认 6 阶段垂直时间轴紧凑视图，展开看完整逐条列表——跨 15s 刷新保留）
     const histAll = (r.history || []);
-    const histShown = expandedHist.has(r.id) ? histAll : histAll.slice(-2);
-    const hist = histShown.map(h => `${esc(fmtLocalTime(h.at))} ${esc(h.to)}${h.note ? '（' + esc(h.note) + '）' : ''}`).reverse().join('<br>')
-      + (histAll.length > 2 ? `<br><span class="histToggle" onclick="toggleHist('${r.id}')">${expandedHist.has(r.id) ? '▲ 收起轨迹' : `▼ 展开全部 ${histAll.length} 条轨迹`}</span>` : '');
+    // E 线提案 d：已取消/已驳回 + history 命中拒收/失败关键词 → 展开详情时插自查向导
+    const rjGuide = (expandedHist.has(r.id) && ['已取消', '已驳回'].includes(r.status)) ? renderRejectionGuide(r) : '';
+    const hist = expandedHist.has(r.id)
+      ? rjGuide + histAll.map(h => `${esc(fmtLocalTime(h.at))} ${esc(h.to)}${h.note ? '（' + esc(h.note) + '）' : ''}`).reverse().join('<br>')
+        + `<br><span class="histToggle" onclick="toggleHist('${r.id}')">▲ 收起轨迹（回到时间轴）</span>`
+      : renderTimeline(r, histAll)
+        + (histAll.length > 1 ? `<span class="histToggle" onclick="toggleHist('${r.id}')">▼ 展开全部 ${histAll.length} 条轨迹</span>` : '');
     // 打印中行内实时进度（从打印机状态 join——不用等下一轮整卡刷新）
     const livePrinter = ['打印中', '暂停'].includes(r.status) ? printers.find(p => p.name === r.printer) : null;
     const liveProg = livePrinter && livePrinter.progress
@@ -1692,6 +1736,111 @@ const expandedHist = new Set();
 const expandedParams = new Set();
 function toggleHist(id) { expandedHist.has(id) ? expandedHist.delete(id) : expandedHist.add(id); loadList(); }
 function toggleParam(id) { expandedParams.has(id) ? expandedParams.delete(id) : expandedParams.add(id); loadList(); }
+
+/* ================= 单据时间轴（E 线提案 a·关键词档） =================
+ * 按 history note 关键词把轨迹条目归入 6 个阶段节点（组内取最新一条 + 条数徽标），
+ * 组外杂项进「其他」节点；单据当前状态高亮对应节点。纯前端分组，零后端改动。
+ * 分组关键词来自实际写入源（reservationStore / dispatcher / reservation）：
+ *   提交=「提交预约」｜审批=「审批人/意见」｜排队=「已进入打印队列/分发失败回滚/重排」
+ *   视觉=「👁 视觉」｜打印=「开始打印 →」｜完成=「巡检补完成/取件回执」 */
+const TL_STAGES = [
+  { key: 'submit',  name: '提交',     re: /提交/ },
+  { key: 'review',  name: '审批',     re: /通过|驳回|审批/ },
+  { key: 'queue',   name: '排队',     re: /排队|入队|等待/ },
+  { key: 'visual',  name: '视觉确认', re: /👁|视觉/ },
+  { key: 'print',   name: '打印',     re: /开始打印|打印中/ },
+  { key: 'done',    name: '完成取件', re: /完成|取件|回执/ },
+];
+// 单据状态 → 时间轴高亮节点（未到/已过的中间节点仍显示命中态）
+const TL_STATUS_STAGE = {
+  '待审批': 'review', '已驳回': 'review', '已通过': 'queue', '排队中': 'queue',
+  '打印中': 'print', '暂停': 'print', '已完成': 'done', '已取消': 'queue',
+};
+
+function renderTimeline(r, histAll) {
+  if (!histAll || !histAll.length) return '';
+  // 归组：每条按首个命中的阶段入组；全不中 → 其他。
+  // 注意归组优先级 ≠ 展示顺序：视觉文案「👁 视觉模块工作中：等待板面清空」含「等待」，
+  // 排队正则会抢先命中——视觉必须排在排队之前判（dispatcher v126 实文案例证）
+  const MATCH_ORDER = [TL_STAGES[0], TL_STAGES[1], TL_STAGES[3], TL_STAGES[2], TL_STAGES[4], TL_STAGES[5]];
+  const groups = []; // {name, items:[]}
+  const others = [];
+  for (const h of histAll) {
+    const note = String(h.note || '') + String(h.to || '');
+    const st = MATCH_ORDER.find((s) => s.re.test(note));
+    if (st) {
+      let g = groups.find((x) => x.key === st.key);
+      if (!g) { g = { key: st.key, name: st.name, items: [] }; groups.push(g); }
+      g.items.push(h);
+    } else others.push(h);
+  }
+  // 渲染顺序 = 固定阶段序（命中的组），杂项「其他」殿后
+  const rows = [];
+  for (const st of TL_STAGES) {
+    const g = groups.find((x) => x.key === st.key);
+    if (g) rows.push({ name: st.name, items: g.items });
+  }
+  if (others.length) rows.push({ name: '其他', items: others });
+  const curKey = TL_STATUS_STAGE[r.status] || null;
+  // 当前节点回退：状态对应阶段无命中组时（如「已取消」但取消事件落「其他」），
+  // 高亮最后一个阶段节点，保证时间轴上始终看得到「现在在哪」
+  const stageKeys = rows.filter((x) => x.name !== '其他').map((x) => TL_STAGES.find((s) => s.name === x.name)?.key);
+  const effCur = stageKeys.includes(curKey) ? curKey : (curKey ? stageKeys[stageKeys.length - 1] : null);
+  return `<div class="tl">` + rows.map((row) => {
+    const last = row.items[row.items.length - 1];
+    const isCur = row.name !== '其他' && TL_STAGES.find((s) => s.name === row.name)?.key === effCur;
+    const cls = 'tl-node' + (isCur ? ' tl-cur' : ' tl-hit');
+    const body = row.items.length === 1
+      ? `<span class="tl-time">${esc(fmtLocalTime(last.at))}</span>${esc(last.note || last.to || '')}`
+      : `<span class="tl-time">${esc(fmtLocalTime(last.at))}</span>${esc((last.note || last.to || '').slice(0, 60))}${(last.note || '').length > 60 ? '…' : ''}`;
+    return `<div class="tl-row"><div class="${cls}"><span class="tl-dot"></span><div class="tl-name">${esc(row.name)}</div>${row.items.length > 1 ? `<span class="tl-badge" title="${row.items.length} 条轨迹">${row.items.length}</span>` : ''}</div><div class="tl-body">${body}</div></div>`;
+  }).join('') + `</div>`;
+}
+
+/* ================= 拒收/失败自查向导（E 线提案 d·关键词档） =================
+ * 已取消/已驳回单展开详情时：history note 命中「拒收|不匹配|失败」→ 红色提示条 + 分步指引。
+ * 材料类失败（含「材料|CF|耗材」）给换料三步 + [重新提交]（滚动到提交表单并预填文件名提示）；
+ * 其他失败给通用三步。关键词与 dispatcher v161b 拒收文案（「用料…不匹配…——拒收」）对齐。 */
+function renderRejectionGuide(r) {
+  if (!['已取消', '已驳回'].includes(r.status)) return ''; // 终态守卫：进行中单的「分发失败回滚」不触发向导
+  const notes = (r.history || []).map((h) => String(h.note || '')).join('；');
+  if (!/拒收|不匹配|失败/.test(notes)) return '';
+  const isMaterial = /材料|CF|耗材/.test(notes);
+  const steps = isMaterial
+    ? '<span class="rjStep">① 确认机端装料（提交页有实时料位显示）② 如需换材料回切片软件重切 ③ 重新提交（提交口会自动初审）</span>'
+      + `<button class="mini" onclick="reprefill('${esc(r.id)}')">重新提交</button>`
+    : '<span class="rjStep">① 查看轨迹里的失败原因 ② 修正后重新提交 ③ 反复失败联系管理员</span>';
+  return `<div class="rjGuide"><div class="rjHead">⚠️ 该单因${isMaterial ? '材料' : '执行'}问题被拒收/失败——自查向导</div>${steps}</div>`;
+}
+
+/** 向导 [重新提交]：滚动到提交表单并预填提示（源文件不出终端态机，重传需用户自选） */
+function reprefill(id) {
+  const r = (window.__records || []).find((x) => x.id === id);
+  const card = $('submitCard') || document.querySelector('.submit-card');
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (r && r.fileName) {
+    const file = $('file');
+    if (file) file.focus({ preventScroll: true });
+    const hint = $('submitHint');
+    if (hint) { hint.textContent = `📎 请重选原文件 ${r.fileName}（如需换材料，先回切片软件重切再提交）`; }
+  }
+}
+
+/* ================= 注册邀请码地雷拆除（A 线 P0-1） =================
+ * 后端 REGISTER_INVITE_CODE 开启时注册报「注册邀请码错误（请向管理员获取）」，
+ * 但注册表单没有邀请码框（前端地雷）。方案：注册失败且错误信息含「邀请码」时
+ * 动态插入邀请码输入框，重试带 inviteCode 字段——后端未开启时零影响、开启时自动适配。 */
+function ensureInviteBox() {
+  if ($('authInvite')) return; // 已插入（换回登录页再切注册也复用同一个框）
+  const row = $('authPassword')?.parentElement;
+  if (!row) return;
+  const cell = document.createElement('div');
+  cell.id = 'authInviteCell';
+  cell.style.flex = '1'; // 注册行内与姓名框同宽（flex 布局）
+  cell.innerHTML = '<label>注册邀请码（找管理员获取）</label><input type="text" id="authInvite" placeholder="REGISTER_INVITE_CODE 开启时必填">';
+  row.parentElement.insertBefore(cell, row); // 插在密码框前
+}
 
 // 审批操作/通过并分发对话框已迁至独立审批台 public/approve.html（2026-10-18 曼波令）
 

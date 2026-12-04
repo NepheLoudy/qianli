@@ -22,6 +22,7 @@
 // ============================================================
 
 const fs = require('fs');
+const net = require('net');
 
 // /detail.status → 拓竹口径 gcodeState（manager.resolveJobEvent 只认这组值）
 const STATUS_MAP = {
@@ -453,10 +454,64 @@ class FlashforgeClient {
     }, PRINT_TIMEOUT_MS);
   }
 
-  /** 远端文件清单（/gcodeList，观察台/分发去重用）——清单可能较大，放宽到 20s */
+  /** 远端文件清单（/gcodeList，观察台/分发去重用）——清单可能较大，放宽到 20s
+   *  v163 备案：暂无调用方（闪铸文件管理 UI 未建），后续接 /gcodeList 端点时启用 */
   async listFiles() {
     const data = await this.postJson('/gcodeList', this.auth, 20000);
     return (data && data.gcodeFileList) || [];
+  }
+
+  /**
+   * 8899 TCP 实时坐标查询（2026-12-05 DEVLOG v160 已验证协议）：`~M114\n` 回
+   * `X:123.45 Y:67.8 Z:9.01 ...` 格式。要点：
+   *   - 8899 免认证（不走 serial/checkCode）；`~` 前缀必须——裸命令被固件静默吞；
+   *   - 一次查询一连接（net.connect → 发令 → 行缓冲收集 → 用完即关），不复用 8898
+   *     轮询通道，也不与既有 /detail 链路互相影响；
+   *   - 3s 总超时；解析失败回 { ok:false, raw }，连接/超时错误直接抛给调用方。
+   * @returns {Promise<{x: number|null, y: number|null, z: number|null, ok: boolean, raw?: string}>}
+   */
+  queryPosition() {
+    return new Promise((resolve, reject) => {
+      const sock = net.connect({ host: this.config.host, port: 8899, timeout: 3000 });
+      let buf = '';
+      let settled = false;
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch { /* 已关 */ }
+        fn(arg);
+      };
+      const timer = setTimeout(() => done(reject, new Error(`8899 M114 查询超时（3s）: ${this.config.host}`)), 3000);
+      sock.setTimeout(3000, () => done(reject, new Error(`8899 连接空闲超时: ${this.config.host}`)));
+      sock.on('error', (err) => done(reject, err));
+      sock.on('connect', () => sock.write('~M114\n'));
+      sock.on('data', (d) => {
+        buf += d.toString('utf8');
+        // 行缓冲：M114 回报以换行收尾，凑齐含坐标的完整行才解析
+        if (!buf.includes('\n')) return;
+        done(resolve, this._parseM114(buf));
+      });
+      sock.on('close', () => {
+        // 服务端先关连接且缓冲里有内容（无换行）也尝试解析一次
+        if (!settled && buf.trim()) done(resolve, this._parseM114(buf));
+      });
+    });
+  }
+
+  /** M114 报文 → {x, y, z, ok, raw}（纯函数便于测试）：`X:12.3 Y:4.5 Z:0.0` 冒号+数值 */
+  _parseM114(raw) {
+    const out = { x: null, y: null, z: null, ok: false, raw: String(raw || '') };
+    const text = out.raw;
+    const grab = (axis) => {
+      const m = new RegExp(`\\b${axis}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`, 'i').exec(text);
+      return m ? Number(m[1]) : null;
+    };
+    out.x = grab('X');
+    out.y = grab('Y');
+    out.z = grab('Z');
+    out.ok = out.x != null || out.y != null || out.z != null;
+    return out;
   }
 
   // ---------- HTTP 底座 ----------

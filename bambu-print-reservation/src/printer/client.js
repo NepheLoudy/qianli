@@ -2,7 +2,6 @@ const { BambuLink } = require('bambu-link');
 const { Client: SSHClient } = require('ssh2');
 const ftp = require('ftp');
 const { Client: FTPSClient } = require('basic-ftp');
-const net = require('net');
 const tls = require('tls');
 const { capabilitiesFor } = require('./capabilities');
 const { Readable } = require('stream');
@@ -995,10 +994,11 @@ class PrinterClient {
     if (model.includes('X1') || model.includes('H2D')) {
       return new RtpsSession({ host: this.config.host, password: this.config.accessCode }).connect();
     }
-    // 历史兜底：曾按「P1/A1 = TCP6000 裸 H.264」实现，2026-10-17 A1 mini 实机证伪
-    // （裸连零字节——实为 TLS+认证包的 JPEG 帧流，见 openCameraJpegStream）。
-    // P1/A1 已改走 MJPEG 通道，本分支不应再被触达
-    return net.connect({ host: this.config.host, port: 6000, timeout: 8000 });
+    // v163 死代码清理：原「P1/A1 = TCP6000 裸 H.264」兜底分支已删——2026-10-17 A1 mini
+    // 实机证伪（裸连零字节，实为 TLS+认证包的 JPEG 帧流，见 openCameraJpegStream），
+    // P1/A1 早已改走 MJPEG 通道，该分支不可达（返回裸 socket 还会让消费方拿到非会话对象）。
+    // 现仅 H2/X1 判定通过，其余机型直接抛不支持
+    throw new Error('该机型不支持 RTSP 画面通道（P1/A1 系走 MJPEG，机型判定异常请查 capabilities 配置）');
   }
 
   /**
@@ -1162,6 +1162,8 @@ class PrinterClient {
     }
   }
 
+  // v163 备案：SSH 22 真机全关（22 端口链路上传通道已由 FTPS 优先取代）仅测试桩引用——
+  // 若确认无回归需求可退役 ssh2 依赖（FTP 兜底链的兄弟函数，暂保留）
   sftpPut(buffer, remotePath) {
     return new Promise((resolve, reject) => {
       const tryUpload = (sftp) => {

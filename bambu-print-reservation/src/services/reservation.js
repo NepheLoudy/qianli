@@ -870,21 +870,12 @@ function precheckSlicedSubmission(input = {}) {
   if (lists.length) {
     const states = input.apiStates || [];
     // 与 dispatcher.materialMatch 同口径（exact/家族前缀软匹配 + v161 CF 互斥闸）——
-    // 本地实现避免 require dispatcher（其模块 init 会连生产打印机，轻量消费方/单测
-    // require reservation 即被拖连）。cfOf 边界与 dispatcher 逐字对齐，改一处必须
-    // 同步另一处（test/dispatcher-test.js 有口径断言）
+    // 2026-12-05 D 线拆分：唯一权威实现抽到 dispatch/pure（零真机依赖，require 不连
+    // 生产打印机），此处直接复用；原手抄副本已删除——双份口径不复存在，改一处即全局
+    // 生效（test/dispatcher-test.js 有口径断言）
+    const materialMatch = require('./dispatch/pure').materialMatch;
+    // CF 态判定（错误提示「互斥」语义用）：与 pure.materialMatch 内部 cfOf 同正则
     const cfOf = (s) => /(^|[-_])CF([-_]|$)/.test(String(s || '').toUpperCase());
-    const materialMatch = (required, trayType) => {
-      const a = String(required || '').trim().toUpperCase();
-      const b = String(trayType || '').trim().toUpperCase();
-      if (!a || !b) return false;
-      if (a === b) return 'exact';
-      const isPrefixed = b.startsWith(a + '-') || a.startsWith(b + '-');
-      if (!isPrefixed) return false;
-      // v161：基材↔-CF 跨界=拒（P1S 打废实案）——PETG 件不能落 PETG-CF 槽
-      if (cfOf(a) !== cfOf(b)) return false;
-      return 'family';
-    };
     const verdicts = targets.map((p) => {
       const st = states.find((s) => String(s.id) === String(p.id));
       if (!st || st.stateStale || !Array.isArray(st.ams) || !st.ams.some((t) => t.type)) return { p, ok: null };

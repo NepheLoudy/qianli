@@ -601,6 +601,20 @@ class PrinterManager {
     return this._bambuClient(printerId).setNozzleTemp(deg);
   }
 
+  /**
+   * 实时坐标查询（v163 B 线机会①）：闪铸走 8899 TCP `~M114` 通道（免认证、
+   * 一连接一查询），拓竹链路无对应通道——直接人话拒绝，不 TypeError。
+   * @returns {Promise<{x,y,z,ok,raw?}>}
+   */
+  async queryPrinterPosition(printerId) {
+    const client = this.clients[printerId];
+    if (!client) throw new Error('打印机未注册');
+    if (this.printerStates[printerId].brand !== 'flashforge') {
+      throw new Error('该机型不支持坐标查询（仅闪铸 8899 通道）');
+    }
+    return client.queryPosition();
+  }
+
   setBedTempOnPrinter(printerId, deg) {
     return this._bambuClient(printerId).setBedTemp(deg);
   }

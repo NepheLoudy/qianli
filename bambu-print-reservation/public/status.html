@@ -78,6 +78,10 @@
 .qk-row:first-child { border-top: 1px solid var(--line); }
 .qk-row:hover { background: var(--surface); }
 .qk-badge { font-size: 11.5px; border: 1px solid; padding: 1px 8px; white-space: nowrap; }
+/* v163 队列总览泳道（E 线 b）：复用 qk-row/qk-badge 骨架，仅加泳道头与队尾统计行 */
+.qo-lane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.qo-lane-head b { font-size: 13px; }
+.qo-count { font-size: 11.5px; color: var(--subtle); margin-left: auto; }
 </style>
 </head>
 <body>
@@ -108,6 +112,11 @@
   <div class="card" id="quickOps" style="margin-top:12px">
     <h3 style="margin:0 0 8px;font-size:14px">📋 单据快捷操作 <span class="detail" style="font-weight:400">——待取件/进行中的单直接在此确认与处理（15s 刷新）</span></h3>
     <div id="quickOpsList"><div class="detail">加载中…</div></div>
+  </div>
+  <!-- v163 E 线提案 b：队列总览全量版（按机泳道）——消费 GET /api/dispatch/queue -->
+  <div class="card" id="queueOverview" style="margin-top:12px">
+    <h3 style="margin:0 0 8px;font-size:14px">📋 队列总览 <span class="detail" style="font-weight:400">——按机器泳道：在打 / 等取件 / 熔断 / 排队（15s 刷新）</span></h3>
+    <div id="queueOverviewList"><div class="detail">加载中…</div></div>
   </div>
   <div class="grid" id="fleet"><div class="detail">加载中…</div></div>
 </div>
@@ -219,6 +228,95 @@ async function qkCancel(id) {
   loadQuickOps();
 }
 
+// ---------- v163 E 线提案 b：队列总览全量版（按机泳道） ----------
+// 数据源 GET /api/dispatch/queue：{queue, printing, receiptHold, storageHold, givenUp, durationBias}
+//   - queue 项：position/applicationNo/fileName/assignedPrinter(机器名|null)/isUrgent/estMinutes/remaining
+//   - printing 项：printer(机器名)/applicationNo/fileName/progress/remainingMinutes/estMinutes
+//   - receiptHold/storageHold 项：{printerId(数字), recordId}（需对 FLEET 反查机器名）
+// 泳道顺序：printing（绿）→ receiptHold（橙）→ storageHold → 排队（蓝，序号+ETA）
+// 预计时间口径：queue 项自带 estMinutes（后端 durationBias 校准后的队列 ETA）；
+// 在打剩余分钟优先 remainingMinutes（机端实时），退化 estMinutes
+let QO_SNAP = null; // 最近一轮快照（机队渲染与队列渲染异步节拍，互不依赖）
+let QO_LAST = 0;    // 15s 节流（合入 5s 主轮询调用，但实际拉取至少间隔 15s）
+async function loadQueueOverview(force = false) {
+  const box = $('queueOverviewList');
+  if (!box) return;
+  if (!force && Date.now() - QO_LAST < 15000) return;
+  QO_LAST = Date.now();
+  let data = null;
+  try {
+    const res = await fetch('/api/dispatch/queue');
+    if (res.status === 401) { location.reload(); return; }
+    if (res.status === 403) { box.innerHTML = '<div class="detail">🔐 队列总览需审批人权限——当前账号无权查看（单据操作不受影响）</div>'; return; }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
+  } catch { return; } // 静默——下一轮再试（网络闪断不白屏）
+  QO_SNAP = data;
+  const queue = Array.isArray(data.queue) ? data.queue : [];
+  const printing = Array.isArray(data.printing) ? data.printing : [];
+  const receiptHold = Array.isArray(data.receiptHold) ? data.receiptHold : [];
+  const storageHold = Array.isArray(data.storageHold) ? data.storageHold : [];
+  const givenUp = Array.isArray(data.givenUp) ? data.givenUp : [];
+  // 泳道集合：机队登记六台 + 快照中出现但未登记的机器名（口径一致不丢道）
+  const laneNames = [];
+  for (const p of (FLEET || [])) if (p.name && !laneNames.includes(p.name)) laneNames.push(p.name);
+  for (const nm of [...printing.map((t) => t.printer), ...queue.map((t) => t.assignedPrinter)]) {
+    if (nm && nm !== '待分配机' && !laneNames.includes(nm)) laneNames.push(nm);
+  }
+  const receiptByName = new Map(); // 机器名 → recordId（等取件闸）
+  for (const h of receiptHold) {
+    const p = (FLEET || []).find((x) => String(x.id) === String(h.printerId));
+    if (p) receiptByName.set(p.name, h.recordId);
+  }
+  const storageByName = new Map(); // 机器名 → {recordId, at}（存储熔断）
+  for (const h of storageHold) {
+    const p = (FLEET || []).find((x) => String(x.id) === String(h.printerId));
+    if (p) storageByName.set(p.name, h);
+  }
+  // 闸龄口径：storageHold.at 是挂闸毫秒时间戳；receiptHold 无 at 字段（后端 TTL 计时源
+  // 不随快照透出）——等取件只标「打完等回执」，不算闸龄，避免编数
+  const unassigned = queue.filter((t) => !t.assignedPrinter);
+  const hasAnything = printing.length || receiptHold.length || storageHold.length || queue.length || givenUp.length;
+  if (!hasAnything) { box.innerHTML = '<div class="detail">✅ 队列空闲，全部机器就绪</div>'; return; }
+  const badge = (color, text) => `<span class="qk-badge" style="color:${color};border-color:${color}">${text}</span>`;
+  const estTxt = (t) => Number(t.estMinutes) > 0 ? `（预计还要 ${Math.round(t.estMinutes)} 分钟）` : '';
+  const rows = [];
+  for (const lane of laneNames) {
+    const cells = [];
+    const pr = printing.find((t) => t.printer === lane);
+    if (pr) {
+      const pct = Math.round(Number(pr.progress) || 0);
+      const remMins = Number(pr.remainingMinutes) > 0 ? Number(pr.remainingMinutes) : (Number(pr.estMinutes) > 0 ? Number(pr.estMinutes) : null);
+      cells.push(`${badge('var(--ok)', '🖨 在打')} <b>${esc(pr.applicationNo || '')}</b> <span class="detail">${esc(pr.fileName || '')} · ${pct}%${remMins ? ` · 剩余约 ${Math.round(remMins)} 分钟` : ''}</span>`);
+    }
+    if (receiptByName.has(lane)) cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(receiptByName.get(lane)))}）——取件确认后队列继续</span>`);
+    if (storageByName.has(lane)) cells.push(`${badge('var(--bad)', '💾 存储熔断')} <span class="detail">机端存储异常已熔断（单 ${esc(String(storageByName.get(lane).recordId || ''))}）——需人工处理后恢复</span>`);
+    const laneQueue = queue.filter((t) => t.assignedPrinter === lane);
+    for (const t of laneQueue) {
+      cells.push(`${badge('var(--accent)', `⏳ 排队第 ${t.position} 位`)} <b>${esc(t.applicationNo || t.recordId || '')}</b> <span class="detail">${esc(t.fileName || '')}${t.isUrgent ? ' ⚡加急' : ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}${estTxt(t)}</span>`);
+    }
+    if (!cells.length) cells.push('<span class="detail">✅ 就绪——空闲可接单</span>');
+    rows.push(`<div class="qk-row">
+      <div class="qo-lane-head"><b>${esc(lane)}</b><span class="qo-count">${laneQueue.length ? laneQueue.length + ' 单排队' : '无排队'}</span></div>
+      ${cells.map((c) => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:3px 0">${c}</div>`).join('')}
+    </div>`);
+  }
+  // 「待分配」道：未指定机器的单（派单引擎自动匹配后归入机道）
+  if (unassigned.length) {
+    const cells = unassigned.map((t) =>
+      `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:3px 0">${badge('var(--accent)', `⏳ 排队第 ${t.position} 位`)} <b>${esc(t.applicationNo || t.recordId || '')}</b> <span class="detail">${esc(t.fileName || '')}${t.isUrgent ? ' ⚡加急' : ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}${estTxt(t)}</span></div>`).join('');
+    rows.push(`<div class="qk-row">
+      <div class="qo-lane-head"><b>📮 待分配</b><span class="qo-count">${unassigned.length} 单</span></div>${cells}
+    </div>`);
+  }
+  // 「重试耗尽」尾注（givenUp：不占机道但值得看见——黄条提示人工恢复）
+  if (givenUp.length) {
+    const g = givenUp[0];
+    rows.push(`<div class="qk-row"><span class="qk-badge" style="color:var(--warn);border-color:var(--warn)">⚠️ 重试耗尽</span> <span class="detail">${givenUp.length} 单等待人工恢复（如 ${esc(g.applicationNo || g.recordId || '')}${g.retries != null ? `，已重试 ${g.retries} 次` : ''}）——管理员可在主界面恢复或重派</span></div>`);
+  }
+  box.innerHTML = rows.join('');
+}
+
 function applyRole() {
   IS_REVIEWER = ['reviewer', 'admin'].includes(ME.role);
   IS_ADMIN = ME.role === 'admin';
@@ -253,8 +351,11 @@ function enter() {
   $('statusHeader').style.display = '';
   $('userbox').innerHTML = `<span class="sub">${esc(ME.displayName)}（${esc(ME.role)}）</span> <button onclick="fetch('/api/auth/logout',{method:'POST'}).then(()=>location.reload())">退出</button>`;
   // 轮询守卫（审查修复 v62）：页面隐藏暂停、恢复立即拉一轮
-  startPolling(() => { loadFleet(); loadQuickOps(); }, 5000);
+  // 队列总览走独立轻量节拍（15s，startPolling 单 timer 限制下与 5s 主轮询合流：
+  // 由主轮询每 3 轮触发一次，避免 startPolling 的 __pollTimer 互相顶掉）
+  startPolling(() => { loadFleet(); loadQuickOps(); loadQueueOverview(); }, 5000);
   loadQuickOps();
+  loadQueueOverview();
 }
 // 页面隐藏时暂停轮询（审查修复 v62，四页同款口径）：startPolling 已抽至 /common.js（v121 P3）
 

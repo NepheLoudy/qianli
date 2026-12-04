@@ -126,8 +126,11 @@ check('静态锚：切片栏锁死三处接线（probe 用料/colors RGB 表/提
   assert.ok(front.includes('renderColorSwatches'), '预约台必须有机端实时色板');
   assert.ok(front.includes('applySlicedLocks'), '切片栏锁死必须接线');
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  assert.ok(disp.includes('user-downgrade'), '降级档位必须存在');
   assert.ok(disp.includes('颜色降级'), '降级播报必须落日志/轨迹');
+  // D 线拆分（2026-12-05）：autoMapEntry（降级档位产地）抽到 dispatch/pure.js——
+  // 静态锚 grep 路径随函数搬家，dispatcher.js 保留播报接线
+  const pure = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');
+  assert.ok(pure.includes('user-downgrade'), '降级档位必须存在（pure.js 纯函数层）');
 });
 
 process.exit(failures > 0 ? 1 : 0);

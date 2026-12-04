@@ -2285,6 +2285,30 @@ app.get('/api/printers/:id/ams-options', requireUser(), (req, res) => {
   });
 });
 
+// 实时轴坐标（v163 D 工位接线，reviewer+）：闪铸 8899 ~M114 查询（已验证协议：
+// ~ 前缀必须/免认证/一查询一连接）；拓竹暂无对应通道（MQTT 报文无坐标字段）
+app.get('/api/printers/:id/position', requireUser({ role: 'reviewer' }), async (req, res) => {
+  try {
+    const pos = printerManager.queryPrinterPosition(parseInt(req.params.id));
+    res.json(pos);
+  } catch (err) {
+    const msg = String(err.message || err);
+    res.status(msg.includes('不支持') || msg.includes('未注册') ? 400 : 500).json({ error: msg, ok: false });
+  }
+});
+
+// 排队者催办上一单取件人（v163 E-c，登录即可——催自己的排队单）：每单每日 1 次节流；
+// 服务端定位阻塞链（闸单→确认人/申请人），固定话术不可自定义（社交护栏）
+app.post('/api/dispatch/queue/:id/nudge', requireUser(), (req, res) => {
+  try {
+    const out = dispatcher.nudgeQueueHolder(req.params.id, req.user.id);
+    res.json(out);
+  } catch (err) {
+    const msg = String(err.message || err);
+    res.status(/不在排队|没有取件闸|手动压闸|直打件|找不到|催办过了|未指定/.test(msg) ? 400 : 500).json({ error: msg });
+  }
+});
+
 // 料信息远程写入（admin，2026-10-17 曼波令「编辑=覆盖打印机本地数据，不是本地显示层」）：
 // body { slot, type, colorHex }；成败如实回报（reflected=状态回读已体现目标值）
 app.post('/api/printers/:id/ams-setting', requireUser('admin'), async (req, res) => {
