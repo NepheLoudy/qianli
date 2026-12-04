@@ -410,6 +410,131 @@ class FlashforgeClient {
     return this.sendCommand('streamCtrl_cmd', { action: 'close' });
   }
 
+  // ---------- 速度/风扇/温度直控（2026-12-05 B 线机会③，协议层） ----------
+  //
+  // 协议依据：Parallel-7/flashforge-api-docs endpoints_5m_3.2.7.yaml（社区逆向，
+  // 本仓 PRINTER-LAN-API.md §2.2 标注「未逐条核验」——真机核验项见工位 F 报告）：
+  //   printerCtl_cmd      args 可部分更新：speed(50-150，固件按 M220 S<val> 映射并钳位) /
+  //                       chamberFan(0-100) / coolingFan(0-100) / zAxisCompensation——
+  //                       未提及字段按 -200 哨兵处理（=不变），因此**只发要改的字段，
+  //                       其余键一律不带**（发 0 会误关风扇）。
+  //   temperatureCtl_cmd  args：rightNozzle / platform / leftNozzle / chamber（°C，
+  //                       -100=关闭，缺省/-200=不变）。
+  // 灯控前车之鉴（2026-10-16 实证：受理≠动作）：三个命令全部带回读验证——命令回执
+  // success 后轮询 /detail 比对目标字段，超时未体现如实返回 reflected:false，
+  // 不假装成功。风扇用 circulateCtl_cmd 与百分比语义不符（那是 AD5X 内外循环字符串
+  // 开关），故风扇统一走 printerCtl_cmd。
+
+  /** 命令后 /detail 回读（stopPrint 的轮询模式抽通用）：matcher 命中即真；超时回 false
+   *  并附最后一次 /detail（真机核验用——一眼看固件到底把字段回成了啥） */
+  async _waitForDetailReflect(matcher, { timeoutMs = 12000, pollMs = 1500 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    let lastDetail = null;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, pollMs));
+      try {
+        const d = await this.postJson('/detail', this.auth);
+        lastDetail = (d && d.detail && typeof d.detail === 'object') ? d.detail : d;
+        if (lastDetail && matcher(lastDetail)) return { reflected: true, lastDetail };
+      } catch { /* 单次查询失败继续等（与 stopPrint 同口径） */ }
+    }
+    return { reflected: false, lastDetail };
+  }
+
+  /** 回读未体现时的如实注记 + 最后观测值 */
+  _notReflected(lastDetail, fields) {
+    const observed = {};
+    fields.forEach((f) => { observed[f] = lastDetail ? lastDetail[f] : null; });
+    return { sent: true, reflected: false, observed, note: '已受理但状态未体现——固件可能空转（受理≠动作）' };
+  }
+
+  /**
+   * 打印速度倍率（printerCtl_cmd speed）：固件钳位 50-150，请求超界本地先钳并如实标注。
+   * 回读 /detail.printSpeedAdjust（spdMag 的机端源字段，getPrintStatus 同源）。
+   * @returns {{sent, reflected, applied, clamped, ack, observed?, note?}}
+   */
+  async setSpeed(mag, opts = {}) {
+    const m = Math.round(Number(mag));
+    if (!Number.isFinite(m)) throw new Error(`速度倍率必须是数字（50-150），收到「${mag}」`);
+    const applied = Math.min(150, Math.max(50, m));
+    const ack = await this.sendCommand('printerCtl_cmd', { speed: applied });
+    const { reflected, lastDetail } = await this._waitForDetailReflect(
+      (d) => d.printSpeedAdjust != null && Math.abs(Number(d.printSpeedAdjust) - applied) <= 1,
+      opts
+    );
+    const out = { sent: true, reflected, applied, clamped: applied !== m, ack };
+    if (!reflected) Object.assign(out, this._notReflected(lastDetail, ['printSpeedAdjust']));
+    return out;
+  }
+
+  /**
+   * 风扇转速百分比（printerCtl_cmd coolingFan/chamberFan，0-100）。kind：
+   *   'cooling'（默认）= 打印件冷却风扇；'chamber' = 腔风扇；'both' = 两者同值。
+   * 回读 /detail.coolingFanSpeed / chamberFanSpeed（±2 容差）。
+   * @returns {{sent, reflected, kind, percent, ack, observed?, note?}}
+   */
+  async setFanSpeed(percent, kind = 'cooling', opts = {}) {
+    // 调用形态归一：kind 省略时第二个参就是 opts（对象）——不归一会把 opts 当 kind
+    // 拼成 '[object Object]' 拒单
+    if (kind && typeof kind === 'object') { opts = kind; kind = 'cooling'; }
+    const p = Math.round(Number(percent));
+    if (!Number.isFinite(p) || p < 0 || p > 100) {
+      throw new Error(`风扇转速必须是 0-100 的整数百分比，收到「${percent}」`);
+    }
+    const k = String(kind || '').trim().toLowerCase() || 'cooling';
+    const args = {};
+    if (k === 'cooling' || k === 'both') args.coolingFan = p;
+    if (k === 'chamber' || k === 'both') args.chamberFan = p;
+    if (!Object.keys(args).length) throw new Error(`风扇类型「${kind}」不认识（可用 cooling/chamber/both）`);
+    const ack = await this.sendCommand('printerCtl_cmd', args);
+    const want = [];
+    if (args.coolingFan != null) want.push(['coolingFanSpeed', args.coolingFan]);
+    if (args.chamberFan != null) want.push(['chamberFanSpeed', args.chamberFan]);
+    const { reflected, lastDetail } = await this._waitForDetailReflect(
+      (d) => want.every(([f, t]) => d[f] != null && Math.abs(Number(d[f]) - t) <= 2),
+      opts
+    );
+    const out = { sent: true, reflected, kind: k, percent: p, ack };
+    if (!reflected) Object.assign(out, this._notReflected(lastDetail, want.map(([f]) => f)));
+    return out;
+  }
+
+  /**
+   * 目标温度（temperatureCtl_cmd）：nozzle→rightNozzle（右/主喷嘴）、bed→platform，°C。
+   * 0=关闭（发 -100）；只发传入的通道，未传通道不带键（=不变）。C5P 四喷头的
+   * leftNozzle/chamber 通道本批不接（B 线只开主喷嘴+热床）。
+   * 回读 /detail.rightTargetTemp / platTargetTemp（±2 容差；关闭时固件应回 0）。
+   * @returns {{sent, reflected, target:{nozzle,bed}, ack, observed?, note?}}
+   */
+  async setTemp(nozzle, bed, opts = {}) {
+    const args = {};
+    const want = [];
+    const target = { nozzle: null, bed: null };
+    if (nozzle != null && nozzle !== '') {
+      const n = Math.round(Number(nozzle));
+      if (!Number.isFinite(n) || n < 0 || n > 320) throw new Error(`喷嘴目标温度必须在 0-320°C（0=关闭），收到「${nozzle}」`);
+      args.rightNozzle = n > 0 ? n : -100;
+      target.nozzle = n > 0 ? n : 0;
+      want.push(['rightTargetTemp', target.nozzle]);
+    }
+    if (bed != null && bed !== '') {
+      const b = Math.round(Number(bed));
+      if (!Number.isFinite(b) || b < 0 || b > 140) throw new Error(`热床目标温度必须在 0-140°C（0=关闭），收到「${bed}」`);
+      args.platform = b > 0 ? b : -100;
+      target.bed = b > 0 ? b : 0;
+      want.push(['platTargetTemp', target.bed]);
+    }
+    if (!want.length) throw new Error('setTemp 需要至少一个目标温度（nozzle / bed 至少传一个）');
+    const ack = await this.sendCommand('temperatureCtl_cmd', args);
+    const { reflected, lastDetail } = await this._waitForDetailReflect(
+      (d) => want.every(([f, t]) => d[f] != null && Math.abs(Number(d[f]) - t) <= 2),
+      opts
+    );
+    const out = { sent: true, reflected, target, ack };
+    if (!reflected) Object.assign(out, this._notReflected(lastDetail, want.map(([f]) => f)));
+    return out;
+  }
+
   // ---------- 文件分发（/uploadGcode + /printGcode） ----------
 
   /**

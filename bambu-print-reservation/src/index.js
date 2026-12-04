@@ -1,5 +1,5 @@
 const express = require('express');
-const http = require('http');
+// （const http = require('http') 已随 mjpeg 代理端点迁入 routes/printers.js——D 线拆分 2026-12-05）
 const { WebSocketServer } = require('ws');
 // dotenv 必须最先加载（config 内 require('dotenv').config）：authStore/processRules/
 // trainingStore 等服务模块在顶层读 process.env.XXXX 决定存储路径——晚于它们加载
@@ -17,8 +17,7 @@ const reservationStore = require('./services/reservationStore');
 const processRules = require('./services/processRules');
 const dispatcher = require('./services/dispatcher');
 const printerManager = require('./printer/manager');
-const { BAMBU_FILAMENT_PRESETS } = require('./printer/client');
-const FlashforgeClient = require('./printer/flashforge');
+// （BAMBU_FILAMENT_PRESETS/FlashforgeClient 已随 printers 路由组迁入 routes/printers.js——D 线拆分 2026-12-05）
 // 指令唯一出口：hub 经 POST /api/chat/command 转发（对话铁律——本仓不消费消息事件）
 const { executeCommand } = require('./services/chatService');
 
@@ -481,44 +480,8 @@ app.get('/api/training/fleet', requireUser(), (req, res) => {
   res.json({ machines: require('./services/printerFleet').load() });
 });
 
-// 温度历史（v64 生命体征面板数据源）：全机队一次拉走（内存环形缓冲 ≈30 分钟 @5s 采样）
-// v124 AMS 特种槽位隔离（曼波令）：观察台设置某机的隔离槽清单——自动分发永不碰，
-// 仅提单「特种耗材开关」手动指定可入。GET=机队坞/观察台渲染，POST=admin 全量覆盖
-app.get('/api/printers/:id/special-slots', requireUser(), (req, res) => {
-  try {
-    const pr = (printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
-      || config.printers.find((p) => String(p.id) === String(req.params.id)));
-    if (!pr) return res.status(404).json({ error: '打印机不存在' });
-    res.json({ printer: pr.name, specialSlots: require('./services/specialSlotsStore').get(pr.name) });
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-app.post('/api/printers/:id/special-slots', requireUser('admin'), (req, res) => {
-  try {
-    const pr = (printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
-      || config.printers.find((p) => String(p.id) === String(req.params.id)));
-    if (!pr) return res.status(404).json({ error: '打印机不存在' });
-    const slots = (req.body || {}).slots;
-    res.json(require('./services/specialSlotsStore').set(pr.name, slots));
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
-app.get('/api/printers/history', requireUser(), (req, res) => {
-  res.json(printerManager.getTempHistory());
-});
-
-// AMS 手动同步（v82 曼波令「ams 数据同步能力差」）：向全部在线拓竹机发 pushall 触发
-// 全量重推（料盘/温度/任务），换料后不用等自然轮询；闪铸 HTTP 轮询本就准实时无需此操作
-app.post('/api/printers/ams-sync', requireUser(), (req, res) => {
-  try {
-    res.json({ results: printerManager.refreshAllAms() });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+// 温度历史 / AMS 特种槽位隔离 / AMS 手动同步端点已随 D 线拆分（2026-12-05 G 工位）
+// 迁入 routes/printers.js——挂载点统一在下方 printers 路由组块（原 :id 路由位置）
 
 // 拟合度（2026-10-12 曼波纠正置信度语义）：引擎按人工工况算的参数 vs 专家切片参数，
 // 衡量规则库对此 case 的覆盖程度；差异项即「可被记忆的参数」（一键转规则候选）
@@ -1143,35 +1106,10 @@ app.get('/api/reservations/:id', requireUser(), async (req, res) => {
 });
 
 // ---------- 审批台切片预览（2026-10-18 P0）：真实刀轨分层截面 ----------
-// 解析切片产物内嵌 gcode（3mf 的 Metadata/plate_1.gcode / 闪铸单 .gcode），按 Z 层
-// 抽出挤出路徑供前端画截面视图；解析结果按文件 mtime+size 缓存（最多 6 份）。
-const slicePreviewCache = new Map();
-function readGcodeFromRecord(rec) {
-  const buf = fs.readFileSync(rec.filePath);
-  // 解压炸弹/超大文件护栏：单层预览不需要整份 GB 级 gcode 进内存
-  if (/\.gcode$/i.test(rec.fileName || '')) return buf.length <= 128 * 1024 * 1024 ? buf.toString('utf8') : null;
-  if (/\.3mf$/i.test(rec.fileName || '')) {
-    const AdmZipMod = require('adm-zip');
-    const zip = new AdmZipMod(buf);
-    const entry = zip.getEntry('Metadata/plate_1.gcode');
-    if (!entry || Number((entry.header && entry.header.size) || 0) > 128 * 1024 * 1024) return null;
-    return entry.getData().toString('utf8');
-  }
-  return null;
-}
-function getSliceLayers(rec) {
-  if (!rec || rec.fileCleaned || !rec.filePath) return null;
-  const stat = fs.statSync(rec.filePath);
-  const key = `${rec.id}:${stat.mtimeMs}:${stat.size}`;
-  if (slicePreviewCache.has(key)) return slicePreviewCache.get(key);
-  const text = readGcodeFromRecord(rec);
-  if (!text) return null;
-  const { parseGcodeLayers, compactLayers } = require('./services/gcodeLayers');
-  const layers = compactLayers(parseGcodeLayers(text));
-  while (slicePreviewCache.size >= 6) slicePreviewCache.delete(slicePreviewCache.keys().next().value);
-  slicePreviewCache.set(key, layers);
-  return layers;
-}
+// 解析/缓存辅助（slicePreviewCache/readGcodeFromRecord/getSliceLayers）已随 D 线拆分
+// （2026-12-05 G 工位）抽到 routes/shared.js——本文件与 routes/printers.js（job-preview）
+// 共用同一份，禁止复制第二份。
+const { getSliceLayers, findApiPrinter } = require('./routes/shared');
 
 // 切片分层清单（reviewer+）：层号/Z/段数/全层包围盒 + 缩略图地址
 app.get('/api/reservations/:id/slice-layers', requireUser('reviewer'), async (req, res) => {
@@ -2002,300 +1940,16 @@ app.get('/api/reservations/status/completed', requireUser(), async (req, res) =>
 });
 
 // 打印机实时状态（含内网 IP/温度/AMS，登录可见——不放匿名面；stateStale=报文过期失联标注）
-app.get('/api/printers', requireUser(), (req, res) => {
-  try {
-    const printers = printerManager.getApiStates();
-    res.json(printers);
-  } catch (err) {
-    console.error('获取打印机状态失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
+// ---------- printers 路由组（D 线拆分第一步，2026-12-05 G 工位） ----------
+// 全部 /api/printers/* 端点（32 个）已迁入 routes/printers.js——本挂载点保持原 :id 路由
+// 的相对顺序（reservations 之后、dispatch 之前）；组内「字面路径在 :id 前」纪律与
+// /available 遮蔽事故（DEVLOG:14）防线见 routes/printers.js 文件头。
+app.use('/api/printers', require('./routes/printers'));
 
-app.get('/api/printers/available', requireUser(), (req, res) => {
-  try {
-    const printers = printerManager.getAvailablePrinters();
-    res.json(printers);
-  } catch (err) {
-    console.error('获取可用打印机失败:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// v135 当前件切片预览（曼波令「切片图像预览也要在状态页看到」）：找该机在打任务对应的
-// 预约单（dispatch printing 池按 printerId 反查 recordId → 单据；机端直打/历史单无单据
-// 时按 subtaskName 文件名匹配最近单）→ 复用切片分层链返回 层元数据+缩略图地址。
-// 权限 reviewer+（切片链既有口径：/slice-layers、/thumbnail 同门槛）
-app.get('/api/printers/:id/job-preview', requireUser('reviewer'), async (req, res) => {
-  try {
-    const printerId = Number(req.params.id);
-    const state = printerManager.getPrinterState(printerId);
-    if (!state) return res.status(404).json({ error: '打印机不存在' });
-    const dispatcher = require('./services/dispatcher');
-    // ①在册任务直查（printing 池 → recordId）
-    let recordId = null;
-    try {
-      const snap = dispatcher.getPrintingSnapshot();
-      const hit = snap.find((t) => t.printer === state.name);
-      if (hit) recordId = hit.recordId || null;
-    } catch { /* 快照失败走文件名匹配 */ }
-    // ②快照 DTO 无 recordId（getPrintingSnapshot 未透出）→ 状态层补查
-    if (!recordId) {
-      try {
-        const printing = [...dispatcher.printing.entries()].find(([pid]) => String(pid) === String(printerId));
-        if (printing) recordId = printing[1].recordId;
-      } catch { /* 引擎内部态不可达 */ }
-    }
-    // ③文件名匹配兜底（机端直打/续打残留）：按 subtaskName/currentJob 匹配最近单据
-    const wantFile = String(state.subtaskName || state.currentJob || '').trim();
-    if (!recordId && wantFile) {
-      const store = require('./services/reservationStore');
-      const recs = store.list().filter((r) => (r.fileName || '').trim() === wantFile);
-      if (recs.length) recordId = recs[recs.length - 1].id; // 最近一单
-    }
-    if (!recordId) return res.json({ printer: state.name, available: false, reason: '当前任务无对应预约单（机端直打或非系统派单）' });
-    const rec = await reservationService.getReservationById(recordId);
-    if (!rec) return res.json({ printer: state.name, available: false, reason: `单据 ${recordId} 不存在` });
-    const layers = getSliceLayers(rec);
-    const thumbOk = !rec.fileCleaned && rec.filePath && /\.3mf$/i.test(rec.fileName || '');
-    if (!layers && !thumbOk) return res.json({ printer: state.name, available: false, reason: '单据文件不可读（已清理或非切片产物）' });
-    const bounds = layers && layers.length ? layers.reduce((acc, l) => {
-      const [a, b, c, d] = l.bounds;
-      return [Math.min(acc[0], a), Math.min(acc[1], b), Math.max(acc[2], c), Math.max(acc[3], d)];
-    }, [Infinity, Infinity, -Infinity, -Infinity]) : null;
-    res.json({
-      printer: state.name,
-      available: true,
-      recordId,
-      applicationNo: rec.applicationNo || recordId,
-      fileName: rec.fileName,
-      thumbnail: thumbOk ? `/api/reservations/${encodeURIComponent(recordId)}/thumbnail` : null,
-      count: layers ? layers.length : 0,
-      bounds,
-      layerNum: Number(state.layerNum) || 0,
-      totalLayers: Number(state.totalLayers) || (layers ? layers.length : 0),
-    });
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 真机联调核对面（admin）：raw state 报文全量 + 连接/新鲜度元信息——AMS 报文形状、
-// gcodeState 序列等「待真机核对」假设出错时，用它区分「报文假设错了」还是「解析错了」
-app.get('/api/printers/:id/debug', requireUser('admin'), (req, res) => {
-  const debug = printerManager.getPrinterDebug(parseInt(req.params.id));
-  if (!debug) return res.status(404).json({ error: '打印机不存在' });
-  res.json(debug);
-});
-
-app.get('/api/printers/:id', requireUser(), (req, res) => {
-  try {
-    const { id } = req.params;
-    const printer = printerManager.getPrinterState(parseInt(id));
-    if (!printer) {
-      return res.status(404).json({ error: '打印机不存在' });
-    }
-    res.json(printer);
-  } catch (err) {
-    console.error('获取打印机状态失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 打印机控制端点分级（2026-10-15 观察台 v55，曼波拍板）：
-//   低危（暂停/恢复/灯/速度/风扇）= reviewer+；危险（停止/gcode/动机械）= admin
-//   「动机械」（回原点/轴移动/校准/退料）另有状态门控：仅空闲/完成/故障态可发（canJogMachine）
-
-// 动机械门控前置校验：非空闲态 409（前端按钮置灰为第一道，这里硬校验兜底）
-function requireIdleForMachine(printerId, res) {
-  const st = printerManager.getPrinterState(printerId);
-  if (!printerManager.canJogMachine(st ? st.gcodeState : '')) {
-    res.status(409).json({ error: `打印机非空闲态（${st ? st.status : '未知'}），禁止动机械指令` });
-    return false;
-  }
-  return true;
-}
-
-app.post('/api/printers/:id/print', requireUser('admin'), async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { filePath } = req.body;
-
-    if (!filePath) {
-      return res.status(400).json({ error: '文件路径不能为空' });
-    }
-
-    await printerManager.startPrintOnPrinter(parseInt(id), filePath);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('开始打印失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/printers/:id/pause', requireUser('reviewer'), async (req, res) => {
-  try {
-    const { id } = req.params;
-    await printerManager.pausePrintOnPrinter(parseInt(id));
-    res.json({ success: true });
-  } catch (err) {
-    console.error('暂停打印失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/printers/:id/resume', requireUser('reviewer'), async (req, res) => {
-  try {
-    const { id } = req.params;
-    await printerManager.resumePrintOnPrinter(parseInt(id));
-    res.json({ success: true });
-  } catch (err) {
-    console.error('恢复打印失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 停止打印（admin，2026-10-16 曼波真单批）：下发后**验证机器是否真的离开打印态**——
-// 「指令被收下但机器没停」此前是黑盒（stop 回执 success 不等于停机）；按机器实际状态
-// 如实回报（stopped/state/note），前端按结果提示，不再一律显示「已下发」
-app.post('/api/printers/:id/stop', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  console.log(`[停止] 收到停止请求 printer=${id}`);
-  try {
-    const gone = ['PRINTING', 'RUNNING', 'PAUSE', 'PREPARE', 'RESUME'];
-    const readState = () => {
-      const st = printerManager.getPrinterState(id);
-      return st ? String(st.gcodeState || '').toUpperCase() : '';
-    };
-    const before = readState();
-    const tracked = dispatcher.hasPrintingTask(id);
-    if (!gone.includes(before) && !tracked) {
-      return res.json({ success: true, wasPrinting: false, stopped: true, state: printerManager.getPrinterState(id)?.status || '', note: '机器当前未处于打印状态，无需停止' });
-    }
-    // 人工停机意图：系统停止没有 0300-400C 码，标记后 failed/idle 事件按「已取消」收尾
-    dispatcher.markHumanStop(id, '控制台停止');
-    let stopResult = null;
-    try {
-      stopResult = await printerManager.stopPrintOnPrinter(id);
-    } catch (err) {
-      dispatcher.clearHumanStop(id); // 指令没发出去，别把后续真实失败误判成人工取消
-      throw err;
-    }
-    // 状态验证：≤10s 内离开打印/暂停/准备态视为已停止（H2 状态转换慢是已知特性）。
-    // 闪铸（热修45）：两步式停止要 pause 停稳再 cancel，且 canceling 归一 IDLE——
-    // 判停口径改「到 IDLE」、窗口放宽 30s（PAUSE 只是两步式的中间态，不算停成）
-    const isFf = (printerManager.getPrinterState(id) || {}).brand === 'flashforge';
-    let stopped = false;
-    for (let i = 0; i < (isFf ? 15 : 5); i++) {
-      await new Promise((r) => setTimeout(r, 2000));
-      if (isFf ? readState() === 'IDLE' : !gone.includes(readState())) { stopped = true; break; }
-    }
-    if (!stopped) dispatcher.clearHumanStop(id); // 机器未响应停止，撤销意图
-    const st = printerManager.getPrinterState(id);
-    // 停止确认生效 → 立即按人工取消落「已取消」（不等后续 failed/idle 事件）
-    const cancelledRecordId = stopped ? await dispatcher.finalizeHumanStop(id, '控制台停止') : null;
-    res.json({
-      success: true,
-      wasPrinting: true,
-      stopped,
-      state: st ? st.status : '',
-      cancelled: Boolean(cancelledRecordId),
-      recordId: cancelledRecordId || undefined,
-      note: stopped ? undefined
-        : (stopResult && stopResult.cancelSent === false
-          ? '固件未响应暂停指令，已跳过取消（该固件对运行中任务直接取消会触发重打）——请到打印机屏幕上停止'
-          : '指令被机器受理但状态未变化——请查看机器屏幕（固件可能未响应停止指令）'),
-    });
-  } catch (err) {
-    console.error('停止打印失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 清除任务错误残留（admin，2026-10-16 曼波真单批）：H2 固件取消/失败后残留 FAILED
-// 会挡住分发匹配——本端点发 clean_print_error（停止态等价屏幕按掉报错，无物理动作）；
-// 状态门沿用动机械口径（空闲/完成/故障放行，打印中/暂停/准备中一律拒绝）。
-// 闪铸（2026-10-16 按钮批）：对应物=stateCtrl_cmd setClearPlatform——打印完成/取消后的
-// 屏幕弹窗会挡住灯/暂停等控制，清屏等价屏幕上点掉弹窗（闪铸不做状态验证，如实标注）
-app.post('/api/printers/:id/clear-error', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  // 请求可见性（2026-10-16：状态验证链最长约 1 分钟，防「点了没反应」无从排查）
-  console.log(`[清残留] 收到清除请求 printer=${id}`);
-  if (!requireIdleForMachine(id, res)) return;
-  const st = printerManager.getPrinterState(id);
-  const isFf = st && st.brand === 'flashforge';
-  try {
-    const r = await printerManager.cleanPrintErrorOnPrinter(id);
-    if (isFf) {
-      return res.json({
-        success: true,
-        screen: true, // 前端区分文案：闪铸=清屏弹窗（无状态验证）
-        state: st.status,
-        note: '已发送清屏指令（闪铸机型不做状态验证——屏幕弹窗是否已关闭以机器屏幕为准）',
-      });
-    }
-    res.json({
-      success: true,
-      ...(r || {}),
-      note: r && r.cleared === false
-        ? '指令被机器受理但状态未变化：可在打印机屏幕处理该任务，或重启打印机电源'
-        : undefined,
-    });
-  } catch (err) {
-    console.error('清除打印错误失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 灯控（reviewer+）：body {on, lamp: 'chamber'|'work'}，缺省腔灯（闪铸忽略 lamp）
-app.post('/api/printers/:id/light', requireUser('reviewer'), async (req, res) => {
-  try {
-    const body = req.body || {};
-    const on = Boolean(body.on);
-    const lamp = body.lamp === 'work' ? 'work_light' : 'chamber_light';
-    await printerManager.lightControlOnPrinter(parseInt(req.params.id), on, lamp);
-    res.json({ success: true, light: on ? 'on' : 'off', lamp });
-  } catch (err) {
-    console.error('灯控失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 料信息写入选项（观察台编辑弹窗用）：拓竹=预设码表；C5P=21 料/24 色盘；AD5M 无料站
-app.get('/api/printers/:id/ams-options', requireUser(), (req, res) => {
-  const pid = parseInt(req.params.id);
-  const p = findApiPrinter(pid);
-  if (!p) return res.status(404).json({ error: '打印机不存在' });
-  if (p.brand === 'flashforge') {
-    const station = String(p.model || '').toUpperCase().includes('CREATOR');
-    return res.json({
-      supported: station,
-      materials: station ? FlashforgeClient.FILAMENT_MATERIALS : [],
-      colors: station ? FlashforgeClient.FILAMENT_COLORS : null,
-      note: station
-        ? 'Creator 5 料站调色板（远程写入打印机本地；固件 1.9.9 实测该命令暂空转，成败以状态回读为准）'
-        : 'AD5M 系列打印机没有料站/料信息字段（仅左右进料口），无处可写',
-    });
-  }
-  return res.json({
-    supported: true,
-    materials: Object.keys(BAMBU_FILAMENT_PRESETS),
-    colors: null,
-    note: '拓竹 AMS/外挂槽位——远程写入打印机本地（回执 + 状态回读双重验证）',
-  });
-});
-
-// 实时轴坐标（v163 D 工位接线，reviewer+）：闪铸 8899 ~M114 查询（已验证协议：
-// ~ 前缀必须/免认证/一查询一连接）；拓竹暂无对应通道（MQTT 报文无坐标字段）
-app.get('/api/printers/:id/position', requireUser({ role: 'reviewer' }), async (req, res) => {
-  try {
-    const pos = printerManager.queryPrinterPosition(parseInt(req.params.id));
-    res.json(pos);
-  } catch (err) {
-    const msg = String(err.message || err);
-    res.status(msg.includes('不支持') || msg.includes('未注册') ? 400 : 500).json({ error: msg, ok: false });
-  }
-});
+// v135 当前件切片预览 / :id/debug / :id / 全部控制端点（print/pause/resume/stop/
+// clear-error/light/ams-options/position/ams-setting/speed/fan/gcode/home/move/
+// calibrate/unload/temp/ams-switch/files/files-delete/print-sdcard/camera-mjpeg/
+// empty-baseline）已随上方案由组挂载行整体迁入 routes/printers.js
 
 // 排队者催办上一单取件人（v163 E-c，登录即可——催自己的排队单）：每单每日 1 次节流；
 // 服务端定位阻塞链（闸单→确认人/申请人），固定话术不可自定义（社交护栏）
@@ -2311,290 +1965,27 @@ app.post('/api/dispatch/queue/:id/nudge', requireUser(), (req, res) => {
 
 // 料信息远程写入（admin，2026-10-17 曼波令「编辑=覆盖打印机本地数据，不是本地显示层」）：
 // body { slot, type, colorHex }；成败如实回报（reflected=状态回读已体现目标值）
-app.post('/api/printers/:id/ams-setting', requireUser('admin'), async (req, res) => {
-  try {
-    const pid = parseInt(req.params.id);
-    const p = findApiPrinter(pid);
-    if (!p) return res.status(404).json({ error: '打印机不存在' });
-    const body = req.body || {};
-    const slot = typeof body.slot === 'string' ? body.slot.trim() : '';
-    const type = typeof body.type === 'string' ? body.type.trim() : '';
-    const hex = String(body.colorHex || '').replace(/^#/, '').toUpperCase();
-    if (!slot) return res.status(400).json({ error: 'slot 必填（槽位名）' });
-    if (!type) return res.status(400).json({ error: '料名必填' });
-    if (!/^[0-9A-F]{6}$/.test(hex)) return res.status(400).json({ error: '颜色须为 6 位十六进制' });
-    const result = await printerManager.setAmsFilament(pid, slot, type, hex);
-    console.log(`[料信息] ${p.name} 槽「${slot}」→ ${type}/${hex} 回读${result.reflected ? '确认' : '未确认'}${result.noAck ? '（无回执）' : ''}`);
-    res.json({ success: true, slot, type, colorHex: hex, reflected: result.reflected, noAck: result.noAck });
-  } catch (err) {
-    console.error('料信息写入失败:', err.message);
-    res.status(400).json({ error: err.message });
-  }
-});
+// ams-setting / speed / fan / gcode / home / move / calibrate / unload / temp /
+// ams-switch / files / files-delete / print-sdcard / camera-mjpeg / empty-baseline
+// 端点已随 printers 路由组挂载行整体迁入 routes/printers.js（见上方挂载注释）
 
-// 速度档（reviewer+）：body {level: 1-4}
-app.post('/api/printers/:id/speed', requireUser('reviewer'), async (req, res) => {
-  try {
-    await printerManager.setSpeedOnPrinter(parseInt(req.params.id), (req.body || {}).level);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('速度档下发失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 风扇（reviewer+）：body {kind: part|aux|chamber, speed: 0-255}
-app.post('/api/printers/:id/fan', requireUser('reviewer'), async (req, res) => {
-  try {
-    const { kind, speed } = req.body || {};
-    await printerManager.setFanSpeedOnPrinter(parseInt(req.params.id), kind, speed);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('风扇下发失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// gcode 直控（admin，危险面——页面有红色警示与确认）
-app.post('/api/printers/:id/gcode', requireUser('admin'), async (req, res) => {
-  try {
-    await printerManager.sendGcodeOnPrinter(parseInt(req.params.id), (req.body || {}).line);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('gcode 下发失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 回原点（admin + 仅空闲）
-app.post('/api/printers/:id/home', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    await printerManager.homeOnPrinter(id);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('回原点失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 轴移动（admin + 仅空闲）：body {axis: x|y|z, distance: mm 带符号}
-app.post('/api/printers/:id/move', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    const { axis, distance } = req.body || {};
-    await printerManager.moveAxisOnPrinter(id, axis, distance);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('轴移动失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 校准（admin + 仅空闲）：body {type: 'full'|'level'|'vib'}，缺省全量
-app.post('/api/printers/:id/calibrate', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    const type = (req.body || {}).type;
-    if (type !== undefined && !['full', 'level', 'vib'].includes(type)) {
-      return res.status(400).json({ error: '校准类型必须是 full/level/vib' });
-    }
-    await printerManager.calibrationOnPrinter(id, type);
-    res.json({ success: true, type: type || 'full' });
-  } catch (err) {
-    console.error('校准失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 退料（admin + 仅空闲）
-app.post('/api/printers/:id/unload', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    await printerManager.unloadFilamentOnPrinter(id);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('退料失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// ---------- 设备化扩展（v56）：温度 / AMS / 文件管理 ----------
-
-// 目标温度（reviewer+，打印中可调）：body {kind: 'nozzle'|'bed', deg}
-app.post('/api/printers/:id/temp', requireUser('reviewer'), async (req, res) => {
-  try {
-    const { kind, deg } = req.body || {};
-    if (kind === 'nozzle') await printerManager.setNozzleTempOnPrinter(parseInt(req.params.id), deg);
-    else if (kind === 'bed') await printerManager.setBedTempOnPrinter(parseInt(req.params.id), deg);
-    else return res.status(400).json({ error: 'kind 必须是 nozzle/bed' });
-    res.json({ success: true, kind, deg: Number(deg) });
-  } catch (err) {
-    console.error('温度下发失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// AMS 切槽进料（reviewer+ + 仅空闲——进退料动机械）：body {amsId, trayId}
-app.post('/api/printers/:id/ams/switch', requireUser('reviewer'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    const { amsId, trayId } = req.body || {};
-    await printerManager.amsChangeFilamentOnPrinter(id, amsId, trayId);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('AMS 切槽失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// /sdcard 文件清单（admin，拓竹 X1/H2D SFTP 通道）
-app.get('/api/printers/:id/files', requireUser('admin'), async (req, res) => {
-  try {
-    const files = await printerManager.listSdcardFilesOnPrinter(parseInt(req.params.id));
-    res.json(files);
-  } catch (err) {
-    console.error('文件列表失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// 删除 /sdcard 文件（admin，危险面）
-app.post('/api/printers/:id/files/delete', requireUser('admin'), async (req, res) => {
-  try {
-    const result = await printerManager.deleteSdcardFileOnPrinter(parseInt(req.params.id), (req.body || {}).name);
-    res.json({ success: true, ...result });
-  } catch (err) {
-    console.error('文件删除失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// /sdcard 文件直接开打（admin + 仅空闲）：body {fileName}——project_file 帧切片参数随文件
-app.post('/api/printers/:id/print-sdcard', requireUser('admin'), async (req, res) => {
-  const id = parseInt(req.params.id);
-  if (!requireIdleForMachine(id, res)) return;
-  try {
-    const { fileName } = req.body || {};
-    const name = String(fileName || '');
-    if (!name || /[\\/]/.test(name) || !/\.(3mf|gcode|gx|g)$/i.test(name)) {
-      return res.status(400).json({ error: '非法文件名' });
-    }
-    await printerManager.startProjectOnPrinter(id, name, name);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('sdcard 开打失败:', err);
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// ---------- 打印机画面通道（2026-10-14 纯内网批：观察台画面区） ----------
-// 4A 拔线后打印机在 192.168.2.x，主网设备没有 31→2 静态路由的（手机等）看不了
-// 直连流——统一走本服务代理，任何 31.x 设备都能看。登录可见（不放匿名面）。
-
-function findApiPrinter(id) {
-  return printerManager.getApiStates().find((p) => p.id === id) || null;
-}
-
-// 闪铸 MJPEG 代理：打印机 8080 multipart 流原样管道转发（每客户端独立上游，
-// 客户端断开即销毁上游连接；上游失败 502——基础款 5M 无摄像头属预期）。
-// 2026-10-16 A5P 真机实证：**5M Pro 的摄像头流需显式开启**（streamCtrl_cmd open）——
-// 开流前 8080 端口 TCP 通但 HTTP 零响应（此前「画面不可用」的根因）；进入本端点先开流，
-// 最后一个观看者断开后关流（streamCtrl_cmd close，省摄像头常开）
-const mjpegViewers = new Map(); // printerId → 观看计数
-app.get('/api/printers/:id/camera/mjpeg', requireUser(), async (req, res) => {
-  // 审查修复（v62）：整段兜底——本 handler 是全仓唯一没有顶层 catch 的 async 路由，
-  // tls.connect 配置异常等同步抛错会成 unhandledRejection 直接崩进程（同 WS upgrade 的教训）
-  try {
-  const pid = parseInt(req.params.id);
-  const p = findApiPrinter(pid);
-  if (!p) return res.status(404).json({ error: '打印机不存在' });
-  if (p.camera !== 'mjpeg') return res.status(400).json({ error: `该机型画面通道为「${p.camera || '无'}」，不走 MJPEG` });
-  if (p.brand === 'flashforge') {
-    const client = printerManager.getClient(pid);
-    if (client && typeof client.startCameraStream === 'function') {
-      try {
-        await client.startCameraStream(); // 已在流时重复开流无副作用
-        await new Promise((r) => setTimeout(r, 800)); // 相机起流出帧的缓冲窗口
-      } catch (err) {
-        console.warn(`[画面] ${p.name} 开流指令失败（继续尝试上游直连）:`, err.message);
-      }
-    }
-    mjpegViewers.set(pid, (mjpegViewers.get(pid) || 0) + 1);
-    const releaseStream = () => {
-      const n = (mjpegViewers.get(pid) || 1) - 1;
-      if (n <= 0) {
-        mjpegViewers.delete(pid);
-        if (client && typeof client.stopCameraStream === 'function') {
-          client.stopCameraStream().catch(() => { /* 关流失败不影响观看体验（相机侧自行超时） */ });
-        }
-      } else {
-        mjpegViewers.set(pid, n);
-      }
-    };
-    res.on('close', releaseStream);
-  }
-  if (p.brand !== 'flashforge') {
-    // 拓竹 P1/A1 摄像头（2026-10-17 A1 mini 实机新增）：6000 TLS+认证包 JPEG 帧流 →
-    // 服务端重封装 multipart MJPEG（前端与闪铸同走 <img> 直显；~0.5fps 为机器实际出帧
-    // 节拍）。每观看客户端独立上游连接，断开即销毁
-    const camClient = printerManager.getClient(pid);
-    if (!camClient || typeof camClient.openCameraJpegStream !== 'function') {
-      return res.status(400).json({ error: `该机型（${p.model}）未实现 6000 帧流通道` });
-    }
-    let started = false;
-    // 背压（审查修复 v62）：write 返回 false = 内核缓冲满（慢客户端）——实时流丢帧
-    // 等待 drain，不在服务端内存堆积帧（对齐 WS 中继的 bufferedAmount 闸口径）
-    let throttled = false;
-    res.on('drain', () => { throttled = false; });
-    const camStream = camClient.openCameraJpegStream(
-      (jpeg) => {
-        if (res.writableEnded || throttled) return;
-        if (!started) {
-          started = true;
-          res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=bambuframe');
-          res.setHeader('Cache-Control', 'no-cache');
-        }
-        res.write(`--bambuframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
-        res.write(jpeg);
-        res.write('\r\n');
-        throttled = res.writableNeedDrain === true;
-      },
-      (err) => {
-        if (!started) res.status(502).json({ error: `画面拉流失败（${p.name}）: ${err.message}` });
-        else res.end();
-      }
-    );
-    req.on('close', () => { try { camStream.close(); } catch { /* 已关 */ } });
-    return;
-  }
-  const upstream = http.request(p.cameraUrl, { timeout: 30000 }, (up) => {
-    res.setHeader('Content-Type', up.headers['content-type'] || 'multipart/x-mixed-replace; boundary=frame');
-    res.setHeader('Cache-Control', 'no-cache');
-    up.pipe(res);
-    up.on('error', () => res.end());
+app.get('/api/dispatch/queue', requireUser(), (req, res) => {
+  res.json({
+    queue: dispatcher.getQueueSnapshot(),
+    printing: dispatcher.getPrintingSnapshot(),
+    givenUp: dispatcher.listGivenUp(), // 重试耗尽待人工恢复（页面黄条 + 恢复按钮消费）
+    receiptHold: dispatcher.listReceiptHold(), // 打完等回执闸（2026-10-28：页面显示「等待取件回执」）
+    storageHold: dispatcher.listStorageHold(), // v112 存储熔断清单（审批台排队池 UI 消费）
+    // v131 外部占用清单（机端直打感知——曼波令 2026-11-22）：审批台/诊断可见
+    externalBusy: [...dispatcher.externalBusy.entries()].map(([pid, info]) => ({ printerId: pid, file: info.file, at: info.at, event: info.event })),
+    // v121 抓手③（曼波令）：机×料时长校准系数随队列透出——排队池 ETA 用机校准值
+    durationBias: (() => { try { return require('./services/dispatchLearning').durationBias(require('./services/reservationStore').list()); } catch { return null; } })(),
   });
-  upstream.on('timeout', () => upstream.destroy(new Error('上游空闲超时')));
-  upstream.on('error', (err) => {
-    if (!res.headersSent) res.status(502).json({ error: `画面拉流失败（${p.name}）: ${err.message}` });
-    else res.end();
-  });
-  req.on('close', () => upstream.destroy());
-  upstream.end();
-  } catch (err) {
-    console.error(`[画面] mjpeg 通道异常:`, err.message);
-    if (!res.headersSent) res.status(502).json({ error: `画面通道异常: ${err.message}` });
-    else res.end();
-  }
 });
 
 // 拓竹画面 H.264 中继：P1/A1=TCP 6000 裸流 / X1-H2D=RTSPS 322（rtsps.js 归一 Annex-B）
 // → WebSocket 二进制（前端 WebCodecs 解码）。upgrade 不走 express 中间件，cookie 会话在此手动校验
+// （findApiPrinter 从 routes/shared 导入——与 printers 路由组共用同一份，D 线拆分纪律）
 const wssCamera = new WebSocketServer({ noServer: true });
 // 每打印机并发观看上限（v56 复查批 + 踢旧迎新修订）：前端泄漏页/多开标签/半开 TCP
 // 会按连接数占打印机 RTSP 会话额——超过上限时**踢掉最早的一条**（而非拒绝新连接）：
@@ -2735,50 +2126,7 @@ app.get('/api/dispatch/queue', requireUser(), (req, res) => {
 // v126 视觉取件确认（曼波令「人工视觉双开关」）：判定取件待办的两图对比与裁决
 // GET  快照文件（reviewer+）：?file=<绝对路径>——cameraSnapshots 白名单校验（仅 snapshots 目录）
 // POST 视觉判定（reviewer+）：{recordId, verdict: 'taken'|'onboard'}——taken 真摘闸/onboard DM 申请人+闸保持
-// v127 空板基准照（视觉自动判定的参照）：admin 采集当前板面为「空板基准」——
-// 拍当前照存 standard-empty.jpg；判定板空时自校准更新。GET=基准状态（有无/时间）
-app.post('/api/printers/:id/empty-baseline', requireUser('admin'), async (req, res) => {
-  try {
-    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
-    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
-    // v155c/v155f 基准采集协议（H2D 脏基准+曝光漂移+板位低三实案）：统一走 _snapBestView——
-    // 带腔灯+1.5s 曝光稳定+黑帧拒收+lowBed 抬 Z 取最完全帧+精确归位，与验收帧同曝光同几何态。
-    // 此前裸拍不控灯不控时序：基准里带过件（白件实案）、基准曝光态漂离验收帧
-    // → dBright 爆炸假「有件」——基准质量=判定质量的地基
-    const r = await dispatcher._snapBestView(fleet.id, fleet.name, 'standard-empty-capture');
-    if (!r.ok) return res.status(400).json({ error: r.error });
-    // v158b P2-5：暗基准拒收——基准亮度 <60/255 会把黑帧护栏的相对门限拉到地板
-    // （darkLimit=max(30, base×0.55)，P1S 暗基准 62.7 实案门限仅剩 34.5），护栏灵敏度报废
-    // （v155e 在册未闭环项）。X1C 曝光补偿机型正常亮度 ~63-75，60 以下=真暗帧/灯控异常。
-    // force=1 可强行收录（现场确认光照特殊时人工兜底），响应带警告。
-    const luma = await dispatcher._meanLuma(r.path).catch(() => null);
-    const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
-    const darkBaseline = luma != null && luma < DARK_BASELINE_LIMIT;
-    if (darkBaseline && String((req.body && req.body.force) || '') !== '1') {
-      return res.status(400).json({
-        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废。请检查腔灯/曝光后重采；确需收录传 {"force":1}`,
-      });
-    }
-    const saved = require('./services/visualEvidence').saveBaseline(fleet.name, require('fs').readFileSync(r.path));
-    res.json({ ok: true, printer: fleet.name, baseline: saved, luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline });
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-app.get('/api/printers/:id/empty-baseline', requireUser(), (req, res) => {
-  try {
-    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
-      || config.printers.find((p) => String(p.id) === String(req.params.id));
-    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
-    const ve = require('./services/visualEvidence');
-    const file = ve.baselinePath(fleet.name);
-    const exists = fs.existsSync(file);
-    res.json({ printer: fleet.name, hasBaseline: exists, at: exists ? fs.statSync(file).mtime.toISOString() : null });
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
+// v127 空板基准照（视觉自动判定的参照）端点已随 printers 路由组迁入 routes/printers.js
 app.get('/api/dispatch/receipt/snapshot', requireUser('reviewer', 'admin'), (req, res) => {
   try {
     const file = String(req.query.file || '');

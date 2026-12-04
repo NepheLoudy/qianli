@@ -596,6 +596,38 @@ class PrinterManager {
     return this._bambuClient(printerId).calibration(option);
   }
 
+  // ============ 闪铸专属直控（2026-12-05 B 线机会③：速度/风扇/温度，协议层） ============
+  // _bambuClient 的反向模式：这三个命令走闪铸 8898 /control（printerCtl_cmd/
+  // temperatureCtl_cmd），拓竹 MQTT 链路自有同名实现（上方 setSpeedOnPrinter 等），
+  // 两套方法名分开、品牌守卫各自把门。返回值带 reflected 回读判定——端点层（主线接）
+  // 不得把「sent 且 reflected:false」当成功播报。
+
+  _flashforgeClient(printerId) {
+    const client = this.clients[printerId];
+    if (!client || !client.connected) {
+      throw new Error('打印机未连接');
+    }
+    if (this.printerStates[printerId].brand !== 'flashforge') {
+      throw new Error('该机型品牌不支持此指令（速度/风扇/温度直控为闪铸专属指令）');
+    }
+    return client;
+  }
+
+  /** 闪铸打印速度倍率（50-150，printerCtl_cmd speed；带回读验证） */
+  setFlashforgeSpeedOnPrinter(printerId, mag, opts) {
+    return this._flashforgeClient(printerId).setSpeed(mag, opts);
+  }
+
+  /** 闪铸风扇转速百分比（0-100；kind=cooling/chamber/both，printerCtl_cmd；带回读验证） */
+  setFlashforgeFanSpeedOnPrinter(printerId, percent, kind, opts) {
+    return this._flashforgeClient(printerId).setFanSpeed(percent, kind, opts);
+  }
+
+  /** 闪铸目标温度（{nozzle, bed} 至少一项，temperatureCtl_cmd；带回读验证） */
+  setFlashforgeTempOnPrinter(printerId, nozzle, bed, opts) {
+    return this._flashforgeClient(printerId).setTemp(nozzle, bed, opts);
+  }
+
   // 温度/AMS/文件管理（v56 设备化）：温度与 AMS 切槽仅拓竹链路有实现
   setNozzleTempOnPrinter(printerId, deg) {
     return this._bambuClient(printerId).setNozzleTemp(deg);
