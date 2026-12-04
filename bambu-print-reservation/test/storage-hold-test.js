@@ -63,7 +63,11 @@ check('静态锚：熔断三件套（标记/过滤/解除）与播报 DM 接线'
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   assert.ok(disp.includes('!this.storageHold.has(p.id)'), 'matchPrinter 候选必须过滤熔断机器');
   assert.ok(disp.includes('if (err.storageOffline)'), '分发 catch 必须识别熔断标记');
-  assert.ok(disp.includes('sweepStorageHold'), '解除巡检必须存在');
+  // D 线拆分第二步（2026-12-05）：解除巡检方法体搬 dispatch/acceptance.js——
+  // dispatcher.js 保留定时器接线（start() receiptTtlTimer → this.sweepStorageHold()）
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  assert.ok(acc.includes('sweepStorageHold'), '解除巡检必须存在（acceptance.js）');
+  assert.ok(disp.includes('sweepStorageHold()'), '主文件必须保留解除巡检定时器接线');
   assert.ok(disp.includes('notifyApplicantDm(task.recordId'), '熔断必须 DM 申请人');
   assert.ok(disp.includes('存储熔断'), '必须留人话日志/播报');
 });

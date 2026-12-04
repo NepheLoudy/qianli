@@ -118,11 +118,19 @@ check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
   assert.ok(!resv.includes('candFree'), 'v105：全局「有空闲优先」取舍必须移除（异型号空机不得挤掉持闸同型号机）');
   assert.ok(resv.includes('本单排队待放行后自动开打'), '选中持闸机的选机依据必须注明排队');
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  assert.ok(disp.includes('sweepReceiptHoldTtl'), 'TTL 巡检方法必须存在');
+  // D 线拆分第二步（2026-12-05）：TTL 巡检方法体搬 dispatch/acceptance.js——
+  // dispatcher.js 保留定时器接线（receiptTtlTimer → this.sweepReceiptHoldTtl()）
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  assert.ok(acc.includes('sweepReceiptHoldTtl'), 'TTL 巡检方法必须存在（acceptance.js）');
   assert.ok(disp.includes("this.trigger('queue-sweep')") && disp.includes('receiptTtlTimer'), 'TTL 巡检必须挂周期定时器');
-  assert.ok(disp.includes("startsWith('manual-')"), '人工置闸必须豁免 TTL');
-  const idx = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
-  const receiptSeg = idx.slice(idx.indexOf("/api/reservations/:id/receipt"), idx.indexOf("/api/reservations/:id/receipt") + 500);
+  assert.ok(acc.includes("startsWith('manual-')"), '人工置闸必须豁免 TTL');
+  // D 线拆分第二步续（2026-12-05 G 工位）：receipt 端点随 reservations 组迁入
+  // routes/reservations.js——此前 index.js indexOf 找不到返回 -1、slice 出空串
+  // 「碰巧」通过，改为显式读路由文件的真实端点段
+  const resvRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
+  const receiptAt = resvRoutes.indexOf("router.post('/:id/receipt'");
+  assert.ok(receiptAt > 0, '取件回执端点必须存在（routes/reservations.js）');
+  const receiptSeg = resvRoutes.slice(receiptAt, receiptAt + 500);
   assert.ok(!receiptSeg.includes('assertCanManage'), '取件回执端点必须解除本人/reviewer 限制（v99 全民化）');
   const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
   assert.ok(/r\.status === '已完成' && !r\.receipt\s*\n?\s*\? `<button class="mini" onclick="ackReceipt/.test(front), '前端确认取件按钮必须对所有人可见');

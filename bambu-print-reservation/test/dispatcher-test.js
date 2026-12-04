@@ -178,10 +178,20 @@ check('加急任务排在普通任务前', () => {
 check('v162 静态锚：「视觉模块工作中」三处接线（验收启动/连判轮次/持闸排队）', () => {
   const fs = require('fs');
   const src = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  assert.ok(src.includes('👁 视觉模块工作中'), '验收启动轨迹必须含状态量文案');
-  assert.ok((src.match(/视觉模块工作中/g) || []).length >= 3, '三处落点（发单触发验收/cautious 轮次/持闸排队）都要在');
-  const idx = fs.readFileSync(require('path').join(__dirname, '../src/index.js'), 'utf8');
-  assert.ok(idx.includes('视觉模块工作中'), 'queueHint 提交回执也要说视觉确认中');
+  // D 线拆分第二步（2026-12-05）：验收域 29 方法搬 dispatch/acceptance.js——
+  // 发单触发验收/cautious 轮次两处落点随方法迁移；持闸排队落点（matchPrinter）留在主文件
+  const acc = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  assert.ok(src.includes('👁 视觉模块工作中'), '持闸排队轨迹必须留在 dispatcher.js（matchPrinter 排队分支）');
+  assert.ok(acc.includes('👁 视觉模块工作中'), '验收启动轨迹必须含状态量文案（acceptance.js）');
+  assert.ok(
+    (src.match(/视觉模块工作中/g) || []).length
+      + (acc.match(/视觉模块工作中/g) || []).length >= 3,
+    '三处落点（发单触发验收/cautious 轮次/持闸排队）都要在'
+  );
+  // D 线拆分第二步续（2026-12-05 G 工位）：提交口 queueHint 随 reservations 组迁入
+  // routes/reservations.js——锚跟文件走
+  const idx = fs.readFileSync(require('path').join(__dirname, '../src/routes/reservations.js'), 'utf8');
+  assert.ok(idx.includes('视觉模块工作中'), 'queueHint 提交回执也要说视觉确认中（routes/reservations.js）');
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
