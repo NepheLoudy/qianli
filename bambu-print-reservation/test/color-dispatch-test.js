@@ -117,9 +117,12 @@ check('v161 材料闸：文件要 PETG、槽里只有 PETG-CF 必须拒（P1S �
 });
 
 check('静态锚：切片栏锁死三处接线（probe 用料/colors RGB 表/提交口材料份数）+ 前端色板', () => {
-  const idx = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
-  assert.ok(idx.includes('filaments: ext.filaments || []'), 'probe-model 必须带用料清单');
-  assert.ok(idx.includes('colorMap: config.colorReference'), 'colors 端点必须带色名↔RGB 表');
+  // D 线拆分（2026-12-05 G 工位）：提交口材料/份数锚随 reservations 组迁入
+  // routes/reservations.js；probe 用料/colors RGB 表锚留守 index.js
+  const idx = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
+  const idx留守 = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
+  assert.ok(idx留守.includes('filaments: ext.filaments || []'), 'probe-model 必须带用料清单（留守 index.js）');
+  assert.ok(idx留守.includes('colorMap: config.colorReference'), 'colors 端点必须带色名↔RGB 表（留守 index.js）');
   assert.ok(idx.includes('materialType: slicedMaterial || body.materialType'), '切片件材料必须随文件锁定');
   assert.ok(idx.includes('quantity: isSlicedFinal ? 1 : body.quantity'), '切片件份数必须固定 1');
   const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');

@@ -96,16 +96,19 @@ checks.push(check('组内纪律静态锚：字面路径全部在第一条 :id �
   assert.ok(src.includes('字面路径（available/history/ams-sync…）永远排在 :id 路由之前'), '文件头组内纪律注释必须保留');
 }));
 
-// ⑤ 挂载纪律静态锚：index.js 挂载行存在且位于 reservations 与 dispatch 端点之间（相对序不漂移）
-checks.push(check('挂载纪律静态锚：index.js 挂载行在 reservations 之后、dispatch 之前', async () => {
+// ⑤ 挂载纪律静态锚：两组挂载行存在且相对序保持（reservations 在前、printers 在后、
+//    dispatch 端点殿后——D 线第二步（2026-12-05）reservations 组整体搬走后，锚语义从
+//    「reservations 端点之后」改为「reservations 挂载行之后」的等价断言）
+checks.push(check('挂载纪律静态锚：reservations 挂载行在 printers 之前、dispatch 端点之前', async () => {
   const fs = require('fs');
   const idx = fs.readFileSync(require('path').join(__dirname, '../src/index.js'), 'utf8');
-  const mount = idx.indexOf("app.use('/api/printers', require('./routes/printers'))");
-  assert.ok(mount > 0, 'index.js 必须有 printers 路由组挂载行');
-  const lastReservation = idx.indexOf("app.get('/api/reservations/status/completed'");
+  const mountRes = idx.indexOf("app.use('/api/reservations', require('./routes/reservations'))");
+  const mountPrinters = idx.indexOf("app.use('/api/printers', require('./routes/printers'))");
   const firstDispatch = idx.indexOf("app.post('/api/dispatch/queue/:id/nudge'");
-  assert.ok(lastReservation > 0 && lastReservation < mount, '挂载点必须在 reservations 端点之后（原 :id 路由相对位置）');
-  assert.ok(firstDispatch > mount, '挂载点必须在 dispatch 端点之前（原 :id 路由相对位置）');
+  assert.ok(mountRes > 0, 'index.js 必须有 reservations 路由组挂载行');
+  assert.ok(mountPrinters > 0, 'index.js 必须有 printers 路由组挂载行');
+  assert.ok(mountRes < mountPrinters, 'reservations 挂载必须在 printers 之前（原端点注册序）');
+  assert.ok(firstDispatch > mountPrinters, '两组挂载必须在 dispatch 端点之前（原 :id 路由相对位置）');
 }));
 
 server.listen(0, '127.0.0.1', () => {

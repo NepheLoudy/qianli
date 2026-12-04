@@ -176,10 +176,12 @@ check('precheckSlicedSubmission：无内嵌机型初审跳过（老文件不误�
 });
 
 check('静态锚：三道闸接线（提交初审/选机过滤/审批硬校验）与前端红标', () => {
-  const idx = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
+  // D 线拆分（2026-12-05 G 工位）：提交链随 reservations 组迁入 routes/reservations.js，
+  // probe-model 留守 index.js——两条提交链锚读路由文件，probe 锚留守原文件
+  const idx = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
   assert.ok(idx.includes('nozzleDiameters: extracted.nozzleDiameters'), '提交链 embeddedParams 必须带喷嘴口径');
   assert.ok(idx.includes('nozzleDiameters: embeddedParams.nozzleDiameters'), '提交初审必须传喷嘴口径');
-  assert.ok(idx.includes('nozzleDiameters: ext.nozzleDiameters'), 'probe-model 必须透出喷嘴口径');
+  assert.ok(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8').includes('nozzleDiameters: ext.nozzleDiameters'), 'probe-model 必须透出喷嘴口径（留守 index.js）');
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('nozzlesCover(fileNozzles, installed)'), '审批链必须接喷嘴硬校验');
   assert.ok(resv.includes('nozzleDiameters: p.nozzleDiameters'), '学习选机候选必须带机端实装口径');

@@ -100,7 +100,8 @@ check('reprint 服务层:非终态单直调被拒（REPRINT_ALLOWED_STATUSES 不
 check('reprint 服务层:状态白名单与路由层共用同一常量（config.reprintAllowedStatuses）', () => {
   const config = require('../src/config');
   assert.deepEqual([...config.reprintAllowedStatuses].sort(), ['已取消', '已完成'], 'config 常量=已完成/已取消');
-  const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.js'), 'utf8');
+  // D 线拆分（2026-12-05 G 工位）：reprint 路由随 reservations 组迁入 routes/reservations.js
+  const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'reservations.js'), 'utf8');
   assert.ok(indexSrc.includes('config.reprintAllowedStatuses'), '路由层应引用 config 常量（不再字面量两份）');
   const svcSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'reservation.js'), 'utf8');
   assert.ok(svcSrc.includes('config.reprintAllowedStatuses'), '服务层应引用 config 常量（同一清单）');
@@ -218,7 +219,7 @@ Promise.all(pending).then(() => {
     const allowed = require('../src/config').reprintAllowedStatuses;
     assert.ok(Array.isArray(allowed) && allowed.length, 'config 应声明 reprintAllowedStatuses 常量');
     assert.deepEqual([...allowed].sort(), ['已取消', '已完成'], '后端可复刻状态=已完成/已取消（与前端显隐一致）');
-    const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.js'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'reservations.js'), 'utf8');
     assert.ok(indexSrc.includes('REPRINT_ALLOWED_STATUSES = config.reprintAllowedStatuses'), '路由层常量应引自 config（单一事实来源）');
     assert.ok(indexSrc.includes('assertCanManage(req.user, srcRecord)'), 'reprint 路由应挂 assertCanManage（本人||reviewer）');
   });
@@ -227,10 +228,11 @@ Promise.all(pending).then(() => {
     // 静态契约锚：reprint 路由在 config.dispatch.autoDispatch 开启时必须走
     // approveReservation(…, { auto: true })——v88 P0 教训：漏传 auto 会触发切片闸
     // 「仅对模型直投有效」静默回退人工；且人工模式分支才 notifyReviewers（自动模式不催审批人）
-    const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.js'), 'utf8');
-    const routeIdx = indexSrc.indexOf("app.post('/api/reservations/:id/reprint'");
+    // D 线拆分（2026-12-05 G 工位）：reprint 路由随 reservations 组迁入 routes/reservations.js
+    const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'reservations.js'), 'utf8');
+    const routeIdx = indexSrc.indexOf("router.post('/:id/reprint'");
     assert.ok(routeIdx > 0, 'reprint 路由应存在');
-    const routeBody = indexSrc.slice(routeIdx, indexSrc.indexOf("app.post('/api/reservations/:id/cancel'"));
+    const routeBody = indexSrc.slice(routeIdx, indexSrc.indexOf("router.post('/:id/cancel'"));
     assert.ok(/config\.dispatch\.autoDispatch/.test(routeBody), 'reprint 路由应判 autoDispatch 开关');
     assert.ok(/approveReservation\([\s\S]*?\{\s*auto:\s*true\s*\}/.test(routeBody), '自动通过必须传 { auto: true }（切片闸豁免+机型学习信号，v88 P0）');
     assert.ok(/setImmediate/.test(routeBody), '自动通过应 setImmediate 异步执行（响应不被审批链阻塞）');
@@ -243,9 +245,11 @@ Promise.all(pending).then(() => {
     assert.ok(/\.catch\(\(err\)\s*=>\s*handleAutoDispatchFailure\(/.test(routeBody), '自动通过失败应走 handleAutoDispatchFailure 公共兜底（含 notifyReviewers + 申请人 DM 回执）');
     assert.ok(/\} else \{\s*reservationService\.notifyReviewers\(reservation\)/.test(routeBody), '人工模式分支才直接 notifyReviewers');
     // 兜底函数本身必须同时通知审批人与申请人（曼波令「没法打要给提交人飞书回执」）
-    const fnIdx = indexSrc.indexOf('function handleAutoDispatchFailure(');
-    assert.ok(fnIdx > 0, 'handleAutoDispatchFailure 应定义在 index.js');
-    const fnBody = indexSrc.slice(fnIdx, indexSrc.indexOf('/** 取消/删除权限'));
+    // （handleAutoDispatchFailure 已随 D 线拆分抽到 routes/shared.js——提交链/复刻链共用）
+    const sharedSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'shared.js'), 'utf8');
+    const fnIdx = sharedSrc.indexOf('function handleAutoDispatchFailure(');
+    assert.ok(fnIdx > 0, 'handleAutoDispatchFailure 应定义在 routes/shared.js');
+    const fnBody = sharedSrc.slice(fnIdx, sharedSrc.length);
     assert.ok(/notifyReviewers/.test(fnBody), '兜底函数应通知审批人（人工接力）');
     assert.ok(/notifyApplicantDm\(/.test(fnBody), '兜底函数应私信申请人回执（没法打要让提交人知道）');
     assert.ok(/autoPickFail/.test(fnBody), '兜底函数应消费结构化选机失败原因（noSameModel/noCandidate）');

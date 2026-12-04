@@ -113,7 +113,9 @@ check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提
   const printersRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/printers.js'), 'utf8');
   assert.ok(printersRoutes.includes("router.get('/:id/special-slots'"), '设置/查询端点必须存在（routes/printers.js）');
   assert.ok(printersRoutes.includes("router.post('/:id/special-slots'"), '覆盖端点必须存在（routes/printers.js）');
-  assert.ok(idx.includes('prefTrayField'), '提交口必须接收 prefTray');
+  // 提单 prefTray 锚（D 线第二步）：提交口随 reservations 组迁入 routes/reservations.js
+  const resvRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
+  assert.ok(resvRoutes.includes('prefTrayField'), '提交口必须接收 prefTray（routes/reservations.js）');
   const mgr = fs.readFileSync(path.join(__dirname, '../src/printer/manager.js'), 'utf8');
   assert.ok(mgr.includes('specialSlots'), 'getApiStates 必须透出隔离清单');
   const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');

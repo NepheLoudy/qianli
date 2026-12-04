@@ -726,15 +726,20 @@ router.get('/:id/empty-baseline', requireUser(), (req, res) => {
 });
 
 // 防护②（D 线三件套之二）：启动时路由表自检——遍历本 router 注册序，任何字面路径
-// 落在第一条 :id 路由之后即 fail-fast（require 时抛错进程起不来，比路由遮蔽静默回退
-// 好排查：DEVLOG:14 /available 被 /:id 吞的事故形态不会再无声上线）
+// 落在同方法首条 :id 路由之后即 fail-fast（require 时抛错进程起不来，比路由遮蔽静默回退
+// 好排查：DEVLOG:14 /available 被 /:id 吞的事故形态不会再无声上线）。
+// 注：遮蔽只发生在同 HTTP 方法内（Express 按方法×路径注册序匹配）——按方法分组比对
+// （与 routes/reservations.js 同款自检，D 线第二步 2026-12-05 升级为方法敏感版）
   (function assertLiteralBeforeParam() {
-    const paths = router.stack.filter((l) => l.route).map((l) => l.route.path);
-    const firstParam = paths.findIndex((p) => p.startsWith('/:'));
-    if (firstParam < 0) return;
-    const offenders = paths.slice(firstParam + 1).filter((p) => !p.startsWith('/:'));
-    if (offenders.length) {
-      throw new Error(`[printers 路由组] 字面路径 ${JSON.stringify(offenders)} 注册在 :id 之后——会被 :id 遮蔽（DEVLOG:14 事故形态），必须移到第一条 :id 路由之前`);
+    const routes = router.stack.filter((l) => l.route).map((l) => l.route);
+    for (const method of ['get', 'post', 'put', 'delete']) {
+      const paths = routes.filter((r) => r.methods[method]).map((r) => r.path);
+      const firstParam = paths.findIndex((p) => p.startsWith('/:'));
+      if (firstParam < 0) continue;
+      const offenders = paths.slice(firstParam + 1).filter((p) => !p.startsWith('/:'));
+      if (offenders.length) {
+        throw new Error(`[printers 路由组] ${method.toUpperCase()} 字面路径 ${JSON.stringify(offenders)} 注册在 :id 之后——会被 :id 遮蔽（DEVLOG:14 事故形态），必须移到第一条 :id 路由之前`);
+      }
     }
   })();
 
