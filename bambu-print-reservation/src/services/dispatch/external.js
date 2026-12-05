@@ -17,8 +17,8 @@ const plaza = require('../plaza');
 function installExternal(proto) {
   /**
    * v131：机端直打收尾（完成/异常/中断统一入口）——置取件闸（板上件没走系统流程，
-   * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸走 TTL 自动放行
-   * 语义（external- 前缀非 manual-），确认取件/视觉判定/24h TTL 三通道可摘。
+   * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸由视觉链收尾
+   * （external- 前缀非 manual-），确认取件/视觉判定/发单验收三通道可摘（v170 起 TTL 放行退役）。
    */
   /**
    * v146 失败/取消收尾挂闸（曼波裁决「失败/取消也走视觉模块」）：板上常有残件/半成品，
@@ -61,7 +61,7 @@ function installExternal(proto) {
     // v157（曼波令「打完了开始轮询打印人取件」）：直打收尾播报升级为**点名催取**——
     // 机端直打不知道打印人是谁（跳过了系统），但打完的时刻系统是知道的：群播明示
     // 「谁打的请取件/其他人可代点确认」。闸侧三通道自动化全在（任何人点确认/视觉
-    // 判定板空/TTL 24h），这里补的是人的触达。
+    // 判定板空/滞留升级叫人），这里补的是人的触达。
     plaza.append({ event: '机端直打收尾', title: `📦 ${printer.name} 机端直打${how}「${external.file || '未知文件'}」——**打印人请尽快取件**（其他人看到也可在状态页代点确认）；板上有件时队列单不会开打` });
     // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
     setImmediate(() => {
@@ -103,12 +103,12 @@ function installExternal(proto) {
   };
 
   /**
-   * v131 外部占用对账（10 分钟节奏，与 TTL/存储/视觉待核同拍）：
+   * v131 外部占用对账（10 分钟节奏，与滞留升级/存储/视觉待核同拍）：
    * ①重启/漏报自愈：机端在打（status 打印中）但系统无单无闸无登记 → 补登记 externalBusy
    * ②假 FAILED 空转探测（H2D 2026-11-22 实案：H2 固件挂态把 gcode_state 冻结在 FAILED
    *   且对指令免疫，机端实际空闲——喷嘴 30°C/目标 0/进度 0。系统判「故障」令 v119 排队单
    *   死锁等待一个永不来的恢复事件）：FAILED 粘滞 + 温度证据空闲 → 置板面保险闸
-   *   （fail-safe：板上若有残留由取件确认/视觉判定/TTL 兜底）+ 播报。空转标记记入
+   *   （fail-safe：板上若有残留由取件确认/视觉判定收尾）+ 播报。空转标记记入
    *   externalBusy 防止闸摘后重复置闸。
    */
   proto._sweepExternal = function (now = Date.now()) {
@@ -120,7 +120,7 @@ function installExternal(proto) {
       // v131b（核查 P1）：failed-stuck 标记的状态出口——机端恢复健康（断电重启/人工清错，
       // 状态不再 FAILED 粘滞）→ 洗标记让机器重新对选机可见（否则 matchPrinter 永久排除，
       // 拆掉 v119「重启恢复后滞留自动开打」承诺，直到服务重启）。放闸过滤之前：
-      // failed-stuck 机器带着 external 闸，闸由 TTL/人工/视觉独立收尾，不挡标记出口
+      // failed-stuck 机器带着 external 闸，闸由人工/视觉独立收尾，不挡标记出口
       if (this.externalBusy.get(pid)?.event === 'failed-stuck' && !failedStuck) {
         this.externalBusy.delete(pid);
         console.log(`[分发] 🔎 ${st.name} FAILED 挂态已解除（现状态 ${status || st.gcodeState || '?'}）——空转标记洗掉，机器恢复对自动分发可见`);
@@ -161,7 +161,7 @@ function installExternal(proto) {
         this.receiptHoldAt.set(pid, now);
         this.persistState();
         this.trigger('receipt-ack');
-        console.warn(`[分发] ⚠️ ${st.name} FAILED 挂态空转探测命中（喷嘴 ${nozzle}°C 无目标/进度 ${percent}%）——机端实际空闲，板面保险闸已挂（确认取件/视觉判定/TTL 兜底），队列恢复流动`);
+        console.warn(`[分发] ⚠️ ${st.name} FAILED 挂态空转探测命中（喷嘴 ${nozzle}°C 无目标/进度 ${percent}%）——机端实际空闲，板面保险闸已挂（确认取件/视觉判定收尾），队列恢复流动`);
         plaza.append({ event: '挂态自愈', title: `${st.name} FAILED 挂态与机端实际不符（温度证据=空闲）——板面保险闸已挂，确认板面后队列继续` });
       }
     }

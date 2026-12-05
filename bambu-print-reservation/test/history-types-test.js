@@ -189,7 +189,7 @@ async function main() {
       ['src/services/dispatch/acceptance.js', "闸保持待复核`, { type: 'visual-round', data: { verdict: 'occupied' } })", '轮询有件→visual-round(occupied)'],
       ['src/services/dispatch/acceptance.js', "确认通过后自动开打，无需人工`, { type: 'visual-start' })", '验收启动→visual-start'],
       ['src/services/dispatch/acceptance.js', "约 1 分钟/轮）——通过后自动开打`, { type: 'visual-round', data: { round: st.grayStreak, verdict: 'cautious' } })", 'cautious 轮次→visual-round(cautious)'],
-      ['src/services/dispatch/acceptance.js', "再开新件`, { type: 'receipt-ack', data: { via: 'ttl' } })", 'TTL 放行→receipt-ack(via:ttl)'],
+      ['src/services/dispatch/acceptance.js', "或在审批台人工裁决`, { type: 'receipt-ack', data: { via: 'escalate' } })", '滞留升级→receipt-ack(via:escalate)'],
       ['src/services/dispatch/acceptance.js', "发送取件催办`, { type: 'nudge' })", '催办→nudge'],
       ['src/services/dispatch/acceptance.js', "String(senderId || '') }, { type: 'receipt-code' })", '取件码回执→receipt-code'],
       ['src/services/reservation.js', "store.appendHistory(src.id, `被复刻为新单 ${record.id}`, { type: 'reprint-clone', data: { newId: record.id } })", '复刻血缘→reprint-clone data={newId}'],
@@ -210,7 +210,7 @@ async function main() {
       ['src/services/dispatch/acceptance.js', '`视觉核对判定已取走（判定人：${judgedBy || \'?\'}）——队列放行`'],
       ['src/services/dispatch/acceptance.js', '`视觉核对判定**未取走**（判定人：${judgedBy || \'?\'}）——取件回执暂缓生效，闸保持`'],
       ['src/services/dispatch/acceptance.js', '`👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`'],
-      ['src/services/dispatch/acceptance.js', '`取件确认超时自动放行（挂置 ${ageHours.toFixed(1)} 小时）——机器已对队列开放，请确认台板件已取走后再开新件`'],
+      // v170：原「取件确认超时自动放行…再开新件」锚随 TTL 放行退役移除（新文案走滞留升级语义）
       ['src/services/dispatch/acceptance.js', '`📣 已向上一单取件人（${holderName}）发送取件催办`'],
       ['src/services/reservation.js', '`被复刻为新单 ${record.id}`'],
     ];

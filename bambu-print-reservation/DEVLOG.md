@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v169**（2026-12-05，语义层迭代+交互简化+耗材特征回归底层——materialLedger 决策台账+trayScorer 评分器插槽（shadow 默认+fail-open）+三接线回联+_cover CF 闸收口（布尔陷阱教训）+算法侧协作契约文档；index 排队实况入单+/print-status 故障可见+fleet-dock 中间态+guide 对齐+驳回 dialog。已部署生产验证全过。锚点 bc20bb1/386a4e7/118afb4/8442459）。上一版 v168（2026-12-05，history 类型化批——HISTORY_EVENT_TYPES 受控词表 19 值+buildHistoryEntry 统一构造+18 调用点补 type 文案零改动+holdAt 透出；前端催办按钮落地/时间轴 STAGE_BY_TYPE 归组/qReason 与拒收向导 type 化+正则兜底/manual- 闸三处置换；三项裁决落笔（分族判据/词表扩值/蓝图笔误勘正）。已部署生产验证全过。657 断言绿。锚点 89de274/21db6e2/78b0db8）。上一版 v167（2026-12-05，结清轮+第三轮五线体检——拆分收官 dispatcher 3876→1255/index.js 2991→407、与门死链整条退役、闪铸三命令真机核验（空闲态 ACK 但空转→打印态守卫）、split-integrity 回归测试、capabilities 单一事实源①②、申请人页/审批台遗留收尾；体检 P0 零/P1×3。已部署生产验证全过。618 断言绿。锚点 633d8ca/679c89f/f2cc984/c58f888/d78782f/8f3722e）。上一版 v166（2026-12-05，拆分双批——acceptance.js 29 方法原型挂载首例（helpers 注入，dispatcher 3593→2321）+ reservations 21 端点路由组（index.js 2339→1304，两轮累计减 57%）；自检方法敏感化实战拦出真实序漂移。已部署 health 200。598 断言绿。锚点 673532c/234765a）。上一版 v165（2026-12-05，三线合一——gates 六闸收敛为 _gateSet/_gateClear/_gateSnapshot 三原子方法（12 处迁移+TTL/与门双漏网修复）；闪铸 8898 speed/fan/temp 协议层+HTTP 端点（reflected:false 回 202 不假成功）；printers 33 端点拆 routes/printers.js+shared.js（index.js 2991→2339，防护三件套）。已部署 health 200 六机全连。616 断言绿。锚点 54e7087）。上一版 v164（2026-12-05，追加推进轮全量落地——A 队列可视化六机泳道/B 时间轴+拒收向导+邀请码拆除/C pure.js 拆分第一步 22 导出消灭双份口径/D 8899 queryPosition；主线 /position+催办端点。锚点 5a01abd）。上一版 v163（2026-12-05，五线体检第二轮三批修复——C1 滞留收尾 ReferenceError/C2 拒收僵尸队列双 P0 根治（收尾必须伴随出队+幂等）/C3-C8 竞态防线；B 线 /print 品牌守卫+机型别名；E/D 线静默 catch 补日志+qReason 补关键词。锚点 18792a7/4c0e112/9627536/71bac32）。上一版 v162（2026-12-05，状态量「视觉模块工作中」——验收链三处落轨迹，排队用户可见进度。锚点 a4631af）。上一版 v161/v161b（2026-12-04，CF 材料互斥闸三层拦截——PETG×PETG-CF 家族软匹配放行打废 P1S 实案：cfOf 边界三处闸（dispatcher/machineLearning/autoSlice）+ 材料不匹配直接拒收（rejection→取消收尾不滞留不进放弃池）+ 提交口 precheck 即拒。606 断言绿。锚点 f40578a/0febecd）。上一版 v160f/f.1（2026-12-03，验收 cautious 判空死锁根治——C5P/H2D 双机卡死；v160f 清 lastAcceptFor+grayStreak 连判放行，v160f.1 放行判据对齐模块判空语义（dEdgeC<5）。双机现场验证 PRINTING。锚点 e3273ff/1f6726a）。上一版 v160a-e/c/d（2026-12-03，五线全量体检+升级链全建——升级机制全链路补建+状态机竞态修复+闪铸 8899 探针；v160c X1C 空板判有件根修（bright/dark 阈值自适应）；v160d ERROR STATE 人话报错+高阳洋四单根因链定案+行尾翻转第三踩。锚点 52caf8e~7ab5fae/5d7f30a/abe42ab）。上一版 v159 系列（2026-12-02~03，全量审查修复批+视觉防线六连修——v159 lowBed V2 死协议 P0/v159b cautious 负方向/v159c 早期失败熔断+曝光漂移/v159d 失联播报/v159e-f 昼夜基准/v159g 块级阈值/v159h 暂停态排队。锚点 3627947~f9d56ec/4349c5d/e5455b1/fea0574/ebd16d5）。上一版 v158b（2026-11-26，全量审查修复批+外挂排除限定——P0 storageOffline 熔断分支不回队任务黑洞+P1×3+v145b 外挂排除限定有 AMS 机）。上一版 v144（2026-11-26，机端直打记录链——external-jobs.jsonl 持久化）。上一版 v142/v143c（2026-11-25，供料映射三护栏；v143c 撤余量排除——remain=-1=余量未知非空，曼波纠正）。上一版 v141（2026-11-25，队列时间带重设计）。上一版 v140（2026-11-24，视觉判定状态门）。上一版 v139（2026-11-24，灯常闭+视觉开灯拍照必触发）。上一版 v138b（2026-11-24，全量取件闸视觉轮询+cautious 双条件——曼波实测零人工通关）。上一版 v137（2026-11-24，低位板 Z 抬升复审）。上一版 v136b（2026-11-23，manualDispatch 排队分支）。上一版 v135b（2026-11-23，状态页当前件切片预览）。上一版 v134（2026-11-23，程序自主放行主力化）。上一版 v133 系列（2026-11-23，视觉拟合迭代+ffmpeg 补装 P0+三大实案收口）。上一版 v131b（2026-11-22，外部占用感知）。上一版 v130（2026-11-22，取件确认两段化重建）。上一版 v129b（2026-11-22，闪铸 Web 半死首轮熔断）。上一版 v128a（2026-11-22，取件闸或门语义定案+fail-closed）。上一版 v126+视觉自动判定（2026-11-21~22，visualEvidence 基准照差分+cameraSnapshots 三协议+确认流两段化）。上一版 v125c 及更早（v97~v125c 条目链见文末各版条目——2026-11-22 git 体检批注：头部原超长指针链已瘦身，历史摘要以文末重建条目为准）
+当前最新：**v170/v170a**（2026-12-06，取件闸 TTL 自动放行退役三线批——曼波令「24h 自动取件也去掉，一切以视觉模块为准，把曝光、板子姿态等问题都继续迭代解决」：L1 sweepReceiptHoldTtl 重写滞留升级巡检[>2h 申请人 DM+plaza+4h 节流，绝不摘闸；receiptTtlHours 默认 24→2 键名保留语义换]；L2 复查/发单两链拍照失败累积 ≥3 轮 DM reviewer 12h 节流[camFailCount 成功轮清零]；L3 闪铸 lowBed 软迭代——_poseContext M114 Z 姿态证据[Z<10mm=板位偏低姿态正常]+_lowBedSoftRetry wideBlock 放宽窗重判[std<40/亮度窗±110/minRow=0]三重护栏[只采信明确结论/判空强制 cautious/件阈值不放宽]+softVerdict 挂 snap 形状不变三消费方采信；v170a announce 简报 https 分流 P0 热修[v160 复活以来假发送实锤修复+静态锚]。visual-pose-test 16 项新建。已部署生产验证全过。锚点待归档）。上一版 v161a（2026-12-06，视觉灰区死循环根治——C5P 实案 evt_101：光照型灰区降级判空+发单链 stableEmpty 拆通道（双向误拒 bug 修复）+双链灰区升级 DM reviewer（绝不静默死等 TTL）。已部署生产验证全过。锚点 2bd7eac）。上一版 v169（2026-12-05，语义层迭代+交互简化+耗材特征回归底层——materialLedger/trayScorer/CF 闸收口/排队实况入单。已部署。锚点 bc20bb1/386a4e7/118afb4/8442459）。上一版 v168（2026-12-05，history 类型化批——词表 19 值+催办按钮+时间轴归组。已部署。锚点 89de274/21db6e2/78b0db8）。v165~v167、v160 系列、v159 系列、v158b 及更早版本条目链见文末各版条目。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2200,3 +2200,40 @@
 - **保护性摩擦清单（勘察裁决勿砍）**：取件两段化确认/取消停止丢弃复刻 confirm/催办每日节流/180s 防重。
 - 语义层后续候选留档（发散工位 Top3）：note 由 type+data 自动生成（formatter 在 buildHistoryEntry 强制档防手写惯性复活）+关键节点 DM（开打/可取件）+渐进披露（jargon 收 details）。
 - 全套测试 exit=0（v168 后 657→~700+，新增 tray-scorer 20/queue-live 20/ux-polish 9）；生产验证：health 三连稳、三页面 200、六项新功能页面内容全在位、errlog 无新增异常。
+
+## v161a · 2026-12-06 · 顶层归档 `2bd7eac` · fix（已部署，生产验证全过）
+
+**视觉灰区死循环根治（C5P 12-06 实案 evt_101——曼波令「一定不要人工」）**
+
+- **实案链**：R20261205-002（卢裕阳）回执已落但 C5P 取件闸视觉复查连续 4 轮灰区（edge 稳定 -2.62~-2.75 板真空 vs dBright +4.84~+6.25 房灯抬升亮通道）→ 转人工无人接 → 静默死等 24h TTL → 卢的 007（指定 C5P 唯一同型号）白等 2h。解卡=resolveVisual taken 人工放行（曼波先放行裁决）。
+- **V1 判定矩阵光照型灰区降级**（visualEvidence.js else 分支）：edge 空板侧（≤empEdge）+dDark 未动（≤empBlob）+dBright 超限+块级 drift≥3（max(|driftB|,|driftD|)≥VISUAL_LIGHT_DRIFT，默认 3）→ 判空+cautious 走既有二连链（基准不自校准）；lightGrayDowngraded 标记随返回值/note/样本 label 透出；occupiedHit（edge≥4/块级离群）在前短路，真有件不进降级；dDark 超空板侧不降级（暗通道动了=可能深色件）。**阈值定标走实案回放**：C5P.features.jsonl 106 uncertain 样本中 driftD 5.78~8.35 稳定超线而 driftB 0.76~2.73 不稳——漂移可能在任一通道显影，取双通道 max。
+- **V2 发单链 stableEmpty 拆通道**（acceptance.js）：挖出隐藏 bug——原 `|dEdge|<2.5` 双向判据把实案 -2.70 误拒（负向 edge=光照软化非有件信号，v160f.1 早有口径但此链未对齐），这是「三项判据一个没过但板真空」的第二层原因。改三段：edge 空板侧单向 `<5`（负向放行+正向留 occEdge 缓冲）/ dDark 单向 `<3`（涨=可能深色件）/ dBright 超限须 lightDriftEvidence 旁证（V1 标记 || 块级 drift≥3）。
+- **V3 双链灰区升级绝不静默**（sweep `p.grayCount`+发单 `st.grayCount`）：≥3 轮（VISUAL_GRAY_ESCALATE）DM reviewer/admin（authStore.listUsers 过滤 role+feishuOpenId，12h 节流 VISUAL_GRAY_DM_MS）+history 落 `gray-escalate` 轨迹——人工链断了必须有人被叫醒，不再静默死等 TTL。
+- 测试：visual-gray-zone-test 21 项（实案 8 组特征回放矩阵[4 灰区全降级/2 occupied 全拦/2 empty-ok 不受扰]+4 反例[局部亮斑无漂移证据/edge 越线/dDark 超限]+判定公式原文字串锚+V2 实案值回放+V3 双链锚+节流节奏回放+协同语义[cautious 二连链消费/基准不自校准]）；history-render 版本行锚随批改 regex（v168 文档批起不再钉死）。
+- 部署插曲（教训）：push「完成」后 health fail 20min——本机 WiFi 漫游切 AP 致 31.x 段隔离（ping 网关 31.1 不通），非部署失败；后台探针等恢复后重验，且**首次重部署 grep 代码串为 0（SFTP 静默失败）→ 重跑 npm run push 成功**。生产验证：光照型降级代码串在位、health 三连稳、errlog 无新增；007 已于 18:40 完成，C5P 新闸（007 自身等取件）下轮视觉复查=新判定矩阵首次实战。
+- 教训四条入档：①同仓多处判据口径漂移（v160f.1 的负向口径没传导到 stableEmpty 链）——改判据时 grep 全部消费点；②阈值必须回放样本 JSONL 定标，凭空拍必翻车；③测试锚定公式原文防静默改写；④部署失败判定前先 ping 网关区分本机网络 vs 目标机，SFTP「完成」≠真传上（重部署核验 grep 代码串）。
+
+## v170 · 2026-12-06 · feat/fix（曼波令「24h 自动取件也去掉，一切以视觉模块为准，把曝光、板子姿态等问题都继续迭代解决」三线批）
+
+**L1 取件闸 TTL 自动放行退役 + L2 曝光异常升级链 + L3 闪铸板子姿态软迭代**
+
+- **L1 TTL 退役（闸收尾权全权移交视觉链）**：`sweepReceiptHoldTtl` 重写为**滞留升级巡检**——挂闸超阈值只做申请人 DM+plaza 播报+history 落 `via:'escalate'` 轨迹（4h 节流 `_holdEscalate`），**绝不摘闸**；manual-/external- 豁免照旧。config `receiptTtlHours` 默认 24→2、语义改「滞留升级阈值」（键名保留——receipt-pool-test 静态锚+env 兼容，改名不值当）。TTL 文案 17 处跨 6 文件全替（guide/index/status 前端「等视觉确认板空后自动放行」口径）。方法名/定时器名保留只换语义（测试锚引用最小扰动）。退役即断言反转：receipt-pool-test 超时闸必须保持+`_gateClear`/`trigger('receipt-ack')`/`via:'ttl'` 三静态绝迹锚。
+- **L2 曝光异常升级链（黑帧/过曝/拍照失败不再静默死等）**：复查链（pending 态 `p.camFailCount`）+发单验收链（st 态 `st.camFailCount`）同款——拍照失败累积 ≥VISUAL_GRAY_ESCALATE(3) 轮 DM reviewer/admin（12h 节流 VISUAL_GRAY_DM_MS），成功判定轮清零。原实现失败静默 return 等下轮，灯控/相机持续异常=闸静默死等（evt_101 同族）；TTL 放行退役后升级叫人是唯一兜底。
+- **L3 闪铸板子姿态软迭代（lowBed 无 Z 通道的替代出口）**：
+  - **M114 姿态上下文 `_poseContext`**：闪铸 8899 queryPosition 查 Z——Z<10mm=板位偏低**姿态正常**（板面沉出视野非异常），note 带证据让升级 DM 有据可依；Z 不低仍 lowBed=构图异常（相机偏移/板未落轨）。查询失败静默（8899 半死不阻塞判定链）。G1 Z 抬升 12-03 双机实测被固件吞——不动机械，软迭代。
+  - **lowBed 软复审判定器**：`analyzeBedPlate` 收 `opts.wideBlock` 放宽板面块判据（std<40/亮度窗±110/warm>6/**位置先验解除** minRow=0）——低位板板面只露底边时放宽窗能把「露出的板面+其上大件」收进 ROI 尽力判。V2 入口/legacy 两处调用透传 opts，曝光漂移出口宽窗灰区同样 fail-closed。
+  - **三重护栏**：①只采信明确结论（empty!==null），仍灰区维持 lowBed 原判转人工；②宽窗判空**强制 cautious**（legacy 出口+V2 出口双覆盖）——视野不全绝不当干净判空直摘；`_lowBedSoftRetry` 消费端校验「判空无 cautious=实现漂移拒绝采信」；③判有件天然 fail-closed（件阈值不随宽窗放宽）。**external 链无二连轮次结构，cautious 判空一律闸保持转人工**；复查/accept 链 cautious 判空走既有二连/grayStreak 链。
+  - **softVerdict 形状契约**：软复审判定挂 `snap.softVerdict` 随帧透出，**_snapBestView 返回形状不变**（首版 `return {snap, verdict}` 包装对象会让 4 个按 snap.ok/.path 消费的调用方误判拍照失败——收尾检查抓出修正）；三个判定消费方（复查/external-release/发单验收）优先采信 softVerdict 并跳过全窗重判/抬 Z 复审（同一张露底边帧全窗判定大概率又 lowBed/灰区，重跑会把放宽窗明确结论洗掉）。
+- **TDZ 实锤**：软复审灰区出口首版引用 `features` 在其声明前——软复审一进灰区必 ReferenceError，L3c 测试设计时顺带发现（编辑期自查）。
+- 测试：**visual-pose-test 新建 16 项**（宽窗布尔逻辑回放/三护栏锚/softVerdict 形状契约/V2 opts 透传锚/_poseContext 静默锚/双分支姿态上下文锚/基准采集形状回归）；receipt-pool-test TTL 断言反转+_holdEscalate 节流+external- 跳过；history-types ⑥b 文案零改动锚随批退役（含被删 TTL 文案）；history-render extGate 锚更新+反向断言（!includes '24h 自动放行'）。全套 npm test exit=0。
+- 部署与生产验证（待补：锚点+验证结果）。
+
+### v170a · 2026-12-06 · fix（v170 部署后生产 errlog 巡检抓出）
+
+**announce 简报通道 P0：https webhook 用 http 模块发送——v160 复活以来假发送**
+
+- **实锤链**：v170 部署后 errlog 巡检见 `[简报] 分发放弃卡 R20261206-002 组装失败: Protocol "https:" not supported. Expected "http:"`——`announce` 简报通道（v160 复活的 15 处调用点：改派建议/缺料/放弃池/失联播报）用裸 `require('http').request` 发 `https://` webhook（PRINTER_ALERT_WEBHOOK_URL 实配），Node 直接抛 Protocol not supported——**v160 复活以来管理员简报从未真正发出过**（每次都打「组装失败」warn），且三元式 `startsWith('https') ? webhook : webhook` 两分支相同=写残的实现。
+- **修复**：`const transport = webhook.startsWith('https') ? require('https') : require('http')` 按 scheme 分流；顺手补如实日志（非 200 响应打 HTTP 码+body 前 120 字）+timeout destroy（原实现超时静默挂）。
+- **防线**：dispatcher-test 新增 v170a 静态锚（https 分流判据在位+恒等三元残骸绝迹+非 200 如实日志锚）。
+- 与 v170 主批同属「绝不静默」主题：v160 复活 announce 时的审查只查了「调用点有没有接」，没实测「发出去的报文长什么样」——webhook 域名是 https 而代码模板抄自旧 http 时代，测试断言又只锚「代码在位」不锚「发送成功」。教训：复活假发送通道时必须有一次真实发送验证。
+- 部署随 v170 第二次 push（同版热修）。生产验证：https 分流代码串在位（grep=1）、errlog 零 ReferenceError/TypeError/SyntaxError、health 双 200（printers=6）、v170 主批三代码串（softVerdict×11/wideBlock×13/滞留升级×11）在位、guide/status「24h 自动放行」文案绝迹（grep=0）。

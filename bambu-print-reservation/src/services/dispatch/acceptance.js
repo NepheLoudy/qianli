@@ -2,7 +2,7 @@
  * dispatcher 视觉验收+闸运维域（D 线拆分第二步，2026-12-05）：
  * 从 dispatcher.js :2287-3570 整域迁出的 29 个类方法——取件回执（acknowledgeReceipt/
  * 取件码/放弃池）、视觉判定链（resolveVisual/_snapWithLight/_snapBestView/_recheckWithLift/
- * 基准亮度缓存）、闸生命周期（holdQueue/releaseHold/_acceptanceOnDispatch/TTL 与存储
+ * 基准亮度缓存）、闸生命周期（holdQueue/releaseHold/_acceptanceOnDispatch/滞留升级与存储
  * 熔断巡检）、人工直发（manualDispatch）。
  * installAcceptance 原型挂载（类方法拆分首例，v164 pure.js 纯函数拆分的姊妹步）：
  * 方法体与原 dispatcher.js 逐字对齐——仅三类迁移必需改动：类签名改 proto 赋值式、
@@ -38,7 +38,7 @@ function installAcceptance(proto, helpers = {}) {
    *       有件 → visualPending 待核 + DM 提醒申请人（「确认了但没取」典型场景）；
    *       灰区/拍照失败/无基准照 → fail-closed 进 visualPending（曼波令「务必保障
    *         视觉系统的完备性」——视觉不完备绝不冒险放行），reviewer 审批台两图裁决。
-   * 30 分钟未判定 sweepVisualPending 重拍重判；TTL 24h 兜底照旧。
+   * 30 分钟未判定 sweepVisualPending 重拍重判；v170 起 TTL 自动放行退役——判不了的走灰区升级 DM，无静默放行。
    */
   proto.acknowledgeReceipt = async function (recordId, opts = {}) {
     let printerId = null;
@@ -86,6 +86,7 @@ function installAcceptance(proto, helpers = {}) {
       printerName,
       at: Date.now(),
       remindCount: 0,
+      camFailCount: 0, // v170：曝光/相机异常轮次（复查链累积，≥3 升级 DM reviewer）
       baseSnap: (this._lastBaseSnaps && this._lastBaseSnaps.get(printerId)) || null,
       confirmSnap: null,
     };
@@ -139,6 +140,9 @@ function installAcceptance(proto, helpers = {}) {
         console.warn(`[分发] ${printerName} 无空板基准照——确认转视觉待核（fail-closed）`);
       }
     } else {
+      // v170 曝光/相机异常计数：确认时拍照失败（黑帧/过曝/灯控异常）——进视觉待核后由
+      // 复查链的 camFailCount 升级链跟踪（连续 ≥3 轮 DM reviewer），不在这里单独发
+      pending.camFailCount = 1;
       console.warn(`[分发] 确认拍照失败：${snap.error}——闸保持转视觉待核（fail-closed）`);
     }
     // 待核兜底（有件/灰区/拍照失败/无基准照）：闸保持，reviewer 审批台裁决
@@ -281,13 +285,46 @@ function installAcceptance(proto, helpers = {}) {
         // kumiko 14:29 真实取件，14:38 暗帧复查误报「还在板上」连发提醒）。与验收/基准/取图
         // 同一协议，所有板面结论同光源同曝光态。
         this._snapBestView(p.printerId, p.printerName, `recheck-${recordId}`).then(async (r) => { // v156：复查同走最完全值协议
-          if (!r.ok) { console.warn(`[分发] 视觉重拍失败: ${r.error}`); return; }
+          if (!r.ok) {
+            // v170 曝光/相机异常升级（曼波令「曝光、板子姿态等问题都继续迭代解决」）：
+            // 黑帧/过曝/拍照失败原实现静默 return——闸干等到下一轮再试，若灯控/相机持续
+            // 异常就是静默死等（evt_101 同族）。接入灰区升级链：连续 ≥GRAY_ESCALATE 轮
+            // DM reviewer（12h 节流）——拍照链断了必须有人被叫醒。
+            p.camFailCount = (p.camFailCount || 0) + 1;
+            const CAM_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
+            const CAM_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
+            console.warn(`[分发] 视觉重拍失败（第 ${p.camFailCount} 轮）: ${r.error}`);
+            if (p.camFailCount >= CAM_ESCALATE && (!p.lastCamDmAt || Date.now() - p.lastCamDmAt > CAM_DM_MS)) {
+              p.lastCamDmAt = Date.now();
+              try {
+                const authStore = require('../authStore');
+                const reviewerIds = (authStore.listUsers() || [])
+                  .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+                  .map((u) => u.feishuOpenId);
+                for (const rid of reviewerIds.slice(0, 3)) {
+                  notifyUserDm(rid, `⚠️ 视觉通道异常：${p.printerName} 取件闸单 ${recordId} 连续 ${p.camFailCount} 轮拍照失败（${String(r.error).slice(0, 60)}）——黑帧/过曝/灯控异常，闸保持等恢复。请现场查灯/相机，或在审批台人工裁决。`);
+                }
+              } catch { /* reviewer 列表不可用不阻塞 */ }
+            }
+            return;
+          }
+          p.camFailCount = 0; // 成功轮清零——偶发一帧失败不累积
           const ve = require('../visualEvidence');
           let verdict = null;
-          try { verdict = await ve.compareWithBaseline(p.printerName, r.path); } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
+          // v170：软复审判定优先（闪铸 lowBed 放宽窗明确结论随帧透出）——有则不重跑
+          // 全窗判定（全窗对露底边帧大概率又 lowBed/灰区），直接消费放宽窗结论
+          if (r.softVerdict && r.softVerdict.empty != null) {
+            verdict = r.softVerdict;
+            console.log(`[分发] 视觉复查采信软复审判定：${recordId}（${verdict.note}）`);
+          }
+          if (!verdict) {
+            try { verdict = await ve.compareWithBaseline(p.printerName, r.path); } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
+          }
           // v134：R 系闸重判接多特征差分（compareWithBaseline 只看像素 diff——板位漂移
           // 会误判有件把自动放行锁死；analyzeBedPlate 差分才是主判据，像素仅旁证）
-          if (p.printerName && ve.hasBaseline(p.printerName)) {
+          // v170：软复审已采纳时跳过全窗重判——同一张露底边帧全窗判定大概率又 lowBed/
+          // 灰区，重跑会把放宽窗明确结论洗掉（软复审判定本身已是多特征差分）
+          if (!r.softVerdict && p.printerName && ve.hasBaseline(p.printerName)) {
             try {
               const v2 = await ve.analyzeBedPlate(p.printerName, r.path);
               if (v2.empty !== null) verdict = { ...v2, diffPct: (v2.features && v2.features.pixelDiff) ?? verdict.diffPct };
@@ -371,7 +408,7 @@ function installAcceptance(proto, helpers = {}) {
                   .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
                   .map((u) => u.feishuOpenId);
                 for (const rid of reviewerIds.slice(0, 3)) {
-                  notifyUserDm(rid, `⚠️ 视觉判定升级：${p.printerName} 的取件闸单 ${recordId} 已连续 ${p.grayCount} 轮灰区（边缘差稳定但光照漂移超限）——请到观察台看一眼 ${p.printerName} 实拍画面后在审批台人工裁决（已取走/未取走），否则 24h TTL 自动放行。`);
+                  notifyUserDm(rid, `⚠️ 视觉判定升级：${p.printerName} 的取件闸单 ${recordId} 已连续 ${p.grayCount} 轮灰区（判定器无法自动裁决）——请到观察台看一眼 ${p.printerName} 实拍画面后在审批台人工裁决（已取走/未取走）。闸将保持到有人裁决或视觉确认板空，无超时自动放行。`);
                 }
               } catch { /* reviewer 列表不可用不阻塞 */ }
               console.warn(`[分发] 视觉重判灰区升级：${recordId} 连续 ${p.grayCount} 轮——已 DM reviewer`);
@@ -398,7 +435,7 @@ function installAcceptance(proto, helpers = {}) {
       this._externalWatchState.delete(pid);
     }
     this.receiptHold.set(pid, recordId || ('manual-' + Date.now().toString(36)));
-    // 人工置闸不记 TTL 计时（运维主动意图不被自动放行清掉，见 sweepReceiptHoldTtl）
+    // 人工置闸不记计时（运维主动意图不被滞留升级清掉，见 sweepReceiptHoldTtl）
     this.receiptHoldAt.delete(pid);
     this.persistState();
     console.log(`[分发] 人工置闸：printer=${pid}（${this.receiptHold.get(pid)}）——队列对该机暂停`);
@@ -406,7 +443,7 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
-   * v145（审查 P2）：摘闸时同步清该单取件码——闸已被 watch/TTL/确认等非取件码通道
+   * v145（审查 P2）：摘闸时同步清该单取件码——闸已被验收/确认等非取件码通道
    * 放行后，迟到回码不再消费（否则会对已开打新任务的机器发 cleanPrintError 清屏指令）
    */
   proto._clearPickupCodesFor = function (recordId) {
@@ -421,7 +458,7 @@ function installAcceptance(proto, helpers = {}) {
     const rid = this.receiptHold.get(pid);
     if (!rid) return { held: false };
     this._gateClear(pid); // v165：六闸原子摘（v145 双删/v130/v131b/C5 合集）
-    // v151（曼波问「为什么还能看到上一单待取件回执」）：视觉验收/确认/TTL 闸摘时若单据
+    // v151（曼波问「为什么还能看到上一单待取件回执」）：视觉验收/确认/滞留升级闸摘时若单据
     // 已完成且无人落回执——补落系统回执（板空=件已取走的事实被程序确认了），否则首页
     // 「需要你行动」区永远挂着「待取件回执」假待办
     if (!String(rid).startsWith('external-')) {
@@ -466,15 +503,27 @@ function installAcceptance(proto, helpers = {}) {
     }
     let verdict = null;
     try {
-      verdict = await require('../visualEvidence').analyzeBedPlate(printerName, snap.path);
-      if (verdict && verdict.lowBed) {
-        // v137：低位板 Z 抬升复审
-        const re = await this._recheckWithLift(printerName, pid, 'release');
-        if (re.verdict) verdict = re.verdict;
+      // v170：软复审判定优先（同复查链——放宽窗明确结论随帧透出，全窗重跑会洗掉）
+      if (snap.softVerdict && snap.softVerdict.empty != null) {
+        verdict = snap.softVerdict;
+        console.log(`[分发] external 闸采信软复审判定：${printerName}（${verdict.note}）`);
+      } else {
+        verdict = await require('../visualEvidence').analyzeBedPlate(printerName, snap.path);
+        if (verdict && verdict.lowBed) {
+          // v137：低位板 Z 抬升复审
+          const re = await this._recheckWithLift(printerName, pid, 'release');
+          if (re.verdict) verdict = re.verdict;
+        }
       }
     } catch (err) {
       console.warn(`[分发] external 闸视觉判定异常：${err.message}——闸保持转人工`);
       return { held: true, printerId: pid, recordId: rid, judged: false, error: `判定异常：${err.message}——闸保持转人工` };
+    }
+    if (verdict.empty === true && verdict.cautious) {
+      // v170 护栏②落点：软复审判空强制 cautious（视野不全绝不当干净判空直摘）——
+      // external 链无「二连确认」轮次结构，cautious 判空一律闸保持转人工（fail-closed）
+      console.log(`[分发] external 闸软复审判空带 cautious（视野不全）：${printerName}（${verdict.note}）——闸保持转人工`);
+      return { held: true, printerId: pid, recordId: rid, judged: true, verdict, snapshot: snap.path, error: '板面判空但视野不全（低位板软复审）——请人工到现场确认后走运维清闸' };
     }
     if (verdict.empty === true) {
       const out = this.releaseHold(pid);
@@ -497,7 +546,7 @@ function installAcceptance(proto, helpers = {}) {
    *   判有件 → streak 清零 + 提醒取件（R 系闸 DM 申请人+警告确认人，2 小时节流）；
    *   灰区/拍照失败 → streak 保持（不放行不提醒，下轮再试）。
    * v138（P1S 006 实测缺口）：此前只盯 external- 闸——件被取走但没人点确认的 R 系闸
-   * 无任何程序通道，只能干等 24h TTL。现全量接管（人工📸按钮/取件码回码/确认按钮
+   * 无任何程序通道。现全量接管（人工📸按钮/取件码回码/确认按钮
    * 仍是先到先得的并行通道，互不冲突）。
    */
   /** v148：查该机当前闸对应的上一单记录（R 系闸可查；external-/manual- 闸无单据返 null） */
@@ -514,7 +563,7 @@ function installAcceptance(proto, helpers = {}) {
    *   有件 → 闸保持 + DM 申请人/警告确认人（节流）；
    *   灰区/低位板不可判 → 闸保持（梯度抬 Z 复审先行），下个发单再试。
    * 按 recordId 去重（同单多轮匹配只触发一次）；打印工作态跳过（v140 状态门）。
-   * 主动轮询已退役——验收的持续兜底：确认按钮/取件码/TTL。
+   * 主动轮询已退役——验收的持续兜底：确认按钮/取件码（v170 起 TTL 放行退役）。
    */
   proto._acceptanceOnDispatch = async function (printerId, recordId) {
     const pid = Number(printerId);
@@ -533,17 +582,18 @@ function installAcceptance(proto, helpers = {}) {
       const workStates = ['打印中', '准备中', '切片中', '暂停'];
       if (workStates.includes(String(fleetState.status || ''))) return; // v140 状态门
       if (!String(this.receiptHold.get(pid) || '').startsWith('external-')) {
-        // R 系闸：单据闸的取件验收仅在有有效空板基准时做（差分可靠），否则交人工/TTL
+        // R 系闸：单据闸的取件验收仅在有有效空板基准时做（差分可靠），否则交人工
         // v163 轮3（A 线 P1-1）：无基准 return 前落真实轨迹——此前轨迹 1 承诺「摄像头
-        // 确认中无需人工」然后验收空转，用户干等 24h TTL（空承诺实锤）。真实出口说清。
+        // 确认中无需人工」然后验收空转，用户干等超时放行（空承诺实锤）。真实出口说清。
+        // v170：TTL 放行已退役——无基准时采集空板基准是唯一自动出口，出口文案同步。
         if (!require('../visualEvidence').hasBaseline(printerName)) {
           try {
             if (reservationStore.get(recordId)) {
               storeSafe(() => reservationStore.appendHistory(recordId,
-                `⏸ ${printerName} 未配置视觉基准，自动验收暂不可用——上一单申请人点「确认取件」可立即放行，或 24h 后自动放行（如急请联系管理员采集空板基准）`), 'no-baseline-hold');
+                `⏸ ${printerName} 未配置视觉基准，自动验收暂不可用——上一单申请人点「确认取件」可立即放行；如急请联系管理员采集空板基准（系统一切以视觉确认为准，无超时自动放行）`), 'no-baseline-hold');
             }
           } catch { /* external 单跳过 */ }
-          console.warn(`[视觉验收] ${printerName} 无空板基准——R 系闸验收跳过（交人工/TTL）`);
+          console.warn(`[视觉验收] ${printerName} 无空板基准——R 系闸验收跳过（交人工/采集基准）`);
           return;
         }
       }
@@ -567,24 +617,53 @@ function installAcceptance(proto, helpers = {}) {
       try {
         snap = await this._snapBestView(pid, printerName, 'accept'); // v156：验收取图走最完全值协议（lowBed 抬 Z）——此前只接了基准端点，验收/复查漏配（曼波「拍不全板子自动升板没工作」实案）
       } catch (err) { snap = { ok: false, error: err.message }; }
-      if (!snap.ok) { console.warn(`[视觉验收] ${printerName} 拍照失败：${snap.error}`); return; }
+      if (!snap.ok) {
+        // v170 曝光/相机异常升级（与复查链同款）：发单验收链拍照失败原只 warn——
+        // 黑帧/过曝/灯控持续异常时闸静默死等（evt_101 同族）。连续 ≥GRAY_ESCALATE 轮
+        // DM reviewer（12h 节流）——TTL 放行已退役，升级叫人是唯一兜底。
+        st.camFailCount = (st.camFailCount || 0) + 1;
+        const CAM_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
+        const CAM_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
+        console.warn(`[视觉验收] ${printerName} 拍照失败（第 ${st.camFailCount} 轮）：${snap.error}`);
+        if (st.camFailCount >= CAM_ESCALATE && (!st.lastCamDmAt || Date.now() - st.lastCamDmAt > CAM_DM_MS)) {
+          st.lastCamDmAt = Date.now();
+          try {
+            const authStore = require('../authStore');
+            const reviewerIds = (authStore.listUsers() || [])
+              .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+              .map((u) => u.feishuOpenId);
+            for (const rid of reviewerIds.slice(0, 3)) {
+              notifyUserDm(rid, `⚠️ 视觉通道异常：${printerName} 发单验收连续 ${st.camFailCount} 轮拍照失败（${String(snap.error).slice(0, 60)}）——黑帧/过曝/灯控异常，排队单在等这块板。请现场查灯/相机，或在审批台人工裁决。`);
+            }
+          } catch { /* reviewer 列表不可用不阻塞 */ }
+        }
+        return;
+      }
+      st.camFailCount = 0; // 成功轮清零
       const ve = require('../visualEvidence');
       let verdict = null;
-      try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
-      if (verdict && verdict.lowBed) {
-        const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, false);
-        if (re.verdict) verdict = re.verdict;
-      }
-      const noBase = !ve.hasBaseline(printerName);
-      if (verdict && verdict.empty === false && noBase) {
-        // 无基准判「有件」不可信（几何对内壁画像误报）——梯度抬 Z 复审后再下结论
-        const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, true);
-        if (re.verdict) verdict = re.verdict;
+      // v170：软复审判定优先（同复查链——放宽窗明确结论随帧透出，全窗重跑会洗掉）；
+      // 采纳时跳过 lowBed 抬 Z 复审（软复审本就是无 Z 通道的替代出口）
+      if (snap.softVerdict && snap.softVerdict.empty != null) {
+        verdict = snap.softVerdict;
+        console.log(`[视觉验收] 采信软复审判定：${printerName}（${verdict.note}）`);
+      } else {
+        try { verdict = await ve.analyzeBedPlate(printerName, snap.path); } catch { verdict = null; }
+        if (verdict && verdict.lowBed) {
+          const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, false);
+          if (re.verdict) verdict = re.verdict;
+        }
+        const noBase = !ve.hasBaseline(printerName);
+        if (verdict && verdict.empty === false && noBase) {
+          // 无基准判「有件」不可信（几何对内壁画像误报）——梯度抬 Z 复审后再下结论
+          const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, true);
+          if (re.verdict) verdict = re.verdict;
+        }
       }
       if (!verdict) { console.warn('[视觉验收] 判定失败——闸保持'); return; }
       // v160f（C5P/H2D 双机卡死实案）：判空+cautious（v160c blockWarn 扩面后常态出现）
       // 不再一脚踢进灰区分支等「下个发单」——lastAcceptFor 永久去重让它变成永久死锁
-      // （同单不再触发 → 闸挂到 24h TTL）。修复=cautious 判空按「灰区第 0 轮」计数，
+      // （同单不再触发 → 闸永久挂起）。修复=cautious 判空按「灰区第 0 轮」计数，
       // 走 grayStreak 多帧稳定确认链——连续 2 轮稳定即放行，不靠「下个发单」重触发。
       // C 线审查 R6（验收永久去重）就此根治：只有 empty===true 才计入 lastAcceptFor 去重
       // 之前已经被记录的，cautious 轮重置 lastAcceptFor 让下轮同单可再试。
@@ -637,6 +716,7 @@ function installAcceptance(proto, helpers = {}) {
         // 要求三处分支口径对齐（空累加/有件清零/灰区按 note 判定），原实现有件不清
         // =「累计 2 轮」而非「连续 2 轮」
         st.grayStreak = 0;
+        st.camFailCount = 0; // v170：能出判定=相机通道正常，异常轮清零
         // v148（审查 P2 修正）：板上的件是**上一单**的——提醒发给上一单确认人（可查），
         // 不发给新单申请人（他不该被要求去取别人的件）
         const prevRec = this._acceptancePrevRecord(pid);
@@ -661,6 +741,7 @@ function installAcceptance(proto, helpers = {}) {
         // 灰区 = 特征在空板阈值边缘抖动（低位板反光/灯光微变）。**多帧稳定判空**：
         // 连续 ≥2 轮灰区且三项差分方向一致（都在空板侧小幅波动）→ 自动放行。
         // 真有件的特征会大幅越线（occupiedHit），不会连续停在阈值边缘。
+        st.camFailCount = 0; // v170：能出判定=相机通道正常，异常轮清零
         const dEdge = verdict.features ? verdict.features.dEdge : null;
         const dBright = verdict.features ? verdict.features.dBright : null;
         const dDark = verdict.features ? verdict.features.dDark : null;
@@ -701,7 +782,7 @@ function installAcceptance(proto, helpers = {}) {
           st.lastAcceptFor = null;
           // v161a 灰区升级链（同 sweep 链口径）：连判不达标（特征漂移超空板侧）持续
           // ≥GRAY_ESCALATE 轮 → DM reviewer（12h 节流）——发单验收链的灰区若一直
-          // 「漂移超空板侧」也绝不静默（005 实案路径：每分钟验收全灰区 → 死等 TTL）。
+          // 「漂移超空板侧」也绝不静默（005 实案路径：每分钟验收全灰区 → 死等兜底）。
           st.grayCount = st.grayStreak >= 2 ? (st.grayCount || 0) + 1 : 0;
           const GRAY_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
           const GRAY_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
@@ -713,7 +794,7 @@ function installAcceptance(proto, helpers = {}) {
                 .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
                 .map((u) => u.feishuOpenId);
               for (const rid of reviewerIds.slice(0, 3)) {
-                notifyUserDm(rid, `⚠️ 视觉判定升级：${printerName} 发单验收连续 ${st.grayCount} 轮灰区且特征漂移超空板侧（${recordId || '排队单'} 在等这块板）——请到观察台看一眼 ${printerName} 实拍画面后人工裁决（取件闸管理），否则 24h TTL 自动放行。`);
+                notifyUserDm(rid, `⚠️ 视觉判定升级：${printerName} 发单验收连续 ${st.grayCount} 轮灰区且特征漂移超空板侧（${recordId || '排队单'} 在等这块板）——请到观察台看一眼 ${printerName} 实拍画面后人工裁决（取件闸管理）。闸将保持到有人裁决或视觉确认板空，无超时自动放行。`);
               }
             } catch { /* reviewer 列表不可用不阻塞 */ }
             console.warn(`[视觉验收] ${printerName} 灰区升级：连续 ${st.grayCount} 轮不达标——已 DM reviewer`);
@@ -728,8 +809,8 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   // v148：sweepExternalVisualWatch 已随 v146 发单触发制退役删除（零调用死代码）——
-  // 取件盯梢职责由 _acceptanceOnDispatch（发单触发）+ sweepVisualPending（确认复核）+ TTL 承载；
-  // R 系闸「无人发单+无待核」的板上有件场景兜底=24h TTL（曼波已裁决接受）
+  // 取件盯梢职责由 _acceptanceOnDispatch（发单触发）+ sweepVisualPending（确认复核）+ 滞留升级承载；
+  // v170：TTL 自动放行退役——「无人发单+无待核」的板上有件场景由滞留升级叫人（曼波令一切以视觉为准）
 
 /**
  * v137 低位板 Z 抬升复审（曼波令「板子位置比较低会看不到板子整体——低位板给 Z 抬升指令
@@ -829,6 +910,59 @@ function installAcceptance(proto, helpers = {}) {
     }
   };
 
+  /**
+   * v170 lowBed 软复审（曼波令「板子姿态问题继续迭代解决」）：lowBed 帧（板面 ROI 占比
+   * 过小）在**无 Z 抬升通道**的机器（闪铸系/非合法态）上原路 fail-closed 转人工——但
+   * 板面定位失败≠板面不可判：板子降到低位时通常还露着底边，放宽窗（std<40/亮度窗±110/
+   * 无位置先验）重判一次能把「露出的板面+其上的大件」收进 ROI。护栏三重：
+   *   ①只采信明确结论（empty===true/false），仍灰区维持 lowBed 原判转人工；
+   *   ②放宽窗判空强制 cautious（视野不全绝不当干净判空直摘——走二连确认链）；
+   *   ③判有件天然 fail-closed（闸保持），不产生新的放行风险。
+   * 返回 { verdict }——verdict=null 表示软复审无结论（调用方按原 lowBed 流程走）。
+   */
+  proto._lowBedSoftRetry = async function (printerName, snapPath, origVerdict) {
+    if (!origVerdict || !origVerdict.lowBed) return { verdict: null };
+    try {
+      const ve = require('../visualEvidence');
+      const soft = await ve.analyzeBedPlate(printerName, snapPath, { wideBlock: true });
+      if (!soft || soft.empty === null) return { verdict: null };
+      if (soft.empty === true && !soft.cautious) {
+        // 护栏②：放宽窗判空强制 cautious——不满足说明实现漂移，拒绝采信
+        console.warn(`[视觉] ${printerName} 软复审判空但未带 cautious（实现漂移？）——拒绝采信，维持转人工`);
+        return { verdict: null };
+      }
+      console.warn(`[视觉] ${printerName} lowBed 软复审（放宽窗）得出明确结论：${soft.note}`);
+      return { verdict: soft };
+    } catch (err) {
+      console.warn(`[视觉] ${printerName} lowBed 软复审失败（维持原判）：${err.message}`);
+      return { verdict: null };
+    }
+  };
+
+  /**
+   * v170 姿态上下文（曼波令「板子姿态等问题继续迭代解决」）：闪铸系 lowBed 无 Z 抬升
+   * 通道（G1 Z 移动 12-03 A5P/C5P 双机实测被吞，动机械不可行）——但 8899 M114 可查
+   * 当前 Z 高度。Z 很低（<10mm）= 板位在底部，板面沉出视野是**姿态正常**而非异常，
+   * note 带上 Z 证据让升级 DM 有上下文（「板位 Z=2mm 偏低，板面只露底边」）；
+   * Z 不低仍 lowBed = 真构图异常（相机偏移/板未落轨），上下文同样帮人定位问题。
+   * 查询失败静默（8899 半死不阻塞判定链）。
+   */
+  proto._poseContext = async function (printerId, printerName) {
+    let pose = '';
+    try {
+      const client = printerManager.clients[Number(printerId)];
+      if (client && typeof client.queryPosition === 'function') {
+        const pos = await client.queryPosition();
+        if (pos && pos.ok && pos.z != null) {
+          const zLow = pos.z < 10;
+          pose = `（M114 Z=${(+pos.z).toFixed(1)}mm${zLow ? ' 偏低——板面沉出视野属姿态正常，件需升板才能完整判定' : '，板位不低仍不可见=构图异常，请查相机/板落轨'}）`;
+        }
+      }
+    } catch { /* 8899 不可达不阻塞——姿态证据尽力而为 */ }
+    if (pose) console.log(`[视觉] ${printerName} lowBed 姿态上下文：${pose}`);
+    return pose;
+  };
+
   /** v155b：抓拍平均亮度（0-255）——黑帧护栏判据 */
   proto._meanLuma = async function (filePath) {
     const Jimp = require('jimp');
@@ -881,7 +1015,20 @@ function installAcceptance(proto, helpers = {}) {
     const printer = printerManager.getPrinterState(printerId)
       || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     if (printer.brand !== 'bambu' || !printerManager.canJogMachine(printer.gcodeState)) {
-      console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? '非拓竹系无法抬 Z' : `状态 ${printer.gcodeState} 不允许动机械`}——按原帧采（判定侧人工兜底）`);
+      // v170 lowBed 软复审（曼波令「板子姿态问题继续迭代解决」）：闪铸系无 Z 通道——
+      // 先放宽窗重判一次（板面露底边时可判大件），明确结论才采信；仍灰区维持原判。
+      // 判定挂在 snap.softVerdict（不改 _snapBestView 返回形状——调用方按 snap.ok/.path
+      // 消费，判定消费方在重跑 analyzeBedPlate 前优先采信 softVerdict）。
+      const soft = await this._lowBedSoftRetry(printerName, snap.path, verdict);
+      if (soft.verdict) {
+        console.log(`[视觉] ${printerName} 软复审判定随帧透出（softVerdict）——消费方优先采信`);
+        snap.softVerdict = soft.verdict;
+        return snap;
+      }
+      // v170：闪铸系带 M114 姿态上下文（Z 低=板位正常偏低，Z 不低=构图异常）——
+      // 升级 DM 与轨迹都有据可依，不再干巴巴「无法抬 Z 转人工」
+      const poseTxt = printer.brand !== 'bambu' ? await this._poseContext(printerId, printerName) : '';
+      console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? `非拓竹系无法抬 Z ${poseTxt}` : `状态 ${printer.gcodeState} 不允许动机械`}——按原帧采（判定侧人工兜底）`);
       return snap;
     }
     console.log(`[视觉] ${printerName} 首拍板面不可见（lowBed）——抬 Z 取最完全帧`);
@@ -968,17 +1115,25 @@ function installAcceptance(proto, helpers = {}) {
     || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     const ve = require('../visualEvidence');
     let verdict = preVerdict;
+    let firstSnapPath = null; // v170：软复审需要帧路径
     if (!verdict) {
       const snap1 = await this._snapWithLight(printerId, printerName, tag);
       verdict = null;
       if (snap1.ok) {
+        firstSnapPath = snap1.path;
         try { verdict = await ve.analyzeBedPlate(printerName, snap1.path); } catch { verdict = null; }
       }
     }
     if (!verdict || (!verdict.lowBed && !forceLift)) return { verdict, lifted: false };
     if (printer.brand !== 'bambu' || !printerManager.canJogMachine(printer.gcodeState)) {
-      console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? '非拓竹系无法抬 Z' : `状态 ${printer.gcodeState} 不允许动机械`}——转人工`);
-      return { verdict, lifted: false };
+      // v170 lowBed 软复审（同 _snapBestView——无 Z 通道先放宽窗尽力判，明确结论才采信）；
+      // preVerdict 帧路径不可得（调用方未透传）时跳过软复审，不猜路径
+      const soft = await this._lowBedSoftRetry(printerName, firstSnapPath, verdict);
+      if (soft.verdict) return { verdict: soft.verdict, lifted: false, softRetry: true };
+      // v170：闪铸系带 M114 姿态上下文（同 _snapBestView——Z 低=板位正常偏低）
+      const poseTxt = printer.brand !== 'bambu' ? await this._poseContext(printerId, printerName) : '';
+      console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? `非拓竹系无法抬 Z ${poseTxt}` : `状态 ${printer.gcodeState} 不允许动机械`}——转人工`);
+      return { verdict, lifted: false, poseTxt };
     }
     let liftedMm = 0;
     let finalVerdict = null;
@@ -1019,17 +1174,20 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
-   * 取件回执闸 TTL 巡检（v99 排队池修复，曼波令「根据今天这情况把排队池机制修好」）：
-   * 打完挂闸 N 小时（dispatch.receiptTtlHours，默认 24）无人确认取件 → 自动放行该机——
-   * 防单闸堵死整条机型队列（R20261107-001/002 实案：R-011 闸挂 H2D，同型号单提交即
-   * 转人工散伙）。放行时单据轨迹提醒确认台板（自动放行≠件已取走，开新件前人要看一眼
-   * 台板防撞板）。人工置闸（manual-* recordId）是运维主动意图，不受 TTL 约束。
-   * 由 receiptTtlTimer 周期（10 分钟）驱动。
+   * 取件闸滞留升级巡检（v170，曼波令「24h 自动取件也去掉，一切以视觉模块为准」）：
+   * 原 v99 TTL 到点自动放行已退役——TTL 放行不看板面（件还在板上就开放队列=撞板风险），
+   * 且静默等 24h 正是 evt_101/007 卡闸事故的兜底死路。闸的收尾权全权移交视觉链：
+   *   确认取件 / 取件码 / 发单验收（_acceptanceOnDispatch）/ 复查重判（sweepVisualPending）
+   *   / cautious 二连 / 光照降级 / 灰区升级 DM——判空即摘，判不了就升级叫人，绝不静默放行。
+   * 本巡检职责改为**滞留升级**：挂闸超 ESCALATE_HOURS（默认 2h）无人处理 → 申请人 DM
+   * + plaza 播报（4h 节流重催，复用存储熔断滞留的同款节奏）——不是放行，是叫人。
+   * manual- 运维闸照旧不受约束（运维主动意图）。
+   * 由 receiptTtlTimer 周期（10 分钟）驱动（定时器名保留——改架构要连测试锚一起动，不值）。
    */
   /**
    * 存储熔断解除巡检（v112）：熔断机器的 sdcard 位恢复 true（U 盘插回/重启后固件重挂载）
    * → 自动解除 + 播报 + 触发匹配，滞留任务随即继续。sdcard 位未恢复（含失联/缺报文）保持
-   * 熔断。10 分钟周期（与取件闸 TTL 巡检同一定时器节奏）。
+   * 熔断。10 分钟周期（与取件闸巡检同一定时器节奏）。
    */
   proto.sweepStorageHold = function () {
     if (!this.storageHold.size) return;
@@ -1069,21 +1227,39 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   proto.sweepReceiptHoldTtl = function () {
-    const ttlMs = (config.dispatch.receiptTtlHours || 0) * 3600 * 1000;
-    if (!ttlMs || ttlMs <= 0) return;
+    // v170 重语义：TTL 自动放行退役，本方法只剩「滞留升级叫人」。方法名保留（v165 摘闸
+    // 迁移批+receipt-pool-test 静态锚都引用此名；改名要连测试锚一起翻，语义注释已钉死）。
+    const escalateMs = (config.dispatch.receiptTtlHours || 0) * 3600 * 1000;
+    if (!escalateMs || escalateMs <= 0) return;
     const now = Date.now();
     for (const [pid, rid] of [...this.receiptHold.entries()]) {
-      if (String(rid).startsWith('manual-')) continue; // 人工置闸不放行
+      if (String(rid).startsWith('manual-')) continue; // 人工置闸不受约束
+      if (String(rid).startsWith('external-')) continue; // external 闸有独立升级链（v160 R4 对账）
       const at = this.receiptHoldAt.get(pid) || now; // 无计时源（异常兜底）→ 从现在起算
       const ageHours = (now - at) / 3600000;
-      if (now - at < ttlMs) continue;
-      this._gateClear(pid); // v165：六闸原子摘（原路径漏 _externalWatchState 清——v145 releaseHold 同族漏网，迁移即修漏）
-      this.persistState();
-      this.trigger('receipt-ack'); // 触发一轮匹配——排队中被闸挡住的下一件随即开打
-      console.warn(`[分发] 取件闸超时自动放行：printer=${pid}（${rid}，挂置 ${ageHours.toFixed(1)}h ≥ TTL ${config.dispatch.receiptTtlHours}h）——队列恢复，请人工确认台板件已取走`);
-      // rid 是 recordId（manual- 前缀已在上方 continue 掉），单据轨迹落档提醒
+      if (now - at < escalateMs) continue;
+      if (!this._holdEscalate) this._holdEscalate = new Map();
+      const key = String(pid);
+      const last = this._holdEscalate.get(key) || 0;
+      if (now - last < 4 * 3600 * 1000) continue; // 4h 节流重催（同存储熔断滞留节奏）
+      this._holdEscalate.set(key, now);
+      if (this._holdEscalate.size > 400) this._holdEscalate.clear();
+      const st = printerManager.getApiStates().find((x) => String(x.id) === String(pid)) || {};
+      const name = st.name || `printer=${pid}`;
+      console.warn(`[分发] ⏳ 取件闸滞留升级：${name}（${rid}，挂置 ${ageHours.toFixed(1)}h ≥ ${config.dispatch.receiptTtlHours}h）——闸保持等视觉确认，请现场取件或审批台裁决（不再 24h 自动放行）`);
+      plaza.append({ event: '取件闸滞留', title: `⏳ ${name} 取件闸已挂 ${ageHours.toFixed(1)}h 无人处理——闸保持等视觉确认板空后放行；请现场取件（回执/取件码）或到审批台裁决` });
       storeSafe(() => reservationStore.appendHistory(rid,
-        `取件确认超时自动放行（挂置 ${ageHours.toFixed(1)} 小时）——机器已对队列开放，请确认台板件已取走后再开新件`, { type: 'receipt-ack', data: { via: 'ttl' } }), 'receipt-ttl');
+        `取件闸滞留升级（挂置 ${ageHours.toFixed(1)} 小时）——闸保持，等视觉确认板空后自动放行（已无 24h TTL 兜底）；请尽快现场取件回执，或在审批台人工裁决`, { type: 'receipt-ack', data: { via: 'escalate' } }), 'receipt-escalate');
+      // 申请人 DM（storage 滞留同款触达）——reviewer 升级 DM 已由灰区升级链承载，这里补申请人
+      try {
+        const rec = reservationStore.get(rid);
+        const ackId = rec && rec.receipt && rec.receipt.byId;
+        const targetId = ackId || (rec && rec.submittedBy) || null;
+        if (targetId) {
+          notifyUserDm(targetId,
+            `⏳ 你的打印件在 ${name} 上（单 ${rid}）已挂 ${ageHours.toFixed(1)}h 未确认取走——后续单在排队等这块板。请现场取件后回执确认；系统将以摄像头视觉确认板空为准自动放行（不再有 24h 超时放行）。`);
+        }
+      } catch { /* 申请人 DM 失败不阻塞巡检 */ }
     }
   };
 
@@ -1108,7 +1284,7 @@ function installAcceptance(proto, helpers = {}) {
     const rid = pid != null ? this.receiptHold.get(pid) : null;
     if (!rid) throw new Error(`${printerName} 当前没有取件闸（可能在打或已空闲），无需催办`);
     if (String(rid).startsWith('manual-')) throw new Error('该闸是运维手动压闸（非取件等待），请联系管理员');
-    if (String(rid).startsWith('external-')) throw new Error('板上是机端直打件（无对应预约单）——请等 24h 自动放行或联系审批人在审批台视觉放行');
+    if (String(rid).startsWith('external-')) throw new Error('板上是机端直打件（无对应预约单）——请等系统视觉确认板空后自动放行，或联系审批人在审批台视觉放行');
     // 节流：每单每日 1 次（v163 E 线通知分级纪律——催办是低频高价值，不给轰炸面）
     if (!this._nudgeThrottle) this._nudgeThrottle = new Map();
     const key = String(rid);
@@ -1120,7 +1296,7 @@ function installAcceptance(proto, helpers = {}) {
     const prev = reservationStore.get(rid);
     const holderId = (prev && prev.receipt && prev.receipt.byId) || (prev && prev.submittedBy) || null;
     const holderName = prev ? (prev.receipt && prev.receipt.by) || prev.applicant || rid : rid;
-    if (!holderId) throw new Error('找不到上一单的取件人（老单据无回执记录）——请等 24h 自动放行');
+    if (!holderId) throw new Error('找不到上一单的取件人（老单据无回执记录）——请等系统视觉确认板空后自动放行');
     notifyUserDm(holderId,
       `📦 取件催办：你的件在 ${printerName} 上（单 ${rid}）还没确认取走——后面有排队的小伙伴在等这块板。取走后请回页面点「确认取件」（或回复取件码），队列会立即放行~`);
     storeSafe(() => reservationStore.appendHistory(recordId,

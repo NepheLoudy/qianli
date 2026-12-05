@@ -309,7 +309,7 @@ async function loadQueueOverview(force = false) {
     if (p) storageByName.set(p.name, h);
   }
   // 闸龄口径：storageHold.at 是挂闸毫秒时间戳；receiptHold.holdAt 为 F1 契约新增
-  // （挂闸毫秒时间戳，旧后端无此字段）——字段缺失时等取件只标「24h 自动放行」不算闸龄，不编数
+  // （挂闸毫秒时间戳，旧后端无此字段）——字段缺失时等取件只标「视觉确认为准」不算闸龄，不编数
   const unassigned = queue.filter((t) => !t.assignedPrinter);
   const hasAnything = printing.length || receiptHold.length || storageHold.length || queue.length || givenUp.length;
   if (!hasAnything) { box.innerHTML = '<div class="detail">✅ 队列空闲，全部机器就绪</div>'; return; }
@@ -326,11 +326,11 @@ async function loadQueueOverview(force = false) {
     }
     if (receiptByName.has(lane)) {
       const rh = receiptByName.get(lane) || {};
-      // E-4：已等时长（holdAt 缺失不显示——不编数）；24h 自动放行口径与后端 TTL 一致
+      // E-4：已等时长（holdAt 缺失不显示——不编数）；v170 起 TTL 放行退役，等取件口径=视觉确认为准
       const holdMs = Number(rh.holdAt) > 0 ? Date.now() - Number(rh.holdAt) : 0;
       const waitAge = holdMs > 0
-        ? `（已等 ${holdMs >= 3600000 ? Math.floor(holdMs / 3600000) + 'h' : Math.max(1, Math.floor(holdMs / 60000)) + 'm'} / 24h 自动放行）`
-        : '（24h 自动放行）';
+        ? `（已等 ${holdMs >= 3600000 ? Math.floor(holdMs / 3600000) + 'h' : Math.max(1, Math.floor(holdMs / 60000)) + 'm'}；等视觉确认板空后自动放行）`
+        : '（等视觉确认板空后自动放行）';
       cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(rh.recordId))}）${waitAge}——取件确认后队列继续</span>`);
     }
     if (storageByName.has(lane)) cells.push(`${badge('var(--bad)', '💾 存储熔断')} <span class="detail">机端存储异常已熔断（单 ${esc(String(storageByName.get(lane).recordId || ''))}）——需人工处理后恢复</span>`);

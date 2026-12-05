@@ -214,7 +214,7 @@ function installMatching(proto, helpers = {}) {
       const named = candidates.find((p) => p.name === task.assignedPrinter);
       if (!named && this.receiptHold.has((printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter) || {}).id)) {
         // v99 排队池语义：指定机在「等取件回执」态 = 本单排队等待（非故障滞留）——
-        // 闸摘（确认取件/TTL 自动放行）后下一轮匹配自动开打。日志节流同滞留口径
+        // 闸摘（确认取件/视觉验收放行）后下一轮匹配自动开打。日志节流同滞留口径
         const now = Date.now();
         if (!task._holdWaitLoggedAt || now - task._holdWaitLoggedAt > 10 * 60 * 1000) {
           task._holdWaitLoggedAt = now;
@@ -222,7 +222,7 @@ function installMatching(proto, helpers = {}) {
           // v162（曼波令「加一个状态量叫视觉模块工作中」）：排队单轨迹落可见状态——
           // 用户看得到「在等视觉确认」而不是以为系统卡死；节流 10min 与日志口径一致
           // v163 轮3（A 线 P2-1）：末条同文案不追加——10min 节流窗内每轮都 append 新条
-          // 会把关键历史顶出 HISTORY_CAP（持闸 24h ≈144 条同文案刷屏）
+          // 会把关键历史顶出 HISTORY_CAP（闸久挂 ≈144 条同文案刷屏）
           try {
             if (reservationStore.get(task.recordId)) {
               const rec = reservationStore.get(task.recordId);

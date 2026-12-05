@@ -104,7 +104,13 @@ async function compareWithBaseline(printerName, currentJpegPath) {
  *   occupied：F1≥10 或 F3≥5 或（F4≠null 且 ≥4）
  *   其余=uncertain（转人工——fail-closed，绝不冒险放行）
  */
-async function analyzeBedPlate(printerName, jpegPath) {
+async function analyzeBedPlate(printerName, jpegPath, opts = null) {
+  // v170 lowBed 软复审（曼波令「板子姿态问题继续迭代解决」）：opts.wideBlock=true 时
+  // 放宽板面块判据（std<40、亮度窗 ±110、无位置先验）——lowBed 帧板面只露底边时，
+  // 严格判据定位不到够大的连通域直接 fail-closed；放宽窗能把「露出的板面+其上的大件」
+  // 收进 ROI 出一次尽力判定（明确判空/判有件才采信，仍灰区维持 lowBed 原判）。
+  // 只给闪铸系 lowBed 复审链调用（acceptance._lowBedSoftRetry）——主判定矩阵不透传。
+  const wideBlock = Boolean(opts && opts.wideBlock);
   const img = await Jimp.read(jpegPath);
   if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
   const W = img.bitmap.width;
@@ -148,12 +154,12 @@ async function analyzeBedPlate(printerName, jpegPath) {
   // X1C 深色 PEI 无暖差靠亮度窗口；H2D 金色 PEI 被暗背景拉偏中位后由暖色通道救回。
   // 位置先验（迭代 4）：板面只在画面下 70%（六机俯视视角，Bambu 头部/送料管/舱顶在上
   // 30%——H2D 实照管路区暖色+高边缘曾混入板面群拉爆 edge 特征）→ 上 30% 行直接出局
-  const minRow = Math.floor(rows * 0.3);
+  const minRow = wideBlock ? 0 : Math.floor(rows * 0.3);
   const isPlateBlock = (br, bc) => {
     if (br < minRow) return false;
     const idx = br * cols + bc;
-    return blockStd[idx] < 25
-      && (Math.abs(blockMean[idx] - globalMedian) < 70 || blockWarm[idx] > 12);
+    return blockStd[idx] < (wideBlock ? 40 : 25)
+      && (Math.abs(blockMean[idx] - globalMedian) < (wideBlock ? 110 : 70) || blockWarm[idx] > (wideBlock ? 6 : 12));
   };
   // 连通域评分选优（4 邻接 BFS）：v132 校准迭代 2——最大连通域会选到「画面边缘的大块
   // 均质暗区」（机舱内壁/上舱壁），压过居中的板面。板面位置先验=画面中下部（六机俯视
@@ -287,12 +293,19 @@ async function analyzeBedPlate(printerName, jpegPath) {
     edgeDensity, textureVar, brightBlob, darkBlob, chromaSpread, baselineDiff,
     plateMedian: +plateMedian.toFixed(0), roi: { x: Math.floor(roiX0), y: Math.floor(roiY0), w: Math.floor(roiX1 - roiX0), h: Math.floor(roiY1 - roiY0) },
   };
+  // v170 软复审护栏：放宽窗判定只在「明确结论」时采信——仍灰区时维持 fail-closed
+  // （调用方 _lowBedSoftRetry 按此语义消费），note 标注软复审来源可区分
+  if (wideBlock && empty === null) {
+    return { empty: null, features, note: `软复审仍灰区（放宽窗 ROI ${Math.round((bestRegion.size / (cols * rows)) * 100)}%；边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}）——小件不可判，转人工`, lowBed: true };
+  }
   const note = empty === true
-    ? `干净板面（ROI ${Math.round((bestRegion.size / (cols * rows)) * 100)}% 画面；边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}）`
+    ? `干净板面（ROI ${Math.round((bestRegion.size / (cols * rows)) * 100)}% 画面；边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}${wideBlock ? '；软复审放宽窗' : ''}）`
     : empty === false
-      ? `板面有件（${edgeDensity >= occMinEdge ? `边缘 ${edgeDensity}%≥${occMinEdge}%` : anomalyBlob >= occMinBlob ? `异物块 ${anomalyBlob}%≥${occMinBlob}%` : `基准差 ${baselineDiff}%`}）`
+      ? `板面有件（${edgeDensity >= occMinEdge ? `边缘 ${edgeDensity}%≥${occMinEdge}%` : anomalyBlob >= occMinBlob ? `异物块 ${anomalyBlob}%≥${occMinBlob}%` : `基准差 ${baselineDiff}%`}${wideBlock ? '；软复审放宽窗' : ''}）`
       : `灰区（边缘 ${edgeDensity}%/异物块 ${anomalyBlob}%/纹理 ${textureVar}${baselineDiff != null ? `/基准差 ${baselineDiff}%` : ''}）——转人工`;
-  return { empty, features, note, lowBed };
+  // v170 软复审：放宽窗判空必须 cautious（露底边帧视野不全，绝不能当干净判空直摘）
+  const cautiousOut = wideBlock && empty === true ? true : undefined;
+  return { empty, features, note, lowBed, ...(cautiousOut ? { cautious: true } : {}) };
 }
 
 /**
@@ -427,13 +440,14 @@ const analyzeBedPlateLegacy = analyzeBedPlate;
  *     只算 ROI 占比）——lowBed 与差分判定解耦，调用方（_snapBestView/_recheckWithLift）
  *     拿真实信号驱动抬 Z。
  */
-async function analyzeBedPlateV2(printerName, jpegPath) {
+async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
+  const wideBlock = Boolean(opts && opts.wideBlock); // v170：软复审放宽窗透传 legacy 定位窗
   const base = await baselineFeatures(printerName);
   if (!base || !base.feats || base.suspicious) {
     // 无干净基准：几何否决器兜底（强有件证据判有件），否则灰区——绝不无基准放行。
     // （差分路径不跑否决器：几何规则在真机空板误报率高——六机校准 5/6 误判，
     //  会把差分修复的空板案例全部毁掉；差分本身已是主判据）
-    const legacy = await analyzeBedPlateLegacy(printerName, jpegPath).catch(() => null);
+    const legacy = await analyzeBedPlateLegacy(printerName, jpegPath, opts).catch(() => null);
     if (strongOccupiedEvidence(legacy)) return legacy; // legacy 结果自带 lowBed
     const why = !base ? '无空板基准照' : base.suspicious ? '基准照可疑（疑似有件时误采）' : '基准特征提取失败';
     return {
@@ -449,9 +463,10 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
     try { lowBedOnFail = (await analyzeBedPlateLegacy(null, jpegPath)).lowBed ?? null; } catch { lowBedOnFail = null; }
     return { empty: null, features: {}, note: `特征提取失败：${err.message}——转人工判定`, lowBed: lowBedOnFail };
   }
-  // v158b：低位板定位（与差分判定解耦）——legacy(null) 只跑块级 ROI 定位取 lowBed
+  // v158b：低位板定位（与差分判定解耦）——legacy(null) 只跑块级 ROI 定位取 lowBed；
+  // v170：软复审（wideBlock）时透传放宽窗——lowBed 帧露底边时定位窗不塌方
   let lowBed = null;
-  try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath)).lowBed ?? null; } catch { lowBed = null; }
+  try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath, opts)).lowBed ?? null; } catch { lowBed = null; }
   let pixelDiff = null;
   if (hasBaseline(printerName)) {
     try { pixelDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { pixelDiff = null; }
@@ -502,6 +517,10 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
   if (!lowBed && Math.abs(dMedian) > expShiftLimit) {
     const features = { cur, base: base.feats, dEdge, dBright, dDark, pixelDiff, dMedian, normalized: medianRatio !== 1 };
     _logFeatures(printerName, features, null);
+    // v170 软复审：曝光漂移出口仍灰区语义——放宽窗灰区一样 fail-closed（与 _lowBedSoftRetry 护栏①对齐）
+    if (wideBlock) {
+      return { empty: null, features, cautious: false, lowBed, note: `软复审仍灰区（曝光态漂移未决：归一化后 median 差 ${dMedian} 超 ${expShiftLimit}）——小件不可判，转人工`, lowBed: true };
+    }
     return {
       empty: null,
       features,
@@ -585,6 +604,9 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
+  // v170 软复审：放宽窗判空必须 cautious（露底边帧视野不全，绝不能当干净判空直摘）——
+  // V2 差分路径与 legacy 主矩阵同规（护栏②在 _lowBedSoftRetry 侧校验）
+  if (wideBlock && empty === true) cautious = true;
   return { empty, features, note, cautious, lowBed, lightGrayDowngraded }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记
 }
 

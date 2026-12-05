@@ -135,9 +135,20 @@ function announce(name, card, onError, targetUrl) {
     const webhook = process.env.PRINTER_ALERT_WEBHOOK_URL || process.env.BOT_WEBHOOK_URL;
     if (!webhook) return;
     const payload = { msg_type: 'text', content: { text: `【${name}】${text}` } };
-    require('http').request(webhook.startsWith('https') ? webhook : webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, timeout: 8000 }, (res) => {
+    // v170a P0（生产 errlog 实锤）：webhook 是 https://（PRINTER_ALERT_WEBHOOK_URL 实配），
+    // 旧实现裸 require('http').request 直接抛 Protocol "https:" not supported——
+    // v160 复活 announce 以来简报**从未真正发出过**（每次「组装失败」warn，改派建议/
+    // 缺料/放弃池播报全部假发送）。按 scheme 分流 https/http 模块修复。
+    const transport = webhook.startsWith('https') ? require('https') : require('http');
+    transport.request(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, timeout: 8000 }, (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d.toString(); });
+      res.on('end', () => {
+        if (res.statusCode !== 200) console.warn(`[简报] ${name} 发送失败: HTTP ${res.statusCode} ${body.slice(0, 120)}`);
+      });
       res.resume();
-    }).on('error', (err) => console.warn(`[简报] ${name} 发送失败:`, err.message))
+    }).on('timeout', function () { this.destroy(new Error('webhook 超时')); })
+      .on('error', (err) => console.warn(`[简报] ${name} 发送失败:`, err.message))
       .end(JSON.stringify(payload));
   } catch (err) {
     console.warn(`[简报] ${name} 组装失败:`, err.message);
@@ -306,11 +317,12 @@ class Dispatcher {
         this.sweepStalePrinting().catch((err) => console.error('[分发] printing 巡检失败:', err.message));
       }, 10 * 60 * 1000);
     }
-    // v99 取件闸 TTL 巡检（排队池修复）：闸挂置超时自动放行，防单闸堵死机型队列
+    // v99 取件闸巡检（v170 重语义：TTL 自动放行退役——闸挂置超阈值只做滞留升级叫人，
+    // 收尾权全权移交视觉链：确认/取件码/发单验收/复查/灰区升级，判空即摘绝不静默放行）
     // v112 存储熔断解除巡检同节奏：熔断机器 sdcard 恢复 → 自动解除+恢复队列
       if (!this.receiptTtlTimer) {
       this.receiptTtlTimer = setInterval(() => {
-        try { this.sweepReceiptHoldTtl(); } catch (err) { console.error('[分发] 取件闸 TTL 巡检失败:', err.message); }
+        try { this.sweepReceiptHoldTtl(); } catch (err) { console.error('[分发] 取件闸巡检失败:', err.message); }
         try { this.sweepStorageHold(); } catch (err) { console.error('[分发] 存储熔断解除巡检失败:', err.message); }
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用对账失败:', err.message); }

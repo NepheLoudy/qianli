@@ -37,42 +37,51 @@ function check(name, fn) {
   return __chain;
 }
 
-check('config：receiptTtlHours 默认 24、env 可覆盖', () => {
-  assert.strictEqual(config.dispatch.receiptTtlHours, 24);
+check('config：receiptTtlHours 默认 2（v170 滞留升级阈值语义）、env 可覆盖', () => {
+  assert.strictEqual(config.dispatch.receiptTtlHours, 2);
 });
 
-check('TTL 巡检：未超时闸保留、超时闸放行并触发匹配、manual-* 人工闸不受限', () => {
+check('v170 滞留升级巡检：超时闸**不放行**只升级叫人、manual- 不受约束、节流生效', () => {
   const now = Date.now();
-  // 未超时
-  dispatcher.receiptHold.set(91, 'R-TEST-FRESH');
-  dispatcher.receiptHoldAt.set(91, now - 3600 * 1000); // 1h 前
-  // 超时（25h）
+  // 超时（3h ≥ 2h 阈值）——v170 起必须保持挂置，绝不自动放行
   dispatcher.receiptHold.set(92, 'R-TEST-EXPIRED');
-  dispatcher.receiptHoldAt.set(92, now - 25 * 3600 * 1000);
+  dispatcher.receiptHoldAt.set(92, now - 3 * 3600 * 1000);
   // 超时但人工置闸
   dispatcher.receiptHold.set(93, 'manual-test');
   dispatcher.receiptHoldAt.delete(93); // 人工置闸无计时源
   dispatcher.sweepReceiptHoldTtl();
-  assert.ok(dispatcher.receiptHold.has(91), '未超时闸必须保留');
-  assert.ok(!dispatcher.receiptHold.has(92), '超时闸必须自动放行');
-  assert.ok(!dispatcher.receiptHoldAt.has(92), '放行时计时源同步清');
-  assert.ok(dispatcher.receiptHold.has(93), '人工置闸（manual-*）不受 TTL 约束');
+  assert.ok(dispatcher.receiptHold.has(92), 'v170：超时闸必须保持（自动放行已退役，等视觉确认）');
+  assert.ok(dispatcher.receiptHoldAt.has(92), 'v170：计时源保留（升级链继续跟踪滞留）');
+  assert.ok(dispatcher.receiptHold.has(93), '人工置闸（manual-*）不受约束');
+  // 节流：第二轮立即重跑不重复升级（4h 节流）
+  dispatcher._holdEscalate = new Map([['92', now]]); // 刚升级过
+  dispatcher.receiptHold.set(94, 'R-TEST-THROTTLE');
+  dispatcher.receiptHoldAt.set(94, now - 5 * 3600 * 1000);
+  dispatcher.sweepReceiptHoldTtl();
+  assert.ok(dispatcher.receiptHold.has(94), '节流窗口内闸保持（本来就不摘）');
   // 清理
-  dispatcher.receiptHold.delete(91);
+  dispatcher.receiptHold.delete(92);
   dispatcher.receiptHold.delete(93);
-  dispatcher.receiptHoldAt.delete(91);
+  dispatcher.receiptHold.delete(94);
+  dispatcher.receiptHoldAt.delete(92);
+  dispatcher.receiptHoldAt.delete(94);
+  dispatcher._holdEscalate = new Map();
 });
 
-check('TTL=0 关闭巡检（env 显式 0 时不摘任何闸）', () => {
-  const orig = config.dispatch.receiptTtlHours;
-  config.dispatch.receiptTtlHours = 0;
-  dispatcher.receiptHold.set(94, 'R-TEST-NO-TTL');
-  dispatcher.receiptHoldAt.set(94, Date.now() - 100 * 3600 * 1000);
+check('v170 滞留升级：external- 闸跳过（有独立升级链）、静默放行代码绝迹', () => {
+  // external- 前缀必须被跳过（v160 R4 外部对账独立负责）
+  dispatcher.receiptHold.set(95, 'external-test123');
+  dispatcher.receiptHoldAt.set(95, Date.now() - 10 * 3600 * 1000);
   dispatcher.sweepReceiptHoldTtl();
-  assert.ok(dispatcher.receiptHold.has(94), 'TTL=0 必须不摘闸');
-  config.dispatch.receiptTtlHours = orig;
-  dispatcher.receiptHold.delete(94);
-  dispatcher.receiptHoldAt.delete(94);
+  assert.ok(dispatcher.receiptHold.has(95), 'external 闸不受滞留升级触碰');
+  dispatcher.receiptHold.delete(95);
+  dispatcher.receiptHoldAt.delete(95);
+  // 静态锚：方法体内不得再有 _gateClear/persistState/trigger（放行三件套绝迹）
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  const seg = acc.slice(acc.indexOf('proto.sweepReceiptHoldTtl'), acc.indexOf('proto.listReceiptHold'));
+  assert.ok(!seg.includes('this._gateClear'), 'v170：TTL 巡检内不得摘闸（自动放行退役）');
+  assert.ok(!seg.includes("trigger('receipt-ack')"), 'v170：TTL 巡检不得触发匹配（不放行）');
+  assert.ok(seg.includes('滞留升级'), 'v170：升级语义注释在位');
 });
 
 check('恢复兼容：旧档无 receiptHoldAt 键 → 闸按现在起算（不误摘）', () => {
@@ -106,7 +115,7 @@ check('v130 两段化：确认=fail-closed 闸保持（无基准照不冒险放�
   assert.ok(!dispatcher.visualPending.has('R-TEST-ACK'), '直摘时待核条目同步清理');
 });
 
-check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
+check('静态锚：选机排队语义 + 滞留升级接线 + 回执全民化', () => {
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('[...cand, ...busySame].map((p) => ({'), 'v113：选机候选必须含忙机（打印中排队语义）');
   assert.ok(resv.includes('held: holdHas(p.id)'), '候选必须带持闸标记（选机内部同型号内排序）');
@@ -115,12 +124,13 @@ check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
   assert.ok(!resv.includes('candFree'), 'v105：全局「有空闲优先」取舍必须移除（异型号空机不得挤掉持闸同型号机）');
   assert.ok(resv.includes('本单排队待放行后自动开打'), '选中持闸机的选机依据必须注明排队');
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  // D 线拆分第二步（2026-12-05）：TTL 巡检方法体搬 dispatch/acceptance.js——
+  // D 线拆分第二步（2026-12-05）：巡检方法体搬 dispatch/acceptance.js——
   // dispatcher.js 保留定时器接线（receiptTtlTimer → this.sweepReceiptHoldTtl()）
   const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
-  assert.ok(acc.includes('sweepReceiptHoldTtl'), 'TTL 巡检方法必须存在（acceptance.js）');
-  assert.ok(disp.includes("this.trigger('queue-sweep')") && disp.includes('receiptTtlTimer'), 'TTL 巡检必须挂周期定时器');
-  assert.ok(acc.includes("startsWith('manual-')"), '人工置闸必须豁免 TTL');
+  assert.ok(acc.includes('sweepReceiptHoldTtl'), '滞留升级巡检方法必须存在（acceptance.js）');
+  assert.ok(disp.includes("this.trigger('queue-sweep')") && disp.includes('receiptTtlTimer'), '巡检必须挂周期定时器');
+  assert.ok(acc.includes("startsWith('manual-')"), '人工置闸必须豁免');
+  assert.ok(!acc.includes("data: { via: 'ttl' }"), 'v170：TTL 放行轨迹绝迹（改 via:escalate）');
   // D 线拆分第二步续（2026-12-05 G 工位）：receipt 端点随 reservations 组迁入
   // routes/reservations.js——此前 index.js indexOf 找不到返回 -1、slice 出空串
   // 「碰巧」通过，改为显式读路由文件的真实端点段

@@ -1690,7 +1690,7 @@ async function loadList() {
           && String(p.receiptHold.recordId || '').startsWith('external-'))
       : null;
     const extGateNote = extGate
-      ? `<br><span class="detail" style="color:var(--warn)">⏳ ${esc(extGate.name)} 被机端直打占用，等系统视觉确认板空后自动放行（无需任何操作，最长 24h 自动放行）</span>`
+      ? `<br><span class="detail" style="color:var(--warn)">⏳ ${esc(extGate.name)} 被机端直打占用，等系统视觉确认板空后自动放行（无需任何操作；若板面判定异常会升级通知管理员处理）</span>`
       : '';
     // E-1 催办按钮（v163 E-c 半截工程收口，端点已上线）：本人排队单 + 已指定机 + 目标机
     // 持真单号取件闸（external-/manual- 闸无取件人语义，不渲染——external 已有指路文案）

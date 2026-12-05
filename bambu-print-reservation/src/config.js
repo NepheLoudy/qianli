@@ -122,10 +122,11 @@ module.exports = {
     colorDistanceThreshold: Number(process.env.DISPATCH_COLOR_THRESHOLD || 120),
     // 兜底对账间隔（分钟）：扫描审批表补漏入队
     reconcileMinutes: Number(process.env.DISPATCH_RECONCILE_MINUTES || 2),
-    // v99 排队池修复（曼波令）：取件回执闸 TTL（小时）——打完 N 小时无人确认取件则
-    // 自动放行（人工置闸 manual-* 不受 TTL 约束），防单闸堵死整条机型队列
-    // （R20261107-001/002 实案：R-011 取件闸挂 H2D → 同型号单提交即转人工）
-    receiptTtlHours: Number(process.env.DISPATCH_RECEIPT_TTL_HOURS || 24),
+    // v170（曼波令「24h 自动取件也去掉，一切以视觉模块为准」）：TTL 自动放行已退役——
+    // 本键语义改为「取件闸滞留升级阈值（小时）」：挂闸超 N 小时无人处理 → 申请人 DM+plaza
+    // 播报（4h 节流重催），闸保持等视觉确认板空后放行，绝不静默放行。
+    // 键名保留 receiptTtlHours（receipt-pool-test 静态锚引用；env 改名不值当）。默认降为 2h。
+    receiptTtlHours: Number(process.env.DISPATCH_RECEIPT_TTL_HOURS || 2),
     // 缺料提醒重发间隔（分钟）
     materialRemindMinutes: Number(process.env.DISPATCH_MATERIAL_REMIND_MINUTES || 30),
     // 打印下发是否使用 AMS（多色/单色均由 AMS 供料）

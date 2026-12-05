@@ -196,5 +196,16 @@ check('v162 静态锚：「视觉模块工作中」三处接线（验收启动/�
   assert.ok(idx.includes('视觉模块工作中'), 'queueHint 提交回执也要说视觉确认中（routes/reservations.js）');
 });
 
+check('v170a 静态锚：announce 简报 webhook 按 scheme 分流 https/http（生产 P0——http 模块发 https:// 必抛 Protocol not supported，v160 复活以来假发送）', () => {
+  const fs = require('fs');
+  const disp = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  const at = disp.indexOf('function announce(');
+  assert.ok(at > 0, 'announce 函数必须存在');
+  const seg = disp.slice(at, disp.indexOf('function sendFailureReport'));
+  assert.ok(seg.includes("require('https')"), 'announce 必须按 scheme 分流 https 模块（PRINTER_ALERT_WEBHOOK_URL 实配 https://）');
+  assert.ok(!seg.includes("webhook.startsWith('https') ? webhook : webhook"), '恒等三元残骸不得回魂（两分支相同=写残实现）');
+  assert.ok(seg.includes("webhook.startsWith('https') ? require('https') : require('http')"), '分流判据必须在位');
+});
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

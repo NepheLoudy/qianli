@@ -263,7 +263,7 @@ check('静态锚：文案卫生批（取消确认统一句式 / 视觉 30 分钟
   const stSrc = st;
   assert.ok(stSrc.includes('取消不可恢复（耗材作废）'), 'status.html 取消二次确认必须统一句式（旧版只有「确认取消 X？」）');
   assert.ok(idx.includes('视觉核对中（板面疑似有件，系统复查后自动放行，最快约 30 分钟）'), 'index.html 视觉核对中补时长');
-  assert.ok(idx.includes('等系统视觉确认板空后自动放行（无需任何操作，最长 24h 自动放行）'), 'index.html extGate 指路补 24h');
+  assert.ok(idx.includes('等系统视觉确认板空后自动放行（无需任何操作；若板面判定异常会升级通知管理员处理）'), 'index.html extGate 指路（v170：24h 口径退役，改升级语义）');
   const ap = fs.readFileSync(path.join(__dirname, '../public/approve.html'), 'utf8');
   assert.ok(ap.includes('title="申请人指定槽位·非隔离标记"'), 'approve.html 槽位徽标 title 必须有非隔离说明');
   const fd = fs.readFileSync(path.join(__dirname, '../public/fleet-dock.js'), 'utf8');
@@ -275,7 +275,8 @@ check('静态锚：文案卫生批（取消确认统一句式 / 视觉 30 分钟
 check('静态锚：E-4 等取件道已等 Xh（holdAt 契约字段缺失不显示）', () => {
   assert.ok(st.includes('holdAt: h.holdAt'), 'receiptByName 必须取 receiptHold[].holdAt');
   assert.ok(st.includes('已等 ${'), '等取件道必须渲染已等时长');
-  assert.ok(st.includes('/ 24h 自动放行'), '必须带 24h 自动放行口径');
+  assert.ok(st.includes('等视觉确认板空后自动放行'), 'v170：等取件道必须带视觉确认为准口径（24h 放行退役）');
+  assert.ok(!st.includes('24h 自动放行'), 'v170：24h 自动放行口径绝迹');
 });
 
 // ---------- 静态锚：guide.html 补充（队列总览卡 / 催办 / 加急口径） ----------

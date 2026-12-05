@@ -1,0 +1,165 @@
+'use strict';
+
+/** v170 板子姿态迭代测试（曼波令「把曝光、板子姿态等问题都继续迭代解决」）：
+ *  三线：①lowBed 软复审（闪铸系无 Z 通道的替代出口——放宽窗重判+三重护栏）
+ *        ②M114 姿态上下文（Z 证据随升级 DM 透出）
+ *        ③softVerdict 形状契约（_snapBestView 返回 snap 形状不变——调用方按 .ok/.path 消费）
+ *  判定器不碰 Jimp（布尔逻辑锚定）；链路锚静态断言。 */
+
+process.env.PRINTER_HOSTS = ''; // 冒烟纪律：置空防真连生产打印机
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+let passed = 0, failed = 0;
+function t(name, fn) {
+  try { fn(); passed++; console.log(`  ✓ ${name}`); }
+  catch (err) { failed++; console.error(`  ✗ ${name}\n    ${err.message}`); process.exitCode = 1; }
+}
+
+console.log('— ① 软复审判定窗（wideBlock 布尔逻辑） —');
+
+// 与 visualEvidence.js isPlateBlock 同口径的布尔逻辑锚（改判据须同步改此锚）
+function isPlateBlock(blockStd, dMean, blockWarm, wideBlock) {
+  const stdLimit = wideBlock ? 40 : 25;
+  const meanLimit = wideBlock ? 110 : 70;
+  const warmLimit = wideBlock ? 6 : 12;
+  return blockStd < stdLimit
+    && (Math.abs(dMean) < meanLimit || blockWarm > warmLimit);
+}
+
+t('放宽窗：std 30（严格窗出局）+ 亮度差 80（严格窗出局）→ 宽窗收进板面群', () => {
+  assert.strictEqual(isPlateBlock(30, 80, 0, false), false, '严格窗必须出局（原判 lowBed 的根因）');
+  assert.strictEqual(isPlateBlock(30, 80, 0, true), true, '放宽窗必须收进');
+});
+
+t('放宽窗：亮度离群块被暖色通道救回（warm>6）', () => {
+  assert.strictEqual(isPlateBlock(30, 200, 8, true), true, '宽窗暖色通道救回');
+  assert.strictEqual(isPlateBlock(30, 200, 8, false), false, '严格窗暖阈值 12 不救');
+});
+
+t('放宽窗：高纹理块（std 45）两窗都出局——均质前提不放宽', () => {
+  assert.strictEqual(isPlateBlock(45, 10, 0, true), false, '均质前提是底线，宽窗不放松');
+});
+
+t('放宽窗：位置先验解除（minRow 0）——板子低位时板面可能顶到画面上部', () => {
+  const ve = fs.readFileSync(path.join(__dirname, '../src/services/visualEvidence.js'), 'utf8');
+  assert.ok(ve.includes('const minRow = wideBlock ? 0 : Math.floor(rows * 0.3);'), '宽窗位置先验必须解除（minRow=0）');
+});
+
+console.log('— ② 三重护栏（fail-closed 语义） —');
+
+const veSrc = fs.readFileSync(path.join(__dirname, '../src/services/visualEvidence.js'), 'utf8');
+const accSrc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+
+t('护栏①：宽窗仍灰区 → fail-closed 返回 empty:null + lowBed 标记（不留模糊结论）', () => {
+  const at = veSrc.indexOf('if (wideBlock && empty === null)');
+  assert.ok(at > 0, '软复审灰区护栏分支必须存在');
+  const seg = veSrc.slice(at, at + 400);
+  assert.ok(seg.includes("empty: null") && seg.includes('lowBed: true'), '灰区出口必须 empty:null + lowBed');
+  assert.ok(seg.includes('转人工'), '出口文案必须指明转人工');
+});
+
+t('护栏②：宽窗判空强制 cautious（legacy 主矩阵 + V2 差分出口双覆盖）', () => {
+  // legacy 主矩阵出口
+  assert.ok(veSrc.includes('const cautiousOut = wideBlock && empty === true ? true : undefined;'), 'legacy 出口判空强制 cautious');
+  // V2 差分出口
+  const v2At = veSrc.indexOf('if (wideBlock && empty === true) cautious = true;');
+  assert.ok(v2At > 0, 'V2 出口判空强制 cautious 必须存在');
+  assert.ok(v2At > veSrc.indexOf('_logFeatures(printerName, features, empty)'), 'V2 强制 cautious 必须在主判定之后（不洗掉光照降级标记逻辑）');
+});
+
+t('护栏②消费端：_lowBedSoftRetry 判空无 cautious → 拒绝采信（实现漂移防线）', () => {
+  const at = accSrc.indexOf('proto._lowBedSoftRetry');
+  assert.ok(at > 0, '_lowBedSoftRetry 方法必须存在');
+  const seg = accSrc.slice(at, accSrc.indexOf('proto._poseContext'));
+  assert.ok(seg.includes('soft.empty === true && !soft.cautious'), '护栏②消费端校验必须存在');
+  assert.ok(seg.includes('拒绝采信'), '漂移防线文案在位');
+  assert.ok(seg.includes("{ wideBlock: true }"), '软复审必须透传 wideBlock');
+});
+
+t('护栏②落点：external 链 cautious 判空不放行（external 无二连结构→转人工）', () => {
+  const at = accSrc.indexOf('proto.releaseExternalVisual');
+  const seg = accSrc.slice(at, accSrc.indexOf('proto._acceptancePrevRecord'));
+  assert.ok(seg.includes('if (verdict.empty === true && verdict.cautious)'), 'external 链 cautious 拦截必须存在');
+  assert.ok(!/if \(verdict\.empty === true\) \{[\s\S]{0,200}?releaseHold/.test(seg.slice(0, seg.indexOf('cautious'))), 'cautious 拦截必须在 releaseHold 之前');
+});
+
+t('护栏③：判有件天然 fail-closed——软复审不改 occupied 语义', () => {
+  // occupied 判定不受 wideBlock 影响（occMin 阈值未放宽）——放宽窗只放宽「定位窗」不放宽「件阈值」
+  assert.ok(!veSrc.includes('occMinEdge = wideBlock'), '件阈值不得随宽窗放宽（护栏③）');
+  assert.ok(!veSrc.includes('occMinBlob = wideBlock'), '件阈值不得随宽窗放宽（护栏③）');
+});
+
+console.log('— ③ softVerdict 形状契约 —');
+
+t('_snapBestView 返回形状不变：软复审命中挂 snap.softVerdict，不包新对象', () => {
+  const at = accSrc.indexOf('proto._snapBestView');
+  const seg = accSrc.slice(at, accSrc.indexOf('proto.sweepChamberLights'));
+  assert.ok(!seg.includes('return { snap,'), 'v170 修正：不得返回包装对象（调用方按 snap.ok/.path 消费会被误判失败）');
+  assert.ok(seg.includes('snap.softVerdict = soft.verdict'), '软复审判定必须挂 snap.softVerdict');
+  assert.ok(seg.includes('return snap;'), '命中分支必须返回原 snap 对象');
+});
+
+t('三个判定消费方优先采信 softVerdict（不重跑全窗判定洗掉放宽窗结论）', () => {
+  // 复查链
+  assert.ok(accSrc.includes('if (r.softVerdict && r.softVerdict.empty != null)'), '复查链 softVerdict 采信锚');
+  assert.ok(accSrc.includes('if (!r.softVerdict && p.printerName && ve.hasBaseline(p.printerName))'), '复查链软复审采纳时跳过全窗重判');
+  // external 链
+  assert.ok(accSrc.includes('if (snap.softVerdict && snap.softVerdict.empty != null)'), 'external/accept 链 softVerdict 采信锚（external+accept 同款判定语句）');
+  // accept 链采纳时跳过抬 Z 复审
+  const acceptAt = accSrc.indexOf("snap = await this._snapBestView(pid, printerName, 'accept')");
+  const acceptSeg = accSrc.slice(acceptAt, acceptAt + 4000);
+  assert.ok(acceptSeg.includes("if (snap.softVerdict && snap.softVerdict.empty != null)"), 'accept 链采信锚在位');
+});
+
+t('V2 入口透传 opts：analyzeBedPlateV2 带 wideBlock 透传 legacy 定位窗', () => {
+  assert.ok(veSrc.includes('async function analyzeBedPlateV2(printerName, jpegPath, opts = null)'), 'V2 入口必须收 opts');
+  assert.ok(veSrc.includes('analyzeBedPlateLegacy(null, jpegPath, opts)'), 'lowBed 定位 legacy 调用必须透传 opts');
+  assert.ok(veSrc.includes('analyzeBedPlateLegacy(printerName, jpegPath, opts)'), '无基准兜底 legacy 调用必须透传 opts');
+});
+
+console.log('— ④ M114 姿态上下文 —');
+
+t('_poseContext 存在且查询失败静默（8899 半死不阻塞判定链）', () => {
+  const at = accSrc.indexOf('proto._poseContext');
+  assert.ok(at > 0, '_poseContext 方法必须存在');
+  const seg = accSrc.slice(at, accSrc.indexOf('proto._meanLuma'));
+  assert.ok(seg.includes('queryPosition'), '必须走 8899 M114 queryPosition');
+  assert.ok(seg.includes('pos.z < 10'), 'Z 低阈值 10mm 判据在位');
+  assert.ok(/catch \{[\s\S]*?姿态证据尽力而为/.test(seg), '查询失败静默锚（不阻塞）');
+});
+
+t('两个 lowBed 转人工分支都带姿态上下文（_snapBestView + _recheckWithLift）', () => {
+  const bestAt = accSrc.indexOf('proto._snapBestView');
+  const bestSeg = accSrc.slice(bestAt, accSrc.indexOf('proto.sweepChamberLights'));
+  const reAt = accSrc.indexOf('proto._recheckWithLift');
+  const reSeg = accSrc.slice(reAt, accSrc.indexOf('proto.sweepReceiptHoldTtl'));
+  for (const [name, seg] of [['_snapBestView', bestSeg], ['_recheckWithLift', reSeg]]) {
+    assert.ok(seg.includes('_lowBedSoftRetry'), `${name} 必须先走软复审`);
+    assert.ok(seg.includes('_poseContext'), `${name} 转人工分支必须带姿态上下文`);
+  }
+  assert.ok(reSeg.includes('softRetry: true'), '_recheckWithLift 软复审命中必须标 softRetry');
+});
+
+t('_recheckWithLift 软复审帧路径：只采信自拍帧（不猜 preVerdict 路径）', () => {
+  const reAt = accSrc.indexOf('proto._recheckWithLift');
+  const reSeg = accSrc.slice(reAt, accSrc.indexOf('proto.sweepReceiptHoldTtl'));
+  assert.ok(reSeg.includes('let firstSnapPath = null'), '自拍帧路径记录锚（初始 null）');
+  assert.ok(reSeg.includes('firstSnapPath = snap1.path'), '仅自拍成功时记录路径');
+  assert.ok(!reSeg.includes('preVerdict.features'), '不得从 preVerdict 猜帧路径（调用方判定可能不带 sourcePath）');
+});
+
+console.log('— ⑤ 基准采集不采信软复审（lowBed 基准必须同拒） —');
+
+t('empty-baseline 端点消费 .ok/.path（软复审帧自然被防呆判定拦下，无需特判）', () => {
+  const routes = fs.readFileSync(path.join(__dirname, '../src/routes/printers.js'), 'utf8');
+  const at = routes.indexOf("dispatcher._snapBestView(fleet.id, fleet.name, 'standard-empty-capture')");
+  assert.ok(at > 0, '基准采集调用锚');
+  const seg = routes.slice(at, at + 300);
+  assert.ok(seg.includes('if (!r.ok)'), '基准采集按 snap 形状消费（形状契约回归保护）');
+});
+
+console.log(`\nv170 visual-pose-test：${passed} 过 / ${failed} 败`);
+process.exit(failed > 0 ? 1 : 0);
