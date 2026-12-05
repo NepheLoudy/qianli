@@ -143,4 +143,21 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 - **capabilities 单一事实源契约**：`SUPPORT[cmd] = { brands:[…], states: 'any'|'printOnly'|'idleOnly'|{品牌: 显式} }` + `STATE_SETS = { printOnly:[PRINTING,PAUSE], idleOnly:[IDLE,FINISH,FAILED] }` + `supports(brand, cmd, gcodeState) → {ok, reason}`。迁移顺序（收益/风险比降序）：① manager `_bambuClient`/`_flashforgeClient` 谓词换 supports()（唯一闸口、现成测试护栏）→ ② requireIdleForMachine+canJogMachine 并入 idleOnly → ③ acceptance.js 行为 bail-out 逐点换（中风险逐个配测）→ ④ 展示类分支最后（前端需 /api/capabilities 出口才消重）。两 manager 守卫保留为唯一执行点。
 - 闪铸未覆盖命令：有协议依据可接=8899 gcode 直控+回零/移轴（G1 Z 实测被吞，移动类生效性待现场复测，先接查询类）；不可行=校准（/control 无对应命令）、退料（jobCtl 仅 pause/continue/cancel）。
 
+**C 线核心裁决（状态机完备性轴）**——结论：P0 无、P1 无。探针实测 21 项（持久化兼容/TTL 清 visualPending/双 fire 幂等/拒收双扫幂等+出队/布尔等价真值表）。
+- **与门化简等价（静态+运行时双证）**：全历史（rev-list 400 深度）grep `releaseGate.set`/`releaseGate[` 零命中——gate 对象从 v128 出生起无写入点、恒 undefined；历代 statePayload 不输出、restoreState 不读该键（现行只读 queue/printing/known/givenUp/receiptHold/receiptHoldAt/visualPending/inFlight 八键，多余键静默忽略）；旧公式 `!has(p) || _autoGateOpen(p)` 在恒 false 下与 `!has(p)` 逐比特一致。
+- 收尾链四件套矩阵（在队/分发中/打印中/待收尾/givenUp/重启恢复 × 完成/失败/人因取消/拒收/TTL/恢复）全格 ✓；completedCount 旧键喂 restoreState 不抛错、再落盘旧键消失。
+- 闸 Map 直操作残留逐行判定：**无漏迁**——failed-stuck（external.js）/externalBusy 登记洗除/holdQueue manual 豁免 TTL/visualPending（键空间是 recordId）/_externalWatchState 轮询去重态/pickupCodes/storageHold 均为合理特例。external.js failed-stuck 是唯一「可走 _gateSet 但故意不走」的写点（_gateSet 会洗掉刚写的 failed-stuck 标记）——已加注释钉死防下轮被当漏迁「修复」。
+- this 语义：五文件+主文件裸传模式零命中，拆分未引入新写法。
+- P2：`_terminated`（settle.js）/`_rejectionNoted`（matching.js）幂等标记仅内存态、不进 statePayload——givenUp 恢复走 manualDispatch 干净起点不重扫，当前实害 0；若未来加 givenUp 自动重扫须先持久化（已在两处注明契约）。
+
+**第三轮 B/C/D 三线汇总**：P0 零、P1×1（ssh2 注释事实错误）、P2 若干——**三轮拆分后的结构经三轴审查健康**。收编提交 f2cc984（小修批）。修复迭代批：capabilities SUPPORT 表迁移①②步（工位进行中）/ history 类型化地基（等 A2a 回收，涉 index.html）/ acceptance 二拆留档下一轮。
+
+**E 线核心裁决（交互设计轴）**——结论：上轮总病根「信息保真度倒挂」**确认消除**（排队/视觉核对/待取件三个高频状态，申请人页解释质量不低于审批台——v164 四模块+本轮修复直接贡献）。方法：静态走查 + 用后端真实轨迹文案对前端正则做 Node 实测。
+- **P1①催办半截工程（实测）**：后端端点+24h 节流+固定话术+闸型分流拒办全套上线（v164 E-c），但**三页无一前端按钮**（全仓 grep「催办/催一下」零消费点）——README 宣称「排队者可催办」实际只有 curl 能力。修=E-1：index.html 排队单行内「📣 催办」（本人+排队中+已指定机），400 文案直接 toast。零后端依赖。
+- **P1②时间轴归组错位（实测）**：index.html renderTimeline 的 MATCH_ORDER 先判 review（/通过|驳回|审批/）再判 visual，「👁 视觉模块工作中…确认通过后自动开打」含「确认通过」→ 命中 review，**视觉进度被归进「审批」节点**（index.html:1788 + matching.js:232/acceptance.js:1022 文案碰撞）。速赢=调匹配顺序；根治=history 类型化 STAGE_BY_TYPE。
+- v164 四模块复盘：队列总览卡/时间轴/拒收向导三问答齐、三态基本齐（网络持续失败静默保旧快照属轻微）；拒收向导入口两步深（终态+命中关键词时建议行内红点）；guide 未提队列总览卡。
+- P2 文案卫生批：status.html:243 取消警告未三页统一；index.html:1707 视觉核对中缺时长（三页中唯一不说「最快约 30 分钟」的）；index.html:1685 extGate 指路缺时限（与 nudge 文案「等 24h 自动放行」口径不一）；approve.html 槽位徽标 🧪 与观察台隔离槽 🧪 语义复用（title 注明）；单据总览 8 列窄屏无卡片化+「预计」列不可排序；fleet-dock.js:36/status.html:113「待取件」残留两处。
+- **history 类型化前端消费面**：status.html qReason（:203，~15 行，REASON_TYPES 集合+正则兜底）/ index 拒收向导（:1827，~10 行，type===reject-material 精确替代关键词）/ renderTimeline（:1783，~20 行，STAGE_BY_TYPE 优先、无 type 落正则；**回归用例：「👁 视觉模块工作中」必须归「视觉确认」节点**）。正则兜底保留两版（HISTORY_CAP=200 滚动，6-8 周旧数据冲完）。
+- 下一批提案：E-1 催办按钮（零后端）→ E-2 速赢批（零后端）→ E-3 history 类型化（小后端）→ E-4 等待时长透出（queue 快照补 receiptHoldAt/visualPending 节奏字段，等取件道显示「已等 Xh/24h TTL」）→ E-5 单据详情深链页（中期，留档）。
+
 ### 轮次历史（前五轮，2026-12-05 上午）

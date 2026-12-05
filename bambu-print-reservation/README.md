@@ -73,7 +73,9 @@
 
 > **视觉验收与队列可观测（v162/v164）**：排队单的单据轨迹实时显示「👁 视觉模块工作中…」进度（验收启动/cautious 连判轮次/持闸排队等待三处状态量）；观察台 status.html 有**队列总览卡**（六机泳道+待分配道+闸/熔断徽标）；单据详情有 6 阶段时间轴；材料被拒的单有**自查向导**（三步指引+一键改料重提）；排队者可**催办**上一单取件人（`POST /api/dispatch/queue/:id/nudge`，每单每日 1 次，manual/external 闸单拒办）。
 
-> **闪铸直控（v165）**：速度/风扇/温度三命令上线——`POST /api/printers/:id/ff/speed|fan|temp`（reviewer+，8898 printerCtl_cmd/temperatureCtl_cmd）。带回读验证（_waitForDetailReflect 轮询 /detail），**reflected:false 时 HTTP 202**（已受理但状态未体现，UI 不得当成功撒报）；坐标查询 `GET /api/printers/:id/position`（8899 ~M114，仅闪铸）。
+> **闪铸直控（v165/v167）**：速度/风扇/温度三命令——`POST /api/printers/:id/ff/speed|fan|temp`（reviewer+，8898 printerCtl_cmd/temperatureCtl_cmd）。**仅打印中/暂停态可调**（v167 真机实锤：机端对三命令一律回 `{code:0,Success}` 但空闲态全部空转——速度/风扇/目标温度一个不变、喷嘴不加热，A5P/C5P 双机一致；非打印态 manager 层直接 400 人话拒绝不发包）。打印态下发后带回读验证（_waitForDetailReflect 轮询 /detail），**reflected:false 时 HTTP 202**（已受理但状态未体现，UI 不得当成功撒报）；幂等写（目标=当前值）恒 reflected，不能当「生效」证据。打印态实际生效性尚待真机核验（`scripts/ff-verify.js <id>`）。坐标查询 `GET /api/printers/:id/position`（8899 ~M114，仅闪铸，任意状态）。
+
+> **观察台辅助（v167）**：闪铸机轮询连续失败会标记 `halfDead`（`GET /api/printers` 状态字段，轮询成功自动复位），观察台卡显示「💀 疑似半死·建议断电重启」；空板基准采集 `POST /api/printers/:id/empty-baseline` 先过视觉判定，板上有件拒绝采集（409 带判定指标），`force:true` 可跳过（admin）——防误采脏基准导致系统性撞板。
 
 
 ## 分发互斥（2026-09-13）
