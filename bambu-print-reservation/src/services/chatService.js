@@ -38,6 +38,37 @@ function etaSummary(queue, printing) {
   return parts.join('｜');
 }
 
+/** v169 机端报错人话行（/print-status 消费）：HMS 尾条 / print_error 接 errorCodes 翻译——
+ *  未收录码给原始码（describeText 同口径）。活跃闸：仅活动打印（打印中/暂停/准备中）或
+ *  故障有在打痕迹时报——空闲机的残留码不报（v62 status.html 二次修口径：固件在取消/
+ *  失败后不清 print_error，静止机挂着旧码属正常残留，不吓人）。HMS 带 ts 时过 24h 时效。
+ */
+function hmsFresh(h) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String((h && (h.ts_unix || h.ts)) || ''));
+  if (!m) return true; // 无时间戳（老固件）——按活跃闸判定，不双杀
+  return Date.now() - new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() < 24 * 3600 * 1000;
+}
+
+function printerErrLine(printer) {
+  const printing = ['打印中', '暂停', '准备中'].includes(printer.status);
+  const failedActive = printer.status === '故障' && (printer.activeTask || Number(printer.progress) > 0);
+  if (!printing && !failedActive) return '';
+  const ec = require('./errorCodes');
+  const tail = Array.isArray(printer.hms) && printer.hms.length ? printer.hms[printer.hms.length - 1] : null;
+  if (tail && hmsFresh(tail)) {
+    const decVal = Number(tail.code) || Number(tail.attr) || 0;
+    // 单字段十进制拆位仅限大于 0xffff 的位图形态（v155i 实案 131073）；小值 code 走拆位会被 0200 断料段 fallback 误命中
+    const d = ec.describeHms(tail.attr, tail.code) || (decVal > 0xffff ? ec.describeHmsDecimal(decVal) : null);
+    if (d) return `${d.desc}${d.action && /[一-龥]/.test(d.action) ? `（${d.action}）` : ''}`;
+    return `HMS ${tail.code || tail.attr}（具体原因看打印机屏幕）`;
+  }
+  const pe = Number(printer.printError) || 0;
+  if (pe > 0) {
+    const d = ec.describe(pe);
+    return d ? `${d.desc}${d.action && /[一-龥]/.test(d.action) ? `（${d.action}）` : ''}` : `错误码 ${pe}（具体原因看打印机屏幕）`;
+  }
+  return '';
+}
 async function handleHelpCommand() {
   const botName = config.bot.name || '爆米花机';
   return `🖨️ ${botName} - 3D打印预约指令帮助
@@ -69,7 +100,9 @@ async function handlePrintHelpCommand() {
 }
 
 async function handlePrintStatusCommand() {
-  const printers = printerManager.getAllPrinterStates();
+  // v169：改取 API 输出形态（getApiStates）——多带 stateStale（失联标注）与 displayStatus，
+  // 其余字段与 getAllPrinterStates 同源，现有展示逻辑零变化
+  const printers = printerManager.getApiStates();
 
   if (printers.length === 0) {
     return '🖨️ 暂无配置的打印机';
@@ -80,7 +113,9 @@ async function handlePrintStatusCommand() {
   const lines = ['🖨️ 打印机状态', ''];
 
   printers.forEach((printer, i) => {
-    lines.push(`${i + 1}. ${STATUS_ICONS[printer.status] || '🔵'} ${printer.name} (${printer.model})`);
+    // v169 失联标注（观察台 staleIdle 同口径）：报文过期的幽灵空闲不再误信最后的空闲态
+    const staleTag = printer.stateStale ? '（数据已过期，可能失联）' : '';
+    lines.push(`${i + 1}. ${STATUS_ICONS[printer.status] || '🔵'} ${printer.name} (${printer.model})${staleTag}`);
     if (printer.activeTask) {
       lines.push(`   当前任务: ${printer.activeTask.applicationNo || ''} ${printer.activeTask.fileName || ''}`);
     } else if (printer.currentJob) {
@@ -91,6 +126,9 @@ async function handlePrintStatusCommand() {
       const remain = printer.remainingMinutes ? `，剩余 ${printer.remainingMinutes} 分钟` : '';
       lines.push(`   进度: ${printer.progress}%${remain}`);
     }
+    // v169 机端报错可见性（曼波令「报错码给具体问题描述而不是发个错误码」）
+    const errLine = printerErrLine(printer);
+    if (errLine) lines.push(`   机端报错: ${errLine}`);
     const ams = (printer.ams || []).filter((t) => t.type);
     if (ams.length > 0) {
       lines.push(`   耗材: ${ams.map((t) => `${t.type}${t.colorHex ? '·' + t.colorHex : ''}${t.active ? '◉' : ''}`).join('、')}`);

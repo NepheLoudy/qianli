@@ -1674,6 +1674,14 @@ async function loadList() {
     const livePrinter = ['打印中', '暂停'].includes(r.status) ? printers.find(p => p.name === r.printer) : null;
     const liveProg = livePrinter && livePrinter.progress
       ? `<div class="pbar"><div style="width:${Math.min(100, livePrinter.progress)}%"></div></div><span class="detail">${livePrinter.progress}%${livePrinter.remainingMinutes ? '，剩余 ' + livePrinter.remainingMinutes + ' 分钟' : ''}</span>` : '';
+    // v169 排队单所在机实况（QL 段 queueLiveBrief）：有 assignedPrinter 且机在列表未失联才
+    // 渲染；external 闸占用指路见 extGateNote——两者互补（被占文案 + 机当前实况）
+    const queueLiveP = r.status === '排队中' && r.assignedPrinter
+      ? queueLiveBrief(printers.find(p => p.name === r.assignedPrinter)) : null;
+    const queueLive = queueLiveP
+      ? `<br><span class="detail">📍 ${esc(queueLiveP.brief)}</span>`
+        + (queueLiveP.fault ? `<br><span class="detail" style="color:var(--bad)">⚠️ 所在机报错：${esc(queueLiveP.fault)}</span>` : '')
+      : '';
     // v163 P1-3：排队单被 external 闸（机端直打占用）挡住——此前裸「排队中」不可达也
     // 不可解释，用户会去找一张不存在的单来确认。持闸机可从机队实况 join（rid 前缀
     // external- = 机端直打件），给真实出路文案：等系统视觉确认板空后自动放行。
@@ -1738,7 +1746,7 @@ async function loadList() {
       ? `<button class="mini" onclick="recoverGivenUp('${r.id}')" title="指定打印机立即分发（同品牌机）">改派</button>` : '';
     return `<tr>
       <td data-label="单号"><b>${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td>
-      <td data-label="状态"><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}</td>
+      <td data-label="状态"><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}${queueLive}</td>
       <td data-label="发起人">${esc(r.applicant || '?')}${mine ? '<br><span class="detail">(我)</span>' : ''}<br><span class="detail">${esc(r.fileName || '')}</span></td>
       <td data-label="需求">${esc(r.materialType || '?')}${r.color ? '×' + esc(r.color) : ''}${r.isUrgent ? ' ⚡' : ''}${r.quantity > 1 ? ' ×' + r.quantity + '件' : ''}</td>
       <td data-label="参数与轨迹" class="detail">${srcTag}${params ? '<b>参数</b> ' + params + '<br>' : ''}${rules ? '<b>依据</b> ' + rules + '<br>' : ''}${hist}</td>
@@ -1939,6 +1947,93 @@ async function reprint(id) {
   loadList();
 }
 
+/* ===== v169 排队单所在机实况（QL 段——test/queue-live-test.js 抽帧锚，改这里同步测试）=====
+ * 曼波需求：排队者看不到自己单所在机的任何实况。排队单（有 assignedPrinter）join
+ * window.__printers（loadPrinters 5s 轮询），行内给「📍 机名 显示态 进度%·剩Nmin·喷嘴
+ * T°C」短实况；所在机故障给红字人话短句（前端段级码表——不复述原始码）。
+ * 机不在列表或失联（stateStale）→ 返回 null 不渲染（过期数据误导排队者，保持现状文案）；
+ * 无 assignedPrinter（等自动匹配）→ 调用处不渲染。
+ * 故障活跃口径与 chatService /print-status 同源：仅活动打印（打印中/暂停/准备中）或
+ * 故障有在打痕迹时报 + HMS 24h 时效——空闲机残留码不报（v62 二次修口径：固件在
+ * 取消/失败后不清 print_error，静止机挂着旧码属正常残留，不吓人）。 */
+const QL_HMS_HEX = {
+  '0002-0001': '耗材用尽（AMS 断料）', '0200-0001': '耗材用尽（AMS 断料）',
+  '0002-0002': '耗材用尽（AMS 断料族）', '0200-0006': '耗材用尽（料盘空）',
+  '0300-8015': '断料（料已耗尽）', '0300-8016': '喷嘴堵料', '0300-4006': '喷嘴堵塞',
+  '0300-8008': '喷嘴温度异常', '0300-8009': '热床温度异常',
+  '0300-800F': '仓门/顶盖被打开，打印自动暂停', '0300-8001': '有人手动暂停了打印',
+  '0300-8002': '首层检测发现缺陷', '0300-8003': 'AI 检测到拉丝缺陷',
+  '0300-800D': '模型跌落/挤出异常', '0300-8014': '喷嘴被料粘住或热板没装好',
+  '0300-8017': '热床有异物', '0300-8005': '挤出机前盖脱落',
+  '07FF-8011': 'AMS 断料', '07FF-8010': 'AMS 料盘卡死（缠料）', '07FF-8004': '料回抽失败（卡料）',
+  '07FF-8007': '挤出失败（挤出机堵或料卡）',
+  '0500-4038': '切片口径与机器不符', '0500-400C': '没插 SD 卡',
+};
+// 段级人话兜底（未收录码不复述原始码——按模块段给方向 + 引导看屏）
+const QL_HMS_SEG = [
+  [/^0002|^0200/, '耗材断料族（料尽/卡料）'],
+  [/^03/, '运动控制/机箱类故障'],
+  [/^05/, '文件/口径/存储类故障'],
+  [/^07|^12/, 'AMS 供料类故障'],
+  [/^0C/, 'AI 摄像头检测告警'],
+];
+// print_error 十进制位图段级（src/services/errorCodes.js SEG_FALLBACK 同源精简，不甩码）
+const QL_PE_SEG = [
+  [(v) => (v & 0xffff0000) === 0x03000000, '运动控制/人因类报错'],
+  [(v) => (v & 0xffff0000) === 0x05000000, '文件/口径/存储类报错'],
+  [(v) => (v & 0xffff0000) === 0x07000000 || (v & 0xffff0000) === 0x12000000, 'AMS 供料类报错'],
+  [(v) => (v & 0xffff0000) === 0x0c000000, 'AI 摄像头检测类报错'],
+];
+const qlHex4 = (n) => (Number(n) || 0).toString(16).padStart(4, '0').slice(-4);
+/** HMS 双字段（attr/code）→「段-码」hex 键人话；单字段十进制（v155i 实案 131073=0x00020001）
+ *  拆高低 16 位再查；未收录走段级/通用兜底（不复述原始码） */
+function qlHmsText(attr, code) {
+  const a = Number(attr) || 0, c = Number(code) || 0;
+  if (!a && !c) return '';
+  const direct = QL_HMS_HEX[`${qlHex4(a)}-${qlHex4(c)}`];
+  if (direct) return direct;
+  const dec = c || a;
+  const split = QL_HMS_HEX[`${qlHex4((dec >>> 16) & 0xffff)}-${qlHex4(dec & 0xffff)}`];
+  if (split) return split;
+  const cand = [qlHex4(a), qlHex4(c), qlHex4((a >>> 16) & 0xffff), qlHex4((c >>> 16) & 0xffff)];
+  const seg = QL_HMS_SEG.find(([re]) => cand.some((k) => re.test(k)));
+  return seg ? seg[1] + '（详看机器屏幕）' : '机端报错（详看机器屏幕）';
+}
+/** print_error 位图 → 人话；未收录走段级/通用兜底（不复述原始码） */
+function qlPrintErrorText(v) {
+  const n = Number(v) || 0;
+  if (n <= 0) return '';
+  const seg = QL_PE_SEG.find(([test]) => test(n));
+  return (seg ? seg[1] : '机端报错') + '（详看机器屏幕）';
+}
+/** 排队单所在机实况摘要：{ brief, fault } 或 null（机不在列表 / stateStale 失联不渲染） */
+function queueLiveBrief(p) {
+  if (!p || p.stateStale) return null;
+  const seg = [];
+  const st = p.displayStatus || p.status;
+  if (['打印中', '暂停'].includes(st)) {
+    seg.push(`${Math.round(Number(p.progress) || 0)}%`);
+    const rm = Number(p.remainingMinutes) || 0;
+    if (rm > 0) seg.push(`剩 ${rm}min`);
+  }
+  const nz = Number(p.nozzleTemp); // 喷嘴 ≥45°C（预热/在打）才显示，室温不凑噪音
+  if (Number.isFinite(nz) && nz >= 45) seg.push(`喷嘴 ${Math.round(nz)}°C`);
+  let fault = '';
+  const active = ['打印中', '暂停', '准备中'].includes(p.status)
+    || (p.status === '故障' && (p.activeTask || Number(p.progress) > 0));
+  if (active) {
+    const tail = Array.isArray(p.hms) && p.hms.length ? p.hms[p.hms.length - 1] : null;
+    if (tail) {
+      const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String(tail.ts_unix || tail.ts || ''));
+      const fresh = !m || Date.now() - new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() < 24 * 3600 * 1000;
+      if (fresh) fault = qlHmsText(tail.attr, tail.code);
+    }
+    if (!fault && Number(p.printError) > 0) fault = qlPrintErrorText(p.printError);
+  }
+  return { brief: `${p.name} ${st}${seg.length ? ' ' + seg.join('·') : ''}`, fault };
+}
+/* ===== /QL 段 ===== */
+
 /** 队列 ETA 条（2026-10-08）：队列按 3mf 内嵌预估求和，在打按打印机实时剩余求和；
  *  附队列前几单明细（单号/文件/加急/剩余件数），不只给一个总时长 */
 function renderQueueBar(queue, printing) {
@@ -1964,10 +2059,14 @@ function renderQueueBar(queue, printing) {
   for (const t of queue) {
     const lane = t.assignedPrinter || '待分配机';
     if (lane !== '待分配机') laneNames.add(lane);
+    // v169 排队段实况：悬停 tooltip 补所在机当前实况（QL 段）——机失联/不在列表无实况段，
+    // tooltip 保持原样；实况与行内「📍」段同源（queueLiveBrief 单点拼装）
+    const qLive = lane !== '待分配机'
+      ? queueLiveBrief((window.__printers || []).find(p => p.name === t.assignedPrinter)) : null;
     segs.push({
       lane,
       shortName: `#${(t.applicationNo || t.recordId || '').slice(-3)} ${t.isUrgent ? '⚡' : ''}`.trim(),
-      name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}${lane !== '待分配机' ? ` → ${lane}` : ''}`,
+      name: `#${t.applicationNo || t.recordId} ${t.fileName || ''}${Number(t.remaining) > 0 ? `（还剩 ${t.remaining} 件）` : ''}${lane !== '待分配机' ? ` → ${lane}` : ''}${qLive ? `｜📍 ${qLive.brief}${qLive.fault ? `｜⚠️ ${qLive.fault}` : ''}` : ''}`,
       minutes: Number(t.estMinutes) > 0 ? Number(t.estMinutes) : 45, estimate: !(Number(t.estMinutes) > 0), urgent: !!t.isUrgent,
     });
   }
