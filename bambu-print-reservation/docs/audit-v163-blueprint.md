@@ -175,4 +175,14 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 - **F2 前端（21db6e2）**：E-1 催办按钮（排队中+本人+已指定机+持闸真单号，POST nudge 200 toast+置灰今日已催/400 转后端文案/external-/manual- 不渲染）；时间轴 STAGE_BY_TYPE 16 type 优先归组+词表外正则兜底（回归用例锁「👁 视觉模块工作中」归「视觉确认」）；qReason REASON_TYPES 8 词/拒收向导 reject-material 精确替代关键词；manual- 闸三处改「运维压闸请联系管理员」；文案卫生批 7 处+guide 补队列总览卡与催办说明+加急句纠正；E-4 等取件道「已等 Xh/24h」；history-render-test 26 断言。
 - 遗留：E-5 单据详情深链页（中期留档）/ acceptance 二拆（visual-chain.js）/ capabilities ③④步 / 闪铸三命令打印态生效性（ff-verify 需 RUNNING 时）。
 
+### v169 批（曼波令「语义层效力迭代+减少交互繁琐+耗材匹配特征回归底层」，2026-12-05）
+四工位只读勘察+发散先行（耗材链路/工况管道/交互摩擦/语义层方向），裁决三线并行：A 线主线亲自（耗材底层 L0）/ B 线语义层速赢 / C 线 UX 速赢。
+- **勘察三实锤（A 线依据）**：①决策零留痕——buildAmsMapping 结果只随帧下发，候选槽集/色差/命中级别全不落盘，dispatchStats 结算无 slot（特征回归无样本源）；②machineLearning._cover 的 _fam 剥后缀无 CF 闸（v161 同族漏洞，PETG 槽误判覆盖 PETG-CF 需求）；③chooseTrayForTask 是 v85 死代码但打分骨架可作规则基线。
+- **A 线底层三件套**：materialLedger.js（决策台账 jsonl——decision 快照 [候选槽全量+mapping+method+basis] + outcome 回联 [success/fail/cancelled]，pair() 训练样本流；external.js 同款 append 通道，旁路失败不阻塞）；trayScorer.js（评分器插槽 installScorer+规则基线 [v85 权重移植：level−色差+成功率+余量+active]+shadow 默认 [只记录不生效]+fail-open [评分器崩溃回规则基线]）；接线三处（dispatcher 落账 task.decisionId / settle completeTask-failTask-humanTerminateTask 三时机回联 / buildAmsMapping 内 shadow 评分随帧返回并入 basis）。**算法侧协作契约** docs/material-scorer-contract.md（三铁律：硬闸不可翻案/fail-open/ranked 子集排序——git 算法协作者照契约填插槽）。
+- **_cover CF 闸修复**：改走 pure.materialMatch 权威口径（!wt||Boolean(match)——注意 false != null 为 true 的布尔陷阱），四例回归锚（CF 拒选/HT family 放行/exact/闪铸空料名豁免）。
+- **B 线语义层速赢（勘察实锤：数据在 /api/printers 全量、断点在消费端）**：index.html 排队单行内+队列时间带 join __printers 实况（进度/剩余/喷嘴温度/故障摘要，机失联不渲染）；chatService /print-status 补 hms/printError/stateStale 人话。
+- **C 线 UX 速赢**：fleet-dock 回执弹窗补 visualPending 中间态（与主页面两段化同口径）；guide /print-list 文案对齐实现+指令表补 /print-ams /print-pending；approve 驳回原生 prompt→页内 dialog（4 快捷理由 chips+自由文本，doReview 口径不变）。
+- 保护性摩擦清单（勘察确认勿砍）：取件两段化/各类 confirm/催办每日节流/180s 防重。
+- 语义层后续候选（发散收敛，留档下轮）：note 由 type+data 自动生成（formatter 强制档，根治文案债）+关键节点 DM（开打/可取件）+渐进披露（jargon 收 details 层）。
+
 ### 轮次历史（前五轮，2026-12-05 上午）
