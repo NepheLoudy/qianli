@@ -101,9 +101,46 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 2. **闪铸 8898 三命令**：协议层（_waitForDetailReflect 回读验证，受理≠动作不假成功）+manager 转发+`/ff/speed /ff/fan /ff/temp` 端点（reflected:false 回 202）。
 3. **printers 路由组拆分**（G 工位）：33 端点→routes/printers.js+shared.js，index.js 2991→2339 行，防护三件套（启动自检 fail-fast+遮蔽测试+挂载锚）。
 
-### v165 第二步（进行中，2026-12-05 深夜）
-- 工位：acceptance.js 拆分（installAcceptance 原型挂载，验收+闸运维域 ~35 方法）/ G 续作 reservations 路由组（21 端点）
-- 主线：guide v162→v165 速赢 ✅ / 本蓝图更新 ✅
-- 待办：工位回收验收→全量→提交→部署；文档维护（交付文档+README 对齐）
+### v166（commit 673532c+234765a，2026-12-05）✅ 已部署
+- acceptance.js 拆分（29 方法，installAcceptance 原型挂载首例+helpers 注入）：dispatcher.js 3593→2321
+- reservations 路由组（21 端点，含 500 行提交口）：index.js 2339→1304；自检 IIFE 方法敏感化实战拦出 POST /:id/slice-preview 序漂移
+- 文档批 ff81ffd：DEVLOG v162-v165 归档/README 三段/guide v165
+
+### v167 结清轮（曼波令「把所有未完成项目一次结清，完成下一轮相同的审查和迭代设计工作推进」，2026-12-05）
+**四工位并行（文件域互斥）+ 三工位同撞 bigmodel 5h 限额（08:58 重置）——主体工作均已完成、中断在验证收尾，主会话接手收尾**：
+| 工位 | 交付 | 状态 |
+|---|---|---|
+| D1 | settle.js(12)/external.js(4)/matching.js(10) 三域拆出，dispatcher.js 2321→1255（三轮累计 3876→1255 瘦身 68%） | 主体✅ 收尾主线接手 |
+| D2 | training(20)/dispatch(11)/auth(11)/print(9) 四路由组，index.js 1304→407（三轮累计 2991→407 减 86%），挂载序保持 | 主体✅ |
+| A2b | 三命令前端指令条/打印态守卫/半死标接线/基准防呆/startPrint 三层死链+sftpPut+ssh2 退役 | 主体✅ 锚精度主线修 |
+| A2a | index.html/approve.html 遗留（P1-3/P1-5/P2-2/词汇统一/estMinutes+日期筛选） | 运行中 |
+
+**主线接手收尾**：①死代码清理——v128 与门死链整条退役（releaseGate 零写入死 Map+_autoGateOpen 恒假+_maybeOpenGate 零调用，三代 grep 实锤）+completedCount；②碰巧通过锚四处加存在性守卫；③receipt-gate 固定 80ms 改确定性轮询；④拆分完整性回归测试 split-integrity-test（静态未定义引用+运行时挂载，C1 同款 ReferenceError 结构性防线）；⑤两测试文件 Edit 行尾翻转还原 LF（工位前科第 5/6 踩）。
+
+**真机核验 5 项收口（2026-12-05 凌晨 A5P/C5P 空闲态）**：三命令机端全 ACK `{code:0,Success}` 但**空闲态全部空转**（速度/风扇/目标温度一个不变、喷嘴不加热，双机一致=固件族共性）——「受理≠动作」实锤，reflected 回读+HTTP 202 语义正确且必要；本地钳位 200→150/10→50 ✓、非法入参 400 ✓、五回读字段双机真实存在 ✓。据此加 manager 打印态守卫（仅 PRINTING/PAUSE 放行）+前端置灰。**open_thread：打印态生效性核验**（下次闪铸机在打时 node scripts/ff-verify.js <id>）。
+
+**环境事实入档**：小电脑是 Windows（Git Bash，home=C:\Users\mechax），非 Linux。
+
+### 第三轮五线体检（进行中，对象=HEAD 679c89f）
+- 新焦点：拆分后结构健康度（依赖环/helpers TDZ/新暴露死代码/静默失败面）、与门化简等价性、持久化兼容（删字段后旧 state 恢复）、控制端点×品牌守卫矩阵、capabilities 单一事实源契约、history 类型化地基契约
+- B/C/D 三线已派（general-purpose，不读 A2a 在改的三个前端文件）；A/E 两线待 A2a 回收后派
+- 体检后：修复迭代批（含 capabilities 扩表/history 类型化两个设计项实现）→ 提交部署 → 文档+git 维护
+
+**D 线核心裁决（架构健康度轴）**——结论：拆分结构健康，P0 未命中。实测：split-integrity 10/10、route-shadow 7/7、require 钩子检测 load 期环零命中。
+- 依赖图零环：dispatch 五文件零回 require 主文件；manager.js/reservation.js 对 dispatcher 的 require 全在函数体内（惰性）；shared.js 不 require 任何路由组。helpers 注入四份清单与解构使用逐项对上，零冗余；被注入符号定义行全在挂载块前（唯一 rgbToHex 在后但 function 声明提升+仅传引用，无 TDZ）。
+- **P1①dispatcher.js:352 `this.reconcile().catch(() => {})`**——start() 首轮对账完全静默（reconcile 是幽灵在册互换/重启恢复主链），抛错则重启自愈失效且零日志（silent-catch 同族）→ 补 console.error。
+- **P1②bitableApi.updateRecord(...).catch(() => {}) ×5**（settle.js:253/309、dispatcher.js:892/1137、acceptance.js:1156）——全在 isMirrorTask 镜像单分支，路线 A 后本地数据面已无镜像单生产者=死分支吞错 → 随 history 类型化整条退役。
+- P2：manager.js:400 receiptHold catch 返回 null 无日志（与 :362 displayStatus v163 修法不对称）；sweepVisualPending JSDoc（acceptance.js:216-224）仍是 v128 与门描述、与 :220 退役声明矛盾；dispatcher.js:40 autoMapEntry 死解构；rgbToHex 建议上移；health 端点内联重复 require('fs')。
+- index.js 留守合理：与 234765a 逐项 diff——express.json 限额/六组挂载序/start() 五处定时器常量/dotenv→config 顺序零改动；留守端点仅 health/chat-command/external-jobs 三个（与启动/WS 生命周期耦合）。
+- **acceptance 二拆方案**：视觉判定链（_snapWithLight/luma 工具/sweepVisualPending/_recheckWithLift 等 14 方法约 800 行）可拆 dispatch/visual-chain.js（installVisualChain，helpers storeSafe/notifyUserDm），切分线在 _recheckWithLift 结束处；不再细切四块（luma 缓存跨域共用，helpers 清单会翻倍）。优先级低于 history 类型化。
+- **history 类型化契约**：appendHistory(id, note, meta={type,data}) 向后兼容扩展（无 type 旧条目照旧正则兜底）；事件类型枚举 submit/approve/reject/queue/queue-hold/visual-start/visual-round/visual-verdict/receipt-ack/receipt-code/reject-material/early-fail/storage-hold/color-downgrade/reprint-clone；落 type 调用点 19 处已列（dispatcher×5/matching×1/acceptance×10/reservation×1）；迁移顺序=store 层扩展+单测 → 后端调用点逐个补 type → status.html qReason 改读结构化（正则兜底保留两版）→ index.html 拒收向导改读 type → 时间轴零改动。
+
+**B 线核心裁决（跨品牌功能矩阵轴）**——结论：P0 零。22 个控制类端点逐个追到 manager 层，品牌守卫矩阵全闭合（拓竹专属走 `_bambuClient` 人话拒绝 400、闪铸专属走 `_flashforgeClient` 品牌+打印态双闸、双品牌各实现 pause/resume/stop/clear-error/light/print-sdcard）。
+- **P1①client.js:1162-1166 注释事实错误（部署断链风险）**——A2b 退役 sftpPut 时写「ssh2 依赖随之失去唯一消费点，可从 package.json 移除」；实锤 `push.js:15` require('ssh2') 是部署链活消费（:104/:166 conn.sftp）——照注释删依赖则 `npm run push` MODULE_NOT_FOUND、部署全断。修法：保留 ssh2，注释标注剩余消费方=push.js；flashforge-client-test.js:397 断言文案同步。
+- 闪铸守卫口径核对：STATUS_MAP 全集 {PRINTING,PAUSE,FINISH,FAILED,IDLE}，printing→PRINTING、pause/pausing→PAUSE，守卫集合与实际取值一致；误放=无；误拒窗口=heating 预热期归一 IDLE（P2，推断非实测，并入 ff-verify open_thread）。
+- P2：light 端点闪铸分支 lamp 参数被静默忽略（flashforge.lightControl 只控腔灯）回执不注明；拓竹 speed/fan/temp 零状态守卫与闪铸口径不对称（协议差异：拓竹 _sendChecked result:fail 拒收 fail-loud，闪铸静默 ACK——不强制对齐，差异写进 SUPPORT 表）；printer-upload-channel-test sftpPut 实例覆写残留；flashforge.js listFiles 零调用方。
+- startPrint 退役残留：src 零活引用；status.html「开打」按钮指向存活的 /print-sdcard 且仅拓竹渲染（合法入口）。
+- **capabilities 单一事实源契约**：`SUPPORT[cmd] = { brands:[…], states: 'any'|'printOnly'|'idleOnly'|{品牌: 显式} }` + `STATE_SETS = { printOnly:[PRINTING,PAUSE], idleOnly:[IDLE,FINISH,FAILED] }` + `supports(brand, cmd, gcodeState) → {ok, reason}`。迁移顺序（收益/风险比降序）：① manager `_bambuClient`/`_flashforgeClient` 谓词换 supports()（唯一闸口、现成测试护栏）→ ② requireIdleForMachine+canJogMachine 并入 idleOnly → ③ acceptance.js 行为 bail-out 逐点换（中风险逐个配测）→ ④ 展示类分支最后（前端需 /api/capabilities 出口才消重）。两 manager 守卫保留为唯一执行点。
+- 闪铸未覆盖命令：有协议依据可接=8899 gcode 直控+回零/移轴（G1 Z 实测被吞，移动类生效性待现场复测，先接查询类）；不可行=校准（/control 无对应命令）、退料（jobCtl 仅 pause/continue/cancel）。
 
 ### 轮次历史（前五轮，2026-12-05 上午）

@@ -154,6 +154,8 @@ function installExternal(proto) {
       const percent = Number(raw.mc_percent) || 0;
       if (nozzle < 50 && nozzleTarget === 0 && bedTarget === 0 && percent === 0) {
         // 挂态空转：机端物理空闲（温度证据）但状态冻结在 FAILED——置保险闸打破排队死锁
+        // ⚠ 故意不走 _gateSet（第三轮 C 线钉死）：保险闸必须保留下面刚写的 externalBusy
+        // failed-stuck 标记——_gateSet 会把它洗掉（本文件标记出口随之失效）。这不是漏迁。
         this.externalBusy.set(pid, { at: now, file: '', event: 'failed-stuck' });
         this.receiptHold.set(pid, `external-${Date.now().toString(36)}`);
         this.receiptHoldAt.set(pid, now);

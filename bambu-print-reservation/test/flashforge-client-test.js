@@ -395,7 +395,10 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(!/\bstartPrintOnPrinter\s*\(/.test(managerSrc), "manager.startPrintOnPrinter 应已退役（函数与调用形态零残留；注释留痕提及函数名不计）");
     assert.ok(!/\basync startPrint\(/.test(clientSrc), '拓竹 client.startPrint（第三层）应已退役');
     assert.ok(!clientSrc.includes('sftpPut(') && !clientSrc.includes('sshClient'), 'sftpPut/sshClient 应已整体退役');
-    assert.ok(!clientSrc.includes("require('ssh2')"), 'ssh2 require 应已随之移除（依赖待 package.json 清理）');
+    const clientCode = clientSrc.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1'); // 去注释——注释提及函数/模块名不计（v167 两度「注释撞锚」教训）
+    assert.ok(!clientCode.includes("require('ssh2')"), 'client.js 不再 require ssh2（sftpPut 退役；注释提及不计）');
+    // ⚠ 依赖本身不可删：push.js 部署链是 ssh2 活消费方（第三轮 B 线 P1——原注释误称「失去唯一消费点」）
+    assert.ok(read('push.js').includes("require('ssh2')"), 'push.js 部署链在用 ssh2——package.json 不得移除该依赖');
     // ⑤ status.html 前端接线锚
     // 实现写法：fetch(`/api/printers/${id}/ff/${kind}`) 模板字符串 + ffSend 内三 kind 分派——锚按实现断言
     assert.ok(statusSrc.includes('/api/printers/${id}/ff/${kind}'), '三命令前端必须接线（/ff/${kind} 模板 fetch）');

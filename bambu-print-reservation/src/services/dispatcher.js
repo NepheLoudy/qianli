@@ -37,7 +37,6 @@ const {
   colorDistance,
   hexToRgb,
   materialMatch,
-  autoMapEntry,
   buildAmsMapping,
   loadTaskFile,
 } = require('./dispatch/pure');
@@ -349,7 +348,9 @@ class Dispatcher {
           console.error('[分发] 对账失败:', err.message)
         );
       }, Math.max(config.dispatch.reconcileMinutes, 1) * 60 * 1000);
-      this.reconcile().catch(() => {});
+      this.reconcile().catch((err) =>
+        console.error('[分发] 首轮对账失败（重启自愈未执行——幽灵在册/丢失回执需人工核对）:', err.message)
+      );
       console.log(`[分发] 引擎已启动（对账间隔 ${config.dispatch.reconcileMinutes} 分钟）`);
     }
     this.bindPrinterEvents();
@@ -889,7 +890,7 @@ class Dispatcher {
           .updateRecord(config.bitable.reservationTableId, task.recordId, {
             '申请状态': config.status.CANCELLED,
           })
-          .catch(() => {});
+          .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
       }
       return true;
     };
@@ -1134,7 +1135,7 @@ class Dispatcher {
           .updateRecord(config.bitable.reservationTableId, task.recordId, {
             '申请状态': config.status.REVIEW_APPROVED,
           })
-          .catch(() => {});
+          .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
       }
       // 重试上限 + 冷却：缺附件/上传失败等确定性失败若不设限，match 循环会原地死循环并刷屏
       // v100：noRetry 标记（工程 3mf 闸等确定性拦截）跳过重试直接终局——重试也不可能成功
@@ -1165,7 +1166,7 @@ class Dispatcher {
             .updateRecord(config.bitable.reservationTableId, task.recordId, {
               '申请状态': config.status.QUEUED,
             })
-            .catch(() => {});
+            .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
         }
         announce(
           `分发放弃卡 ${task.recordId}`,
@@ -1203,6 +1204,10 @@ class Dispatcher {
 }
 
 // D 线拆分第二步（2026-12-05）：视觉验收+闸运维域 29 方法搬 dispatch/acceptance.js——
+function rgbToHex(rgb) {
+  return '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
 // installAcceptance 原型挂载（类方法拆分首例）：方法体逐字迁移零逻辑改动、this 语义
 // 不变，routes/index 等调用点经实例原型链照常命中。storeSafe/notifyUserDm 等本文件
 // 模块级函数与常量经 helpers 注入（acceptance.js 方法体内引用照旧，单一实现不复制）；
@@ -1231,10 +1236,6 @@ require('./dispatch/matching').installMatching(Dispatcher.prototype, {
   storeSafe,
   rgbToHex,
 });
-
-function rgbToHex(rgb) {
-  return '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
-}
 
 const dispatcher = new Dispatcher();
 

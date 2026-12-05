@@ -88,7 +88,6 @@ fs.mkdirSync(reservationStore.UPLOAD_DIR, { recursive: true });
 
 app.get('/api/health', (req, res) => {
   // 数据面文件状态（运维可见性：部署漏配项目外路径时在这里一眼看出）
-  const fs = require('fs');
   const fileState = (p) => { try { return fs.existsSync(p) ? fs.statSync(p).size : null; } catch { return 'err'; } };
   res.json({
     status: 'ok',

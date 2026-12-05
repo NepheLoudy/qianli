@@ -212,15 +212,17 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
-   * 视觉轮询（v128 核心闭环，曼波令「每15分钟读一次画面，画面空了自动满足视觉条件」）：
-   * 对每个 auto-pickup 持闸机拍板面 → 与空板基准 diff → 更新 releaseGate.visualClear →
-   * 与门（visualClear AND manualRelease）双满足时自动摘闸开打。样本落 diffLog（机型
-   * 板面识别训练数据积累）。快照失败连续 ≥3 次 fail-open（摄像头坏不堵死队列）。
+   * 视觉待核态复查轮询（v126 诞生 / v130 两段化重建 / v133 多特征差分 / v134 程序自主放行主力化 /
+   * v158b 拆键 / v162 状态量）——对 visualPending 每条待核记录定时重拍 + 与空板基准多特征差分：
+   *   板空 → _gateClear 自动摘闸放行 + 基准照自校准（不打扰任何人）；
+   *   cautious（判空但像素大变）→ 连续 2 轮判空即摘闸（门位/光照=场景合法变化），单轮保留待核；
+   *   有件 → DM 申请人提醒（remindCount 累计，1h 节流；确认人另有警告通道）；
+   *   灰区 / 无基准 / 拍照失败 → 保持待核（fail-closed：摄像头坏不堵死队列，也不冒险放行）。
+   * 节奏：确认后 2 分钟首拍；重判间隔 30 分钟（lastRecheckAt）与 DM 节流 1h（lastRemindAt）两键独立
+   * （v158b：DM 已节流不拖慢重判）。样本落盘见 _logVisualSample。
+   * 历史：v128「与门 releaseGate」（visualClear AND manualRelease）从未接线——v138 退役、v167 死链清除；
+   * external 闸的同类轮询在 _acceptanceOnDispatch 链（v138 全量接管）。
    */
-  // v138：v128 visualWatch 方法体退役摘除——releaseGate 从未有写入点（两代核查实锤），
-  // 本方法从未运转过；其语义（板空→DM 申请人「等待人工放行」）与 v134「程序自主放行」
-  // 相悖（板空=静默自动放行，不打扰任何人），残骸清理。视觉轮询职责由
-  // sweepExternalVisualWatch（v138 全量：external+R 系闸）与 sweepVisualPending 承载。
 
   /** 视觉样本落盘（机型板面识别训练数据，JSONL per printer） */
   proto._logVisualSample = function (printerName, model, verdict) {
@@ -1153,7 +1155,7 @@ function installAcceptance(proto, helpers = {}) {
         .updateRecord(config.bitable.reservationTableId, recordId, {
           '申请状态': config.status.CANCELLED,
         })
-        .catch(() => {});
+        .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
     }
     console.log(`[分发] 放弃池丢弃 ${recordId}（${task.fileName || ''}）→ 预约单落「已取消」`);
     return task;

@@ -309,7 +309,10 @@ router.post('/:id/light', requireUser('reviewer'), async (req, res) => {
     const on = Boolean(body.on);
     const lamp = body.lamp === 'work' ? 'work_light' : 'chamber_light';
     await printerManager.lightControlOnPrinter(parseInt(req.params.id), on, lamp);
-    res.json({ success: true, light: on ? 'on' : 'off', lamp });
+    // 闪铸只控腔灯（flashforge.lightControl 无工作灯概念）——回执如实反映，不回一个机端没执行的 lamp
+    const isFf = ((printerManager.getPrinterState(parseInt(req.params.id)) || {}).brand === 'flashforge');
+    res.json({ success: true, light: on ? 'on' : 'off', lamp: isFf ? 'chamber_light' : lamp,
+      ...(isFf && lamp !== 'chamber_light' ? { note: '闪铸仅腔灯，lamp 参数已忽略' } : {}) });
   } catch (err) {
     console.error('灯控失败:', err);
     res.status(500).json({ error: err.message });

@@ -399,7 +399,10 @@ class PrinterManager {
           try {
             const hold = require('../services/dispatcher').receiptHold;
             return hold && hold.has(p.id) ? { recordId: hold.get(p.id) } : null;
-          } catch { return null; }
+          } catch (err) { // 第三轮 D 线 P2：与上方 displayStatus 的 v163 修法对称——断链不可静默
+            console.warn('[打印机管理] receiptHold 读取失败（悬浮坞等取件标记将缺失）:', err.message);
+            return null;
+          }
         })(),
       };
     });

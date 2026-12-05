@@ -344,7 +344,7 @@ function installMatching(proto, helpers = {}) {
           // 日志）；用户取消走终态短路径跳过 dequeue=无通道能移出引擎，持久化重启也
           // 杀不死。补：出队+幂等标记（同轮 match/findAnyMatch 双扫防双 fire）
           if (task._rejectionNoted) return null; // 已拒收过——防同轮双扫/跨轮重复收尾
-          task._rejectionNoted = true;
+          task._rejectionNoted = true; // ⚠ 仅内存态、不进 statePayload（同 settle.js _terminated 契约）
           console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——拒收（材料不匹配，已出队）`);
           this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
           this.givenUp.delete(task.recordId);

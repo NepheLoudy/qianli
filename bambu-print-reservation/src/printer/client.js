@@ -1162,8 +1162,8 @@ class PrinterClient {
   // v163 B 线退役（2026-12-05）：sftpPut 已删——SSH 22 真机全关（2026-10-15 H2D
   // 实测 ECONNREFUSED），上传通道自 v56 起全机型统一 FTPS(990) 优先 + FTP(21) 回退，
   // 生产链零调用方（仅 printer-upload-channel-test 以实例覆写断言「uploadBuffer 不碰
-  // SFTP」，覆写保留即该断言永久成立）。ssh2 依赖随之失去唯一消费点，可从 package.json
-  // 移除（依赖清理属 package.json 面，本批只报告不动）。
+  // SFTP」，覆写保留即该断言永久成立）。**ssh2 依赖不可移除**：push.js:15 require('ssh2')
+  // 是部署链活消费（conn.sftp）——按「失去消费点」删依赖则 npm run push 直接断（第三轮 B 线 P1 纠正）。
 
   async disconnectFileSession() {
     this.disconnectFTPS();

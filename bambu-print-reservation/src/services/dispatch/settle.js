@@ -226,7 +226,7 @@ function installSettle(proto, helpers = {}) {
     // 调用全量重跑」（再挂闸/再 DM/再终止卡），双 fire 场景（同轮 match+findAnyMatch
     // 双扫、控制台 stop 与 failed 事件同时到达）失去防线。一次性收尾标记随任务对象。
     if (task && task._terminated) return;
-    if (task) task._terminated = true;
+    if (task) task._terminated = true; // ⚠ 仅内存态、不进 statePayload（重启后丢失）——givenUp 恢复走 manualDispatch 干净起点不重扫收尾链；若未来加自动重扫须先持久化本标记
     // v161b：printing 守卫改为可放行——分发期拒收（材料不匹配）时任务还没进 printing
     // map（autoMapEntry 在 uploadFile 前/后抛错），但必须完成「置已取消+DM+残件闸」收尾；
     // 打印期取消（屏幕/熔断）时任务在 printing，原守卫继续生效防双收尾
@@ -250,7 +250,7 @@ function installSettle(proto, helpers = {}) {
         .updateRecord(config.bitable.reservationTableId, task.recordId, {
           '申请状态': config.status.CANCELLED,
         })
-        .catch(() => {});
+        .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
     }
 
     announce(
@@ -306,7 +306,7 @@ function installSettle(proto, helpers = {}) {
         .updateRecord(config.bitable.reservationTableId, task.recordId, {
           '申请状态': config.status.QUEUED,
         })
-        .catch(() => {});
+        .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
     }
 
     // 运行期失败接入与分发失败同款的重试/让位通道（2026-09-15）：此前只把镜像表
