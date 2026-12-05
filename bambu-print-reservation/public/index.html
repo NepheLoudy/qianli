@@ -383,6 +383,9 @@ function showConnBanner(failed) {
   } else if (_connFailCount < 2 && bar) bar.remove();
 }
 let GIVEN_UP_IDS = new Set(); // 放弃池单号集合（列表行显形用，loadGivenUp 刷新）
+// v163 A 线 P2-6：仍挂取件闸的「单号 rid」集合（external-/manual- 前缀除外，loadGivenUp 刷新）——
+// 已完成单已落 receipt 但单号仍在此集合 = 确认已受理但闸未放行（视觉核对中间态）的唯一稳定判据
+let RECEIPT_HOLD_IDS = new Set();
 const $ = (id) => document.getElementById(id);
 
 // esc / fmtLocalTime / startPolling 已抽至 /common.js（v121 P3），此处不再内联定义
@@ -1637,7 +1640,7 @@ async function loadList() {
   if (!Array.isArray(shown) || shown.length === 0) { box.innerHTML = `<div class="empty">${$('onlyPending')?.checked ? '暂无待审批单' : '暂无预约记录'}</div>`; return; }
   const printers = window.__printers || [];
   // v67 行动分区（第一性原理：按「用户此刻要做什么」分组，不再统一时间流）：
-  //   ① 需要行动（待取件回执 / 放弃池待恢复）——醒目置顶
+  //   ① 需要行动（等取件 / 放弃池待恢复）——醒目置顶
   //   ② 进行中（待审批/排队/打印）——常规表格
   //   ③ 历史归档（已完成已回执/已取消/已驳回）——默认收起最近 3 条
   const rowHtml = r => {
@@ -1671,6 +1674,16 @@ async function loadList() {
     const livePrinter = ['打印中', '暂停'].includes(r.status) ? printers.find(p => p.name === r.printer) : null;
     const liveProg = livePrinter && livePrinter.progress
       ? `<div class="pbar"><div style="width:${Math.min(100, livePrinter.progress)}%"></div></div><span class="detail">${livePrinter.progress}%${livePrinter.remainingMinutes ? '，剩余 ' + livePrinter.remainingMinutes + ' 分钟' : ''}</span>` : '';
+    // v163 P1-3：排队单被 external 闸（机端直打占用）挡住——此前裸「排队中」不可达也
+    // 不可解释，用户会去找一张不存在的单来确认。持闸机可从机队实况 join（rid 前缀
+    // external- = 机端直打件），给真实出路文案：等系统视觉确认板空后自动放行。
+    const extGate = r.status === '排队中' && r.assignedPrinter
+      ? printers.find(p => p.name === r.assignedPrinter && p.receiptHold
+          && String(p.receiptHold.recordId || '').startsWith('external-'))
+      : null;
+    const extGateNote = extGate
+      ? `<br><span class="detail" style="color:var(--warn)">⏳ ${esc(extGate.name)} 被机端直打占用，等系统视觉确认板空后自动放行（无需任何操作）</span>`
+      : '';
     // 审批操作已迁至独立审批台 /approve.html（2026-10-18 曼波令：本列表只给用户看状态，
     // reviewer/admin 在审批台完成通过/驳回与分发决策）
     const cancelBtn = !['已完成', '已取消', '已驳回'].includes(r.status) && (mine || isReviewer())
@@ -1681,10 +1694,20 @@ async function loadList() {
       ? `<button class="mini" onclick="reprint('${r.id}')">复刻</button>` : '';
     // 取件回执（2026-10-28 曼波令「打完要回执才行」；v99 放宽「所有人可确认」）：已完成单
     // 确认已取走——清该机回执闸队列继续；任何登录用户可点（实验室公共空间互相搭把手）
-    const receiptBtn = r.status === '已完成' && !r.receipt
-      ? `<button class="mini" onclick="ackReceipt('${r.id}')">确认取件</button>` : '';
+    // v163 P2-6 两段化：receipt 已落 ≠ 已放行——后端确认后板面疑似有件/灰区时闸保持
+    // （视觉核对中），此时不渲染「确认取件」按钮、不撒花，显示中间态徽标等自动放行；
+    // 本机持的是 external- 闸（机端直打占用）时本单按钮根本走不通——给真实出路文案。
+    const receiptDone = r.status === '已完成' && r.receipt;
+    const receiptVisualPending = receiptDone && RECEIPT_HOLD_IDS.has(r.id); // 已确认+闸未放=视觉核对中
+    const receiptBtn = r.status === '已完成' && !r.receipt && !RECEIPT_HOLD_IDS.has(r.id)
+      ? `<button class="mini" data-receipt onclick="ackReceipt('${r.id}')">确认取件</button>` : '';
     const receiptTag = r.status === '已完成'
-      ? (r.receipt ? `<br><span class="detail">📦 已回执（${esc(r.receipt.by)}）</span>` : '<br><span class="detail" style="color:var(--warn)">📦 待取件回执</span>')
+      ? (receiptVisualPending
+        // 中间态（v163 两段化）：确认已受理但系统复查板面——不放行不庆祝
+        ? `<br><span class="detail" style="color:var(--warn)">📦 已确认 · 视觉核对中（板面疑似有件，系统复查后自动放行）</span>`
+        : (receiptDone
+          ? `<br><span class="detail">📦 已回执（${esc(r.receipt.by)}）</span>`
+          : '<br><span class="detail" style="color:var(--warn)">📦 等取件</span>'))
       : '';
     // 放弃池显形（2026-10-29）：重试耗尽的单状态仍写「排队中」（人工恢复白名单需要），
     // 列表里看不出它其实已不在队列——R20261029-002 实案曼波误以为在排队等位。
@@ -1698,7 +1721,7 @@ async function loadList() {
       ? `<button class="mini" onclick="recoverGivenUp('${r.id}')" title="指定打印机立即分发（同品牌机）">改派</button>` : '';
     return `<tr>
       <td data-label="单号"><b>${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td>
-      <td data-label="状态"><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${deadTag}${liveProg}</td>
+      <td data-label="状态"><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}</td>
       <td data-label="发起人">${esc(r.applicant || '?')}${mine ? '<br><span class="detail">(我)</span>' : ''}<br><span class="detail">${esc(r.fileName || '')}</span></td>
       <td data-label="需求">${esc(r.materialType || '?')}${r.color ? '×' + esc(r.color) : ''}${r.isUrgent ? ' ⚡' : ''}${r.quantity > 1 ? ' ×' + r.quantity + '件' : ''}</td>
       <td data-label="参数与轨迹" class="detail">${srcTag}${params ? '<b>参数</b> ' + params + '<br>' : ''}${rules ? '<b>依据</b> ' + rules + '<br>' : ''}${hist}</td>
@@ -1845,7 +1868,7 @@ function ensureInviteBox() {
 // 审批操作/通过并分发对话框已迁至独立审批台 public/approve.html（2026-10-18 曼波令）
 
 async function cancelReservation(id) {
-  if (!confirm(`确认取消 ${id}？`)) return;
+  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${id}/cancel`, { method: 'POST' });
   const data = await res.json();
   if (!res.ok) return toast('❌ ' + data.error);
@@ -1925,6 +1948,11 @@ async function loadGivenUp() {
   // 永远看不到自己单上的「分发失败·放弃池」死因标红，看就是「排队中但永远不动」）：
   // 填充移到 reviewer 分支之前（数据后端本就全员返回），黄条按钮仍 reviewer 专属。
   GIVEN_UP_IDS = new Set((data.givenUp || []).map((g) => g.recordId));
+  // v163 P2-6：取件闸 rid 集合——external-/manual- 闸无对应单据语义，不进集合（视觉
+  // 核对中间态只对「真单号持闸」生效；external 闸的指路见行内 receiptTag 分支）
+  RECEIPT_HOLD_IDS = new Set((data.receiptHold || [])
+    .map((h) => h.recordId)
+    .filter((rid) => rid && !String(rid).startsWith('external-') && !String(rid).startsWith('manual-')));
   if (!isReviewer()) { $('givenUpBar').innerHTML = ''; return; }
   const given = data.givenUp || [];
   if (!given.length) { $('givenUpBar').innerHTML = ''; return; }
@@ -1932,14 +1960,27 @@ async function loadGivenUp() {
     given.map(g => `#${esc(g.recordId)} ${esc(g.fileName || '')}（${g.error ? '原因：' + esc(g.error) + '；' : ''}<button class="mini" onclick="recoverGivenUp('${g.recordId}')">指定打印机恢复</button><button class="mini" onclick="dismissGivenUp('${g.recordId}')" title="不要了：移出放弃池，预约单落「已取消」">丢弃</button>`).join('　') + `</div>`;
 }
 
-/** 取件回执（2026-10-28 曼波令）：确认已取走打完的件——清该机回执闸，队列下一件才开打 */
+/** 取件回执（2026-10-28 曼波令）：确认已取走打完的件——清该机回执闸，队列下一件才开打
+ *  v163 P2-6 两段化：visualPending=true = 确认已受理但板面疑似有件/灰区，转视觉核对
+ *  （闸尚未放行）——不撒花不报成功，如实报中间态；防连点（确认请求期间按钮置灰） */
 async function ackReceipt(recordId) {
-  const res = await fetch(`/api/reservations/${encodeURIComponent(recordId)}/receipt`, { method: 'POST' }).catch(() => null);
-  const data = res ? await res.json().catch(() => ({})) : {};
-  if (res && res.ok) {
-    toast(`📦 已回执 #${recordId}${data.queueResumed ? '，队列继续' : ''}`);
-    Viz.confetti(document.body); // v64：取件确认的小仪式感（克制版纸屑）
-  } else toast('❌ ' + (data.error || '回执失败'));
+  const btn = document.querySelector(`button[data-receipt][onclick*="'${recordId}'"]`);
+  if (btn) { btn.disabled = true; btn.textContent = '确认中…'; }
+  try {
+    const res = await fetch(`/api/reservations/${encodeURIComponent(recordId)}/receipt`, { method: 'POST' }).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok) {
+      if (data.visualPending) {
+        // 中间态：闸保持等视觉复查——如实说，不撒花
+        toast(`📦 已确认 #${recordId} · 视觉核对中（板面疑似有件，复查通过后自动放行）`);
+      } else {
+        toast(`📦 已回执 #${recordId}${data.queueResumed ? '，队列继续' : ''}`);
+        Viz.confetti(document.body); // v64：取件确认的小仪式感（克制版纸屑）——仅真实放行
+      }
+    } else toast('❌ ' + (data.error || '回执失败'));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '确认取件'; }
+  }
   loadList();
 }
 
@@ -2052,6 +2093,11 @@ async function loadPrinters() {
     const staleIdle = p.stateStale && ['空闲', '已完成'].includes(p.status);
     // v114 显示态：等取件（打完挂闸，黄标）优先——与「空闲/已完成可接单」区分
     const st = staleIdle ? '失联' : (p.displayStatus || p.status);
+    // v163 P1-3：持 external- 闸（机端直打件占用）的黄标机——「等取件」无单可指，
+    // 补一句真实出路，防止用户误以为是自己那单在等确认
+    const extHold = p.receiptHold && String(p.receiptHold.recordId || '').startsWith('external-')
+      ? `<div class="detail" style="color:var(--warn)">📦 机端直打件打完等取件——等系统视觉确认板空后自动放行，无需预约单操作</div>`
+      : '';
     const statusHtml = esc(st) + (p.stateStale ? '<span class="staleTag">失联</span>' : '');
     const color = staleIdle ? '#98a4b0' : (ST[st] || '#5b6ee1');
     // 料位摘要：有料名显料名+色块；闪铸 5M 系无机端料名，按克数余量展示（不冒充材料）
@@ -2078,6 +2124,7 @@ async function loadPrinters() {
       <b>${esc(p.name)}</b> <span class="detail">${esc(p.model)}</span><span class="st badge" style="background:${color}">${statusHtml}</span>
       ${p.brand === 'flashforge' ? '<span class="st badge" style="background:#e07b39">闪铸</span>' : ''}
       ${job}${prog}
+      ${extHold}
       ${staleIdle ? '<div class="detail" style="color:var(--bad)">⚠️ 超过 3 分钟无状态报文——分发不可选，请检查打印机电源/网络</div>' : ''}
       <div class="detail" style="margin-top:4px">AMS: ${ams}${p.autoDispatch ? '' : '｜⚙️ 人工机型'}</div>
       ${nozzles}

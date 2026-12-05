@@ -114,6 +114,10 @@ function toggleTheme() {
       <h2>🗂 单据总览 <span class="sub" id="ovTotal">（加载中…）</span></h2>
       <div class="ovBar">
         <div class="ovChips" id="ovChips"></div>
+        <input type="date" id="ovFrom" value="" title="按创建日期筛选——起始日（含当天）" style="width:150px;flex:0 0 auto;padding:3px 6px" onchange="ovSetRange()">
+        <span class="detail" style="flex:0 0 auto">→</span>
+        <input type="date" id="ovTo" value="" title="按创建日期筛选——结束日（含当天）" style="width:150px;flex:0 0 auto;padding:3px 6px" onchange="ovSetRange()">
+        <button class="mini ghost" id="ovRangeClear" style="flex:0 0 auto;display:none" onclick="ovClearRange()" title="清除日期筛选">✕</button>
         <input type="text" id="ovQuery" placeholder="搜单号 / 发起人 / 文件名…" autocomplete="off" style="width:220px;flex:0 0 auto" onkeydown="if(event.key==='Enter')ovSearch()">
       </div>
       <div id="ovList"><div class="empty">加载中…</div></div>
@@ -211,7 +215,7 @@ async function loadAll() {
 
 /**
  * 排队池（v114 曼波令「审批台显示排队池单」）：队列任务 × 机队实况 × 占用闸 join——
- * 每单显示「等什么」：机子打印中（剩余时长）/等取件回执（谁都能点确认）/存储熔断
+ * 每单显示「等什么」：机子打印中（剩余时长）/等取件（谁都能点确认）/存储熔断
  * （等插盘）/等待自动匹配。无排队单时整卡隐藏。打印中单不在此列（在「进行中」段）。
  */
 function renderQueuePool(qd, records) {
@@ -249,12 +253,19 @@ function renderQueuePool(qd, records) {
     let confirmBtn = '';
     if (target && storages.has(prId)) { wait = `⛔ ${target} 存储熔断（U 盘/SD 卡掉挂载）——插回或重启后自动恢复`; cls = 'color:var(--bad)'; }
     else if (target && holds.has(prId)) {
-      // v126：闸上单可能已确认（视觉待核态闸保持）——区分「等确认」与「等看图判定」
-      const heldRec = recById.get(holds.get(prId)) || {};
-      if (heldRec.receipt) { wait = `🔐 ${target} 已确认取件，视觉核对中——见下方「📦 视觉取件待办」看图判定`; cls = 'color:var(--warn)'; }
-      else {
-        wait = `🔐 ${target} 已打完等取件回执——<b>谁都可以点「确认取件」</b>，确认后进视觉核对，判定放行后本单自动开打`; cls = 'color:var(--warn)';
-        confirmBtn = `<button class="mini primary" onclick="confirmReceipt('${esc(holds.get(prId))}')">📦 确认取件</button>`;
+      const heldRid = String(holds.get(prId) || '');
+      // v163 P1-3：external- 闸（机端直打件占用）无预约单——「确认取件」按钮必 400，
+      // 给真实出路（视觉放行入口在下方「机端直打待办」）
+      if (heldRid.startsWith('external-')) {
+        wait = `🔐 ${target} 被机端直打占用——等系统视觉确认板空后自动放行，或在下方「🔧 机端直打待办」拍板面判定放行`; cls = 'color:var(--warn)';
+      } else {
+        // v126：闸上单可能已确认（视觉待核态闸保持）——区分「等确认」与「等看图判定」
+        const heldRec = recById.get(heldRid) || {};
+        if (heldRec.receipt) { wait = `🔐 ${target} 已确认取件，视觉核对中——见下方「📦 视觉取件待办」看图判定`; cls = 'color:var(--warn)'; }
+        else {
+          wait = `🔐 ${target} 已打完等取件——<b>谁都可以点「确认取件」</b>，确认后进视觉核对，判定放行后本单自动开打`; cls = 'color:var(--warn)';
+          confirmBtn = `<button class="mini primary" onclick="confirmReceipt('${esc(heldRid)}')">📦 确认取件</button>`;
+        }
       }
     }
     else if (target && pr && pr.status === '打印中') {
@@ -478,7 +489,7 @@ async function doRecover(recordId, dlg) {
   loadAll();
 }
 async function cancelActive(id) {
-  if (!confirm(`确认取消 ${id}？（打印中会下发停机指令）`)) return;
+  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -541,6 +552,13 @@ function renderPending(list) {
     const pmLine = modelProvenanceSummary(r.modelProvenance);
     const hist = (r.history || []).slice(-2).map((h) => `${esc(fmtLocalTime(h.at))} ${esc(h.to)}${h.note ? '（' + esc(h.note) + '）' : ''}`).join(' ｜ ');
     const unsliced = !/\.(3mf|gcode|gx|g)$/i.test(r.fileName || '');
+    // v163 P1-5：申请人提单时手动指定的特种槽（prefTray）——审批台此前不可见，审批人
+    // 改派时申请人的指定会被静默覆盖。徽标显形 + 通过对话框内提示（「指定即权威」：
+    // 审批人不显式指定槽位时后端沿用申请人的指定）。
+    const prefTray = r.prefTray && String(r.prefTray.slot || '').trim() ? String(r.prefTray.slot).trim() : null;
+    const prefTrayBadge = prefTray
+      ? `<div class="qline"><span class="lbl">申请人指定槽位</span><span class="badge" style="border-color:var(--info);color:var(--info)">🧪 AMS · 槽 ${esc(prefTray)}</span><span class="detail" style="margin-left:8px">特种耗材指定——通过时若未另行选槽将沿用此槽</span></div>`
+      : '';
     return `<div class="qitem" data-rid="${esc(r.id)}">
       <div class="qhead">
         <span class="badge s-待审批">待审批</span>
@@ -551,6 +569,7 @@ function renderPending(list) {
       <div class="qline"><span class="lbl">发起人</span>${esc(r.applicant || '?')}<span class="lbl" style="margin-left:12px">文件</span>${esc(r.fileName || '')}</div>
       <div class="qline"><span class="lbl">需求</span>${esc(r.materialType || '未指定材料')}${r.color ? ' ×' + esc(r.color) : ''}${r.quantity > 1 ? ' ×' + r.quantity + ' 件' : ''}${r.assignedPrinter ? `<span class="lbl" style="margin-left:12px">指定机</span>${esc(r.assignedPrinter)}` : ''}</div>
       ${srcTag ? `<div class="qline">${srcTag}</div>` : ''}
+      ${prefTrayBadge}
       ${params ? `<div class="qline"><span class="lbl">参数</span>${params}${paramEntries.length > 10 ? ` <span class="detail">…共 ${paramEntries.length} 项</span>` : ''}</div>` : ''}
       ${rules ? `<div class="qline"><span class="lbl">依据</span><span class="detail">${rules}</span></div>` : ''}
       ${pmLine ? `<div class="qline"><span class="lbl">🧠 模型</span><span class="detail">${pmLine}</span></div>` : ''}
@@ -569,7 +588,9 @@ function renderPending(list) {
 // 服务端分页 + 筛选/搜索；旧后端返回裸数组时前端内存过滤+分页兜底（灰度期不炸）。
 const OV_STATUSES = ['全部', '待审批', '已通过', '排队中', '打印中', '已完成', '已驳回', '已取消'];
 const OV_PAGE_SIZES = [20, 50, 100];
-const OV_MODE = { page: 1, pageSize: 20, status: '全部', q: '', sort: 'createdAt_desc', legacy: false };
+// v163：from/to 日期筛选（YYYY-MM-DD）——后端 store.query new Date(from) 解析，裸日期按
+// UTC 0 点落时区偏移，这里补 T00:00:00/T23:59:59 本地时间形态保证「当天」语义（含边界）
+const OV_MODE = { page: 1, pageSize: 20, status: '全部', q: '', from: '', to: '', sort: 'createdAt_desc', legacy: false };
 
 /** 组装查询串（轮询保参：翻页/筛选/搜索后 15s 轮询带同一组参数刷新当前视图） */
 function ovParams() {
@@ -578,17 +599,31 @@ function ovParams() {
   p.set('pageSize', String(OV_MODE.pageSize));
   if (OV_MODE.status !== '全部') p.set('status', OV_MODE.status);
   if (OV_MODE.q) p.set('q', OV_MODE.q);
+  if (OV_MODE.from) p.set('from', OV_MODE.from + 'T00:00:00');
+  if (OV_MODE.to) p.set('to', OV_MODE.to + 'T23:59:59');
   p.set('sort', OV_MODE.sort);
   return p.toString();
 }
 
-/** 旧数组形态兜底：内存过滤（状态/关键词）+ 时间排序 + 切页（legacy 模式自愈：后端上线分页后自动摘除标记） */
+/** 旧数组形态兜底：内存过滤（状态/关键词/日期范围）+ 时间排序 + 切页（legacy 模式自愈：后端上线分页后自动摘除标记） */
 function ovLegacyPage(arr) {
   let list = arr.slice();
   if (OV_MODE.status !== '全部') list = list.filter((r) => r.status === OV_MODE.status);
   if (OV_MODE.q) {
     const kw = OV_MODE.q.toLowerCase();
     list = list.filter((r) => [r.id, r.applicant, r.fileName].some((x) => String(x || '').toLowerCase().includes(kw)));
+  }
+  // v163：legacy 兜底同样吃 from/to（与后端 store.query 同口径：按 createdAt、含边界、非法忽略）
+  const fromT = OV_MODE.from ? new Date(OV_MODE.from + 'T00:00:00').getTime() : NaN;
+  const toT = OV_MODE.to ? new Date(OV_MODE.to + 'T23:59:59').getTime() : NaN;
+  if (!Number.isNaN(fromT) || !Number.isNaN(toT)) {
+    list = list.filter((r) => {
+      const t = new Date(r.createdAt).getTime();
+      if (Number.isNaN(t)) return false;
+      if (!Number.isNaN(fromT) && t < fromT) return false;
+      if (!Number.isNaN(toT) && t > toT) return false;
+      return true;
+    });
   }
   // 排序与后端 store.query 数值语义对齐（cross-check F1）：localeCompare 受 locale 影响且
   // 时间戳格式不统一的老单可能排错——统一 getTime 数值比较
@@ -640,11 +675,12 @@ function renderOverview(pg) {
   if (!list.length) { box.innerHTML = `<div class="empty">${OV_MODE.status === '全部' && !OV_MODE.q ? '暂无单据' : '没有匹配的单据'}</div>`; }
   else {
     box.innerHTML = `<table>
-      <thead><tr><th>单号</th><th>状态</th><th>发起人 / 文件</th><th>需求</th><th>机位</th><th>时间</th><th>操作</th></tr></thead>
+      <thead><tr><th>单号</th><th>状态</th><th>发起人 / 文件</th><th>需求</th><th>预计</th><th>机位</th><th>时间</th><th>操作</th></tr></thead>
       <tbody>${list.map((r) => {
         const mine = ME && r.submittedBy === ME.id;
         const canCancel = !['已完成', '已取消', '已驳回'].includes(r.status) && (mine || isReviewer());
         const canReprint = ['已完成', '已取消'].includes(r.status) && (mine || isReviewer());
+        const est = Number(r.estMinutes) > 0 ? fmtMins(r.estMinutes) : '—';
         const ops = [
           `<button class="mini" onclick="openOverviewDetail('${esc(r.id)}')">详情</button>`,
           canReprint ? `<button class="mini" onclick="openReprintDialog('${esc(r.id)}')">复刻</button>` : '',
@@ -655,6 +691,7 @@ function renderOverview(pg) {
           <td><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.isUrgent ? ' ⚡' : ''}</td>
           <td>${esc(r.applicant || '?')}<br><span class="detail">${esc(r.fileName || '')}</span></td>
           <td class="detail">${ovNeedCell(r)}</td>
+          <td class="detail">${est}</td>
           <td class="detail">${esc(r.assignedPrinter || r.printer || '—')}</td>
           <td class="detail">${esc(fmtLocalTime(r.createdAt, true))}</td>
           <td style="white-space:nowrap">${ops}</td>
@@ -681,6 +718,22 @@ function ovSearch() {
   const q = $('ovQuery').value.trim();
   if (q === OV_MODE.q) return;
   OV_MODE.q = q; OV_MODE.page = 1;
+  loadOverview();
+}
+/** v163：日期筛选变更（from/to 任一动即重查；起止倒挂时对调，不给死结果） */
+function ovSetRange() {
+  let from = $('ovFrom').value || '';
+  let to = $('ovTo').value || '';
+  if (from && to && from > to) { const t = from; from = to; to = t; $('ovFrom').value = from; $('ovTo').value = to; }
+  if (from === OV_MODE.from && to === OV_MODE.to) return;
+  OV_MODE.from = from; OV_MODE.to = to; OV_MODE.page = 1;
+  $('ovRangeClear').style.display = (from || to) ? 'inline-block' : 'none';
+  loadOverview();
+}
+function ovClearRange() {
+  OV_MODE.from = ''; OV_MODE.to = ''; OV_MODE.page = 1;
+  $('ovFrom').value = ''; $('ovTo').value = '';
+  $('ovRangeClear').style.display = 'none';
   loadOverview();
 }
 function ovSetStatus(s) {
@@ -716,7 +769,7 @@ async function openOverviewDetail(id) {
   dlg.innerHTML = `<h3 style="font-size:15px">📋 详情 · ${esc(rec.id)}</h3>
     <div class="qline"><span class="lbl">状态</span><span class="badge s-${esc(rec.status)}">${esc(rec.status)}</span>${rec.isUrgent ? ' <span class="badge" style="border-color:var(--warn);color:var(--warn)">⚡ 加急</span>' : ''}${rec.sourceRecordId ? ` <span class="srcTag">复刻自 ${esc(rec.sourceRecordId)}</span>` : ''}</div>
     <div class="qline"><span class="lbl">发起人</span>${esc(rec.applicant || '?')}<span class="lbl" style="margin-left:12px">文件</span>${esc(rec.fileName || '')}</div>
-    <div class="qline"><span class="lbl">需求</span>${ovNeedCell(rec)}${rec.assignedPrinter || rec.printer ? `<span class="lbl" style="margin-left:12px">机位</span>${esc(rec.assignedPrinter || rec.printer)}` : ''}${rec.estMinutes ? `<span class="lbl" style="margin-left:12px">预计</span>${fmtMins(rec.estMinutes)}` : ''}</div>
+    <div class="qline"><span class="lbl">需求</span>${ovNeedCell(rec)}${rec.assignedPrinter || rec.printer ? `<span class="lbl" style="margin-left:12px">机位</span>${esc(rec.assignedPrinter || rec.printer)}` : ''}${rec.estMinutes ? `<span class="lbl" style="margin-left:12px">预计</span>${fmtMins(rec.estMinutes)}` : ''}${rec.prefTray && String(rec.prefTray.slot || '').trim() ? ` <span class="badge" style="border-color:var(--info);color:var(--info)">🧪 申请人指定槽位：AMS · 槽 ${esc(String(rec.prefTray.slot).trim())}</span>` : ''}</div>
     ${params ? `<div class="qline"><span class="lbl">参数</span>${params}${paramEntries.length > 12 ? ` <span class="detail">…共 ${paramEntries.length} 项</span>` : ''}</div>` : ''}
     ${rec.embeddedParams ? `<div class="qline"><span class="lbl">3mf 内嵌</span><span class="detail">${esc(Object.entries(rec.embeddedParams.params || {}).slice(0, 6).map(([k, v]) => (PARAM_LABELS[k] || k) + '=' + v).join(' · '))}${Object.keys(rec.embeddedParams.params || {}).length > 6 ? ' …' : ''}</span></div>` : ''}
     ${rec.embeddedParams && Array.isArray(rec.embeddedParams.nozzleDiameters) && rec.embeddedParams.nozzleDiameters.length ? `<div class="qline"><span class="lbl">切片喷嘴</span><span class="detail">${esc(rec.embeddedParams.nozzleDiameters.join('/'))}</span></div>` : ''}
@@ -772,7 +825,7 @@ async function openReprintDialog(id) {
 
 /** 总览行内取消（可取消状态才渲染按钮；打印中同 cancelActive 会下发停机） */
 async function cancelOverview(id) {
-  if (!confirm(`确认取消 ${id}？（打印中会下发停机指令）`)) return;
+  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -1129,6 +1182,12 @@ async function openApproveDialog(id) {
   const filNote = fil.length > 1
     ? `<div class="detail" style="margin-bottom:6px">🧵 文件含 <b>${fil.length}</b> 种用料——逐条指定槽位，留自动的按该条用料类型/颜色匹配</div>`
     : '';
+  // v163 P1-5：申请人特种槽指定的覆盖提示——此前申请人的指定在审批台不可见，
+  // 审批人改派时被静默覆盖（后端语义：审批人显式指定槽位=覆盖；不指定=沿用申请人指定）
+  const prefTray = rec && rec.prefTray && String(rec.prefTray.slot || '').trim() ? String(rec.prefTray.slot).trim() : null;
+  const prefTrayNote = prefTray
+    ? `<div class="detail" style="margin-bottom:6px"><span class="badge" style="border-color:var(--info);color:var(--info)">🧪 申请人指定槽位：AMS · 槽 ${esc(prefTray)}</span><span style="color:var(--warn)">——下方<b>选了槽位即覆盖</b>申请人的指定；留「自动匹配」则沿用申请人的指定</span></div>`
+    : '';
   // 3mf 切片件预览卡（2026-10-28 曼波令「审批界面预览 3mf」）：切片导出件无内嵌网格
   // （Orca 打开也是看盘面图）——直接展示文件内嵌缩略图（切片器渲染的盘面俯视）+ 关键
   // 切片元数据；模型直投单走下方 3D 预览链路，此处不重复
@@ -1155,7 +1214,7 @@ async function openApproveDialog(id) {
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">✅ 通过并分发（${esc(id)}）</h3>`
     + previewCard
     + `<div class="detail" style="margin-bottom:8px">指定分发目标与用料（都可留自动匹配）；指定后该机不可用会滞留等人工、不静默改派</div>`
-    + machineLockNote + modelNote + brandHint + filNote
+    + machineLockNote + modelNote + brandHint + filNote + prefTrayNote
     + `<label>目标打印机</label><select id="apPrinter" onchange="renderApTrays()">${autoOption}${opts}</select>`
     + filRows
     + `<div id="apNozzleRow" style="display:none"><label>喷嘴</label><select id="apNozzle"><option value="">自动</option></select></div>`

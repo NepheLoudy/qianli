@@ -29,7 +29,12 @@
     var rows = list.map(function (p) {
       var cls = statusClass(p.status);
       var prog = (p.status === '打印中' && Number(p.progress) > 0) ? Math.min(100, Number(p.progress)) + '%' : '';
-      var hold = p.receiptHold ? '<span class="fd-hold" title="打完待取件——点击确认取件">📦</span>' : '';
+      // v163 P1-3：external- 闸 = 机端直打件占用（无预约单）——不可确认也不可达，
+      // 标题如实指路；仅真单号（含 manual- 运维闸）才给「点击确认取件」入口
+      var isExternal = p.receiptHold && String(p.receiptHold.recordId || '').indexOf('external-') === 0;
+      var hold = p.receiptHold
+        ? '<span class="fd-hold" title="' + (isExternal ? '机端直打件打完等取件——等系统视觉确认板空后自动放行' : '打完待取件——点击确认取件') + '">📦</span>'
+        : '';
       var stale = p.stateStale ? '<span class="fd-stale" title="状态过期（可能失联）">?</span>' : '';
       return '<div class="fd-row" data-id="' + esc(p.id) + '" data-record="' + esc((p.receiptHold && p.receiptHold.recordId) || '') + '" data-name="' + esc(p.name) + '">'
         + '<span class="fd-dot fd-dot--' + cls + (p.status === '打印中' ? ' fd-pulse' : '') + '"></span>'
@@ -110,7 +115,9 @@
       var row = e.target.closest('.fd-row');
       if (!row) return;
       var record = row.getAttribute('data-record');
-      if (record) { acknowledge(record, row.getAttribute('data-name')); return; }
+      // v163 P1-3：external- 前缀不是预约单号（机端直打件）——确认端点必 400，
+      // 不弹确认框不引导确认；审批台「机端直打待办」有视觉放行入口
+      if (record && String(record).indexOf('external-') !== 0) { acknowledge(record, row.getAttribute('data-name')); return; }
       // 非持闸机：跳观察台看全景
       location.href = '/status.html';
     });
