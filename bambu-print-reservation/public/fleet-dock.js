@@ -1,6 +1,6 @@
 /* ============================================================
    千里战队 3D 打印预约 · 机队悬浮坞（Fleet Dock）
-   右侧悬浮缩略状态列：每机状态点/进度/待取件标记，点击直达回执；
+   右侧悬浮缩略状态列：每机状态点/进度/等取件标记，点击直达回执；
    可折叠成边缘细条。四页共享（status.html 观察台除外——那里有机队全景）。
    自包含组件：注入 DOM、10s 轮询 /api/printers、不依赖页面既有 JS。
    ============================================================ */
@@ -30,10 +30,17 @@
       var cls = statusClass(p.status);
       var prog = (p.status === '打印中' && Number(p.progress) > 0) ? Math.min(100, Number(p.progress)) + '%' : '';
       // v163 P1-3：external- 闸 = 机端直打件占用（无预约单）——不可确认也不可达，
-      // 标题如实指路；仅真单号（含 manual- 运维闸）才给「点击确认取件」入口
-      var isExternal = p.receiptHold && String(p.receiptHold.recordId || '').indexOf('external-') === 0;
+      // 标题如实指路；仅真单号才给「点击确认取件」入口
+      // v168 A 线 P2-1：manual- 闸 = 运维压闸（清板/维护中）——同样不弹确认框，
+      // title 指路「联系管理员放行」
+      var rid0 = String((p.receiptHold && p.receiptHold.recordId) || '');
+      var isExternal = rid0.indexOf('external-') === 0;
+      var isManual = rid0.indexOf('manual-') === 0;
+      var holdTitle = isExternal
+        ? '机端直打件打完等取件——等系统视觉确认板空后自动放行'
+        : (isManual ? '🔧 运维压闸（清板/维护中），请联系管理员放行' : '打完等取件——点击确认取件');
       var hold = p.receiptHold
-        ? '<span class="fd-hold" title="' + (isExternal ? '机端直打件打完等取件——等系统视觉确认板空后自动放行' : '打完待取件——点击确认取件') + '">📦</span>'
+        ? '<span class="fd-hold" title="' + holdTitle + '">📦</span>'
         : '';
       var stale = p.stateStale ? '<span class="fd-stale" title="状态过期（可能失联）">?</span>' : '';
       return '<div class="fd-row" data-id="' + esc(p.id) + '" data-record="' + esc((p.receiptHold && p.receiptHold.recordId) || '') + '" data-name="' + esc(p.name) + '">'
@@ -117,7 +124,8 @@
       var record = row.getAttribute('data-record');
       // v163 P1-3：external- 前缀不是预约单号（机端直打件）——确认端点必 400，
       // 不弹确认框不引导确认；审批台「机端直打待办」有视觉放行入口
-      if (record && String(record).indexOf('external-') !== 0) { acknowledge(record, row.getAttribute('data-name')); return; }
+      // v168 A 线 P2-1：manual- 闸（运维压闸）同样不弹框——点击无意义，静默跳观察台
+      if (record && String(record).indexOf('external-') !== 0 && String(record).indexOf('manual-') !== 0) { acknowledge(record, row.getAttribute('data-name')); return; }
       // 非持闸机：跳观察台看全景
       location.href = '/status.html';
     });

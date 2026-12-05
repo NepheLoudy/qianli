@@ -258,6 +258,11 @@ function renderQueuePool(qd, records) {
       // 给真实出路（视觉放行入口在下方「机端直打待办」）
       if (heldRid.startsWith('external-')) {
         wait = `🔐 ${target} 被机端直打占用——等系统视觉确认板空后自动放行，或在下方「🔧 机端直打待办」拍板面判定放行`; cls = 'color:var(--warn)';
+      }
+      // v168 A 线 P2-1：manual- 闸（运维压闸：清板/维护中）无预约单语义——不渲染
+      // 「确认取件」按钮（确认端点必 400），指路联系管理员放行
+      else if (heldRid.startsWith('manual-')) {
+        wait = `🔧 ${target} 运维压闸（清板/维护中），请联系管理员放行`; cls = 'color:var(--warn)';
       } else {
         // v126：闸上单可能已确认（视觉待核态闸保持）——区分「等确认」与「等看图判定」
         const heldRec = recById.get(heldRid) || {};
@@ -557,7 +562,7 @@ function renderPending(list) {
     // 审批人不显式指定槽位时后端沿用申请人的指定）。
     const prefTray = r.prefTray && String(r.prefTray.slot || '').trim() ? String(r.prefTray.slot).trim() : null;
     const prefTrayBadge = prefTray
-      ? `<div class="qline"><span class="lbl">申请人指定槽位</span><span class="badge" style="border-color:var(--info);color:var(--info)">🧪 AMS · 槽 ${esc(prefTray)}</span><span class="detail" style="margin-left:8px">特种耗材指定——通过时若未另行选槽将沿用此槽</span></div>`
+      ? `<div class="qline"><span class="lbl">申请人指定槽位</span><span class="badge" style="border-color:var(--info);color:var(--info)" title="申请人指定槽位·非隔离标记">🧪 AMS · 槽 ${esc(prefTray)}</span><span class="detail" style="margin-left:8px">特种耗材指定——通过时若未另行选槽将沿用此槽</span></div>`
       : '';
     return `<div class="qitem" data-rid="${esc(r.id)}">
       <div class="qhead">

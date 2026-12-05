@@ -110,7 +110,7 @@
   <div class="detail" style="padding:14px 0 8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span>拓竹（MQTT 推送）+ 闪铸（HTTP 轮询）双链路 · 画面经本服务内网代理 · 设备全量控制 · 每 5s 刷新</span><button class="mini" id="amsSyncBtn" onclick="amsSync(this)" title="让拓竹机重推全部状态（换料后立即刷新料盘）">🔄 AMS 同步</button></div>
   <!-- v70 单据快捷操作：回执/复刻/取消不用回主界面翻（曼波令） -->
   <div class="card" id="quickOps" style="margin-top:12px">
-    <h3 style="margin:0 0 8px;font-size:14px">📋 单据快捷操作 <span class="detail" style="font-weight:400">——待取件/进行中的单直接在此确认与处理（15s 刷新）</span></h3>
+    <h3 style="margin:0 0 8px;font-size:14px">📋 单据快捷操作 <span class="detail" style="font-weight:400">——等取件/进行中的单直接在此确认与处理（15s 刷新）</span></h3>
     <div id="quickOpsList"><div class="detail">加载中…</div></div>
   </div>
   <!-- v163 E 线提案 b：队列总览全量版（按机泳道）——消费 GET /api/dispatch/queue -->
@@ -181,9 +181,9 @@ async function loadQuickOps() {
   const vpAlive = (r) => visualPendShown.has(r.id) && Date.now() - visualPendShown.get(r.id) < 35 * 60 * 1000;
   const actionable = records.filter((r) =>
     (r.status === '已完成' && (!r.receipt || vpAlive(r)))
-    || (['待审批', '排队中', '打印中'].includes(r.status) && (isReviewer || r.submittedBy === QUICK_ME.id)));
+    || (['待审批', '已通过', '排队中', '打印中'].includes(r.status) && (isReviewer || r.submittedBy === QUICK_ME.id)));
   actionable.sort((a, b) => {
-    const rank = (r) => (r.status === '已完成' ? 0 : r.status === '打印中' ? 1 : r.status === '排队中' ? 2 : 3);
+    const rank = (r) => (r.status === '已完成' ? 0 : r.status === '打印中' ? 1 : r.status === '排队中' ? 2 : r.status === '已通过' ? 3 : 4);
     return rank(a) - rank(b);
   });
   const box = $('quickOpsList');
@@ -191,7 +191,7 @@ async function loadQuickOps() {
   if (!actionable.length) { box.innerHTML = '<div class="detail">没有需要处理的单据——全部安好</div>'; return; }
   box.innerHTML = actionable.map((r) => {
     const mine = r.submittedBy === QUICK_ME.id;
-    const badge = { '已完成': 'var(--ok)', '打印中': 'var(--accent)', '排队中': 'var(--muted)', '待审批': 'var(--warn)' }[r.status] || 'var(--muted)';
+    const badge = { '已完成': 'var(--ok)', '打印中': 'var(--accent)', '排队中': 'var(--muted)', '待审批': 'var(--warn)', '已通过': 'var(--muted)' }[r.status] || 'var(--muted)';
     const ops = [];
     if (r.status === '已完成' && !r.receipt) ops.push(`<button class="ok" onclick="qkReceipt('${esc(r.id)}')">📦 确认取件</button>`);
     else if (r.status === '已完成' && vpAlive(r)) ops.push(`<span class="qk-badge" style="color:var(--warn);border-color:var(--warn)" title="确认已受理——摄像头正在复核板面是否干净，判定完成自动放行（reviewer 也会在审批台复核；无需重复点确认）">👁 视觉核对中</span>`);
@@ -200,9 +200,24 @@ async function loadQuickOps() {
     // v155l：排队单带排因副行——「排队中」裸状态被误读成被打回（二连打同族误读源）
     // v163 轮1（E 线实锤）：正则表补「视觉」——v162 新状态量「👁 视觉模块工作中」
     // 是排队等待的高频原因，原表吃不到它，quickOps 里渲染不出排因副行
+    // v168 E 线 type 档（F1 契约）：条目带受控 type∈REASON_TYPES 时优先取 type 命中
+    // 条目的 note（倒序找首个），visual-round 拼「第 N 轮判定」文案；无命中回退正则
     const qReason = r.status === '排队中'
       ? (() => {
-        const note = ((r.history || []).slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒|失败|报错|缺料|重排|视觉/.test(n))) || '';
+        const REASON_TYPES = new Set(['queue', 'queue-hold', 'storage-hold', 'visual-start', 'visual-round', 'early-fail', 'reject-material', 'color-downgrade']);
+        const hist = (r.history || []);
+        let note = '';
+        for (let i = hist.length - 1; i >= 0; i--) {
+          const h = hist[i];
+          if (h.type && REASON_TYPES.has(h.type)) {
+            note = String(h.note || '');
+            if (h.type === 'visual-round' && h.data && Number(h.data.round) > 0) {
+              note = `👁 视觉第 ${h.data.round} 轮判定（${h.data.verdict || '复核中'}）${note ? '：' + note : ''}`;
+            }
+            break;
+          }
+        }
+        if (!note) note = (hist.slice(-2).map((h) => h.note || '').find((n) => /排队|等待|闸|接棒|失败|报错|缺料|重排|视觉/.test(n))) || '';
         return note ? `<div class="detail" style="margin-top:2px">⏳ ${esc(note.slice(0, 70))}</div>` : '';
       })()
       : '';
@@ -240,7 +255,7 @@ async function qkReprint(id) {
   loadQuickOps();
 }
 async function qkCancel(id) {
-  if (!confirm(`确认取消 ${id}？`)) return;
+  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -283,18 +298,18 @@ async function loadQueueOverview(force = false) {
   for (const nm of [...printing.map((t) => t.printer), ...queue.map((t) => t.assignedPrinter)]) {
     if (nm && nm !== '待分配机' && !laneNames.includes(nm)) laneNames.push(nm);
   }
-  const receiptByName = new Map(); // 机器名 → recordId（等取件闸）
+  const receiptByName = new Map(); // 机器名 → {recordId, holdAt}（等取件闸；holdAt=F1 透出的挂闸时刻，缺失不算闸龄）
   for (const h of receiptHold) {
     const p = (FLEET || []).find((x) => String(x.id) === String(h.printerId));
-    if (p) receiptByName.set(p.name, h.recordId);
+    if (p) receiptByName.set(p.name, { recordId: h.recordId, holdAt: h.holdAt });
   }
   const storageByName = new Map(); // 机器名 → {recordId, at}（存储熔断）
   for (const h of storageHold) {
     const p = (FLEET || []).find((x) => String(x.id) === String(h.printerId));
     if (p) storageByName.set(p.name, h);
   }
-  // 闸龄口径：storageHold.at 是挂闸毫秒时间戳；receiptHold 无 at 字段（后端 TTL 计时源
-  // 不随快照透出）——等取件只标「打完等回执」，不算闸龄，避免编数
+  // 闸龄口径：storageHold.at 是挂闸毫秒时间戳；receiptHold.holdAt 为 F1 契约新增
+  // （挂闸毫秒时间戳，旧后端无此字段）——字段缺失时等取件只标「24h 自动放行」不算闸龄，不编数
   const unassigned = queue.filter((t) => !t.assignedPrinter);
   const hasAnything = printing.length || receiptHold.length || storageHold.length || queue.length || givenUp.length;
   if (!hasAnything) { box.innerHTML = '<div class="detail">✅ 队列空闲，全部机器就绪</div>'; return; }
@@ -309,7 +324,15 @@ async function loadQueueOverview(force = false) {
       const remMins = Number(pr.remainingMinutes) > 0 ? Number(pr.remainingMinutes) : (Number(pr.estMinutes) > 0 ? Number(pr.estMinutes) : null);
       cells.push(`${badge('var(--ok)', '🖨 在打')} <b>${esc(pr.applicationNo || '')}</b> <span class="detail">${esc(pr.fileName || '')} · ${pct}%${remMins ? ` · 剩余约 ${Math.round(remMins)} 分钟` : ''}</span>`);
     }
-    if (receiptByName.has(lane)) cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(receiptByName.get(lane)))}）——取件确认后队列继续</span>`);
+    if (receiptByName.has(lane)) {
+      const rh = receiptByName.get(lane) || {};
+      // E-4：已等时长（holdAt 缺失不显示——不编数）；24h 自动放行口径与后端 TTL 一致
+      const holdMs = Number(rh.holdAt) > 0 ? Date.now() - Number(rh.holdAt) : 0;
+      const waitAge = holdMs > 0
+        ? `（已等 ${holdMs >= 3600000 ? Math.floor(holdMs / 3600000) + 'h' : Math.max(1, Math.floor(holdMs / 60000)) + 'm'} / 24h 自动放行）`
+        : '（24h 自动放行）';
+      cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(rh.recordId))}）${waitAge}——取件确认后队列继续</span>`);
+    }
     if (storageByName.has(lane)) cells.push(`${badge('var(--bad)', '💾 存储熔断')} <span class="detail">机端存储异常已熔断（单 ${esc(String(storageByName.get(lane).recordId || ''))}）——需人工处理后恢复</span>`);
     const laneQueue = queue.filter((t) => t.assignedPrinter === lane);
     for (const t of laneQueue) {

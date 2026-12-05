@@ -136,7 +136,7 @@ check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
   const btnLine = front.split('\n').find((l) => l.includes('const receiptBtn = r.status'));
   assert.ok(btnLine && /const receiptBtn = r\.status === '已完成' && !r\.receipt\s*$/.test(btnLine), '前端确认取件按钮条件=已完成且未回执（不得含闸态守卫）');
   assert.ok(/const receiptBtn = r\.status === '已完成' && !r\.receipt\s*\n?[\s\S]{0,600}?\? `<button class="mini" data-receipt onclick="ackReceipt/.test(front), '前端确认取件按钮必须对所有人可见（v163 闸态守卫形态）');
-  assert.ok(front.includes('视觉核对中（板面疑似有件，系统复查后自动放行）'), 'visualPending 中间态文案必须存在（不得撒花假成功）');
+  assert.ok(front.includes('视觉核对中（板面疑似有件，系统复查后自动放行'), 'visualPending 中间态文案必须存在（不得撒花假成功；v168 E 线文案批句尾追「最快约 30 分钟」时长——前缀锚防再漂移）');
   assert.ok(/if \(data\.visualPending\)\s*\{[\s\S]*?视觉核对中/.test(front), 'ackReceipt 响应必须按 visualPending 分支——中间态不报成功');
 });
 
