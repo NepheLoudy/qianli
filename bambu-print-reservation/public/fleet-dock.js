@@ -77,8 +77,31 @@
   }
 
   // 回执（dock 内直达）：本人或 reviewer 可成功，其他人后端 403 提示
+  // 两段化对齐（同 index.html v163 口径）：开框前先查单据——回执已落且闸仍在
+  // = 视觉核对中间态，不出「确认取件」按钮只报中间态（主页面「回执已落即不出按钮」）；
+  // 单据查询失败按原确认框兜底（重复回执由后端 POST 兜底拦）
   function acknowledge(recordId, machineName) {
+    fetch('/api/reservations/' + encodeURIComponent(recordId), { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; })
+      .then(function (rec) {
+        showAckDialog(recordId, machineName, !!(rec && rec.status === '已完成' && rec.receipt));
+      });
+  }
+
+  function showAckDialog(recordId, machineName, visualPending) {
     var dlg = document.createElement('dialog');
+    if (visualPending) {
+      // 中间态：确认已受理、闸保持等板面复查——无「确认取件」按钮，与主页面口径一致
+      dlg.innerHTML = '<h3>📦 取件核对（' + esc(machineName) + '）</h3>'
+        + '<div class="detail"><b>' + esc(recordId) + '</b> 已确认取件，回执闸保持中。<br>'
+        + '视觉核对中——板面确认通过后即可取件，请稍候</div>'
+        + '<div class="actions"><button class="primary" id="fdAckNo">知道啦</button></div>';
+      document.body.appendChild(dlg);
+      dlg.querySelector('#fdAckNo').onclick = function () { dlg.close(); dlg.remove(); };
+      dlg.showModal();
+      return;
+    }
     dlg.innerHTML = '<h3>📦 确认取件（' + esc(machineName) + '）</h3>'
       + '<div class="detail">确认已取走 <b>' + esc(recordId) + '</b> 打完的件——'
       + '确认后清该机取件闸并清理机端状态，队列下一件开打。</div>'
@@ -92,7 +115,16 @@
         .then(function (res) {
           dlg.remove();
           var t = document.getElementById('toast');
-          if (t) { t.textContent = res.ok ? ('📦 已回执 ' + recordId + (res.d.queueResumed ? '，队列继续' : '')) : ('❌ ' + (res.d.error || '回执失败')); t.style.display = 'block'; setTimeout(function () { t.style.display = 'none'; }, 4000); }
+          if (t) {
+            // 两段化：ok 但 visualPending=确认已受理、板面复查中——如实报中间态不庆祝（同 index 口径）
+            t.textContent = !res.ok
+              ? ('❌ ' + (res.d.error || '回执失败'))
+              : (res.d.visualPending
+                ? ('📦 已确认 ' + recordId + ' · 视觉核对中——板面确认通过后即可取件，请稍候')
+                : ('📦 已回执 ' + recordId + (res.d.queueResumed ? '，队列继续' : '')));
+            t.style.display = 'block';
+            setTimeout(function () { t.style.display = 'none'; }, 4000);
+          }
           refresh();
         })
         .catch(function () { dlg.remove(); });

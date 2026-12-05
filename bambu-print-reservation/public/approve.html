@@ -1103,9 +1103,45 @@ function initSliceViewer(dlg, layerUrlFn, meta, prefix = 'sl') {
 function review(id, action) {
   if (!isReviewer()) return toast('仅审批人可操作');
   if (action === 'approve') return openApproveDialog(id);
-  const reason = prompt('驳回理由：');
-  if (reason === null) return;
-  doReview(id, 'reject', reason || '');
+  return openRejectDialog(id);
+}
+
+/** 驳回弹窗（UX 速赢）：原生 prompt → 页内输入 + 4 个快捷理由 chips（样式沿用
+ *  ovChips 选中态语言与 openApproveDialog 弹窗惯例）。提交口径不变：仍是
+ *  doReview(id,'reject', reason || '')——理由可空、取消即中止（原 prompt null 语义）、API 不动 */
+function openRejectDialog(id) {
+  const dlg = document.createElement('dialog');
+  dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">❌ 驳回（${esc(id)}）</h3>
+    <div class="detail" style="margin-bottom:8px">点快捷理由自动填入，或自行填写（可空）——驳回后申请人会收到通知。</div>
+    <div class="ovChips" id="rjChips">
+      <button type="button" class="mini">材料不符</button>
+      <button type="button" class="mini">尺寸超限</button>
+      <button type="button" class="mini">文件问题</button>
+      <button type="button" class="mini">其他</button>
+    </div>
+    <label style="margin-top:8px">驳回理由</label>
+    <input type="text" id="rjReason" placeholder="如：材料不符，请改用 PLA 后重提">
+    <div class="actions" style="margin-top:10px">
+      <button class="bad" id="rjGo">确认驳回</button>
+      <button class="mini" id="rjCancel">取消</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  const input = dlg.querySelector('#rjReason');
+  const chips = [...dlg.querySelectorAll('#rjChips button')];
+  chips.forEach((c) => c.onclick = () => {
+    chips.forEach((x) => x.classList.toggle('on', x === c)); // 选中态沿用 ovChips 的 .on
+    if (c.textContent === '其他') { input.value = ''; input.focus(); } // 其他=清空转自由填写
+    else input.value = c.textContent; // 快捷理由自动填入
+  });
+  input.oninput = () => chips.forEach((x) => x.classList.remove('on')); // 手改即取消 chip 高亮
+  dlg.querySelector('#rjCancel').onclick = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelector('#rjGo').onclick = () => {
+    const reason = input.value.trim();
+    dlg.close();
+    dlg.remove();
+    doReview(id, 'reject', reason || '');
+  };
+  dlg.showModal();
 }
 
 async function doReview(id, action, comment, dispatch, sampleEntry) {
