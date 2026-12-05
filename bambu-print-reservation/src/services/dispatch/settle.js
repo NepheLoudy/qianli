@@ -190,6 +190,17 @@ function installSettle(proto, helpers = {}) {
         reservationStore._saveForBackfill(all);
       }, 'dispatch-stats');
     } catch (err) { console.warn('[分发] dispatchStats 回填失败（不影响主流程）:', err.message); }
+    // v169 耗材决策台账回联：开打时落过 decision 快照（task.decisionId）的单，完成时回写
+    // outcome=success——决策↔结果配对是特征回归训练素材的关联回路
+    if (task.decisionId) {
+      try {
+        require('../materialLedger').appendOutcome({
+          decisionId: task.decisionId,
+          outcome: 'success',
+          actualMinutes: task.startedAt ? Math.round((Date.now() - task.startedAt) / 60000) : null,
+        });
+      } catch (err) { console.warn('[耗材台账] 回联失败（不影响主流程）:', err.message); }
+    }
     cleanupMachineAfterJob(printer.id, printer.name);
     plaza.append({ event: '打印完成', title: `${task.applicationNo || task.recordId} @ ${printer.name}` });
     // 续件重入队（2026-10-05 审查批落地：quantity 从「只存不用」到真实执行）：
@@ -237,6 +248,18 @@ function installSettle(proto, helpers = {}) {
     // 残件，机器不得立即对队列开新件（撞残件）。external- 闸走发单触发验收/确认/TTL
     // 可摘：清板后下个发单验收板空自动放行
     this._gateResidueAfterStop(printer, task, gateReason);
+    // v169 耗材决策台账回联：人工终止/熔断记 cancelled（含分发期拒收——decisionId 尚未
+    // 落（拒收发生在映射抛错前）时自然跳过）
+    if (task && task.decisionId) {
+      try {
+        require('../materialLedger').appendOutcome({
+          decisionId: task.decisionId,
+          outcome: 'cancelled',
+          actualMinutes: task.startedAt ? Math.round((Date.now() - task.startedAt) / 60000) : null,
+          reason: opts.noteText || gateReason,
+        });
+      } catch { /* 台账旁路 */ }
+    }
 
     if (isLocalTask(task)) {
       storeSafe(() => reservationStore.updateStatus(
@@ -274,6 +297,18 @@ function installSettle(proto, helpers = {}) {
     // v146（曼波裁决）：失败收尾挂闸——断料/堵料/跌件后板上常有残件，重排单在验收
     // 放行前不会直打（matchPrinter 排除持闸机）；清残件后发单验收板空即自动接续
     this._gateResidueAfterStop(printer, task, `失败：${String(reason || '').slice(0, 40)}`);
+    // v169 耗材决策台账回联：本次开打映射的决策记失败 outcome（重试会生成新 decisionId，
+    // 每次尝试独立成对——训练侧按 pair() 关联后自行取舍）
+    if (task.decisionId) {
+      try {
+        require('../materialLedger').appendOutcome({
+          decisionId: task.decisionId,
+          outcome: 'fail',
+          actualMinutes: task.startedAt ? Math.round((Date.now() - task.startedAt) / 60000) : null,
+          reason,
+        });
+      } catch { /* 台账旁路，不阻塞失败收尾主链 */ }
+    }
     // v116 报错群播（曼波令）：系统判定的打印失败（机端故障/幽灵失败/stale 异常）→
     // 3D 打印群报告——人因终止走 humanTerminateTask 不经此，不会误报
     sendFailureReport(

@@ -1017,6 +1017,38 @@ class Dispatcher {
       const amsFrame = printer.brand === 'flashforge'
         ? { amsMapping2: [], amsMapping: [], colorNotes: [] }
         : buildAmsMapping(task, printer, fileMeta);
+      // v169 耗材决策台账（特征回归底层）：映射结果落 jsonl 样本流——决策时刻候选槽全量
+      // +最终 mapping+方法来源；结算链按 task.decisionId 回联 outcome（materialLedger）。
+      // 台账是旁路数据，落账失败不影响开打。
+      if (amsFrame.amsMapping2 && amsFrame.amsMapping2.length) {
+        const ledger = require('./materialLedger');
+        task.decisionId = ledger.newDecisionId(task.recordId);
+        ledger.appendDecision({
+          decisionId: task.decisionId,
+          task: {
+            recordId: task.recordId || null,
+            applicationNo: task.applicationNo || null,
+            fileName: task.fileName || null,
+            machineModel: task.machineModel || null,
+            materialType: task.materialType || null,
+            color: task.color || null,
+            autoSliced: Boolean(autoSliced),
+            estMinutes: Number(task.estMinutes) > 0 ? Number(task.estMinutes) : null,
+            quantity: Number(task.quantity) || null,
+          },
+          printer: printer.name || null,
+          printerModel: printer.model || null,
+          candidates: (printer.ams || []).filter((t) => t.type).map((t) => ({
+            slot: t.slot, type: t.type, colorHex: t.colorHex || null,
+            remain: t.remain, active: Boolean(t.active), external: Boolean(t.external),
+          })),
+          mapping: amsFrame.amsMapping2,
+          method: Array.isArray(task.prefTrays) && task.prefTrays.some(Boolean) ? 'prefTrays'
+            : task.prefTray ? 'prefTray' : 'auto',
+          colorNotes: amsFrame.colorNotes || [],
+          basis: amsFrame.shadowScore ? `${amsFrame.shadowScore.scorer}/${amsFrame.shadowScore.mode}：${amsFrame.shadowScore.basis}` : null,
+        });
+      }
       // 颜色降级播报（v97 曼波令）：用户指定色超阈值 → 材料匹配里取最近色槽——
       // 日志逐条记，单据轨迹记首条一次（重试不重复刷轨迹）
       if (Array.isArray(amsFrame.colorNotes) && amsFrame.colorNotes.length) {

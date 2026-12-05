@@ -64,10 +64,13 @@ function nozzlesCover(fileNozzles, machineNozzles) {
  *            machineModel?:string, brandCandidates?:string[]}|null} null=候选机队为空
  */
 function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, materialType) {
+  // v169（v161 同族漏洞修复）：覆盖判断改走 pure.materialMatch 权威口径——原 _fam
+  // 剥后缀比对没有 CF 互斥闸，PETG 槽会被视为覆盖 PETG-CF 需求（选了机→映射层
+  // v161b 拒收→白选；与 2026-12-04 P1S 打废实案同一分族）。
   // v143 材料覆盖（曼波令 X1C PETG 无料实案——R20261125-004 抛错回滚）：
   // 候选机 AMS 必须有「有料+非外挂+材料 exact/family 匹配」的槽才可自动打——否则 v142
-  // 映射层必然抛错转人工（选了也白选）。族匹配：剥 -CF/-HT 等基底后缀比对（PETG-CF↔PETG）
-  const _fam = (t) => String(t || '').toUpperCase().replace(/-(CF|HT|HF|GF|W|T)$/, '');
+  // 映射层必然抛错转人工（选了也白选）。族匹配口径统一 require pure.materialMatch。
+  const materialMatch = require('./dispatch/pure').materialMatch;
   // v145b（曼波令 A1mini 卡审批实案）：外挂排除只适用于有 AMS 的机器——纯外挂机
   // （A1mini/P1S 无 AMS，外挂=唯一供料）外挂算数，否则纯外挂机全被判「无覆盖」误伤
   const _cover = (p) => {
@@ -76,9 +79,9 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
     );
     const hasAms = namedTrays.some((t) => !t.external);
     const pool = hasAms ? namedTrays.filter((t) => !t.external) : namedTrays;
-    const wt = _fam(materialType);
+    const wt = String(materialType || '').trim().toUpperCase();
     const namedCover = pool.some((t) => { const tt = String(t.type).toUpperCase();
-      return !wt || tt === wt || _fam(tt) === wt; });
+      return !wt || Boolean(materialMatch(wt, tt)); });
     if (namedCover) return true;
     // v155n：闪铸 5M 系外挂口豁免——机端不上报料名（type 恒空串，2026-10-22 防污染设计），
     // v143 覆盖检查按 type 过滤后 A5P **永远**「无有料槽」→ 切片单永不自动分发（曼波

@@ -307,6 +307,18 @@ function buildAmsMapping(task, printer, fileMeta) {
     && !specialSlots.includes(t.slot));
   const hasAmsTray = _allTrays.some((t) => !t.external);
   const trays = hasAmsTray ? _allTrays.filter((t) => !t.external) : _allTrays;
+  // v169 槽位评分器（特征回归底层，shadow 默认）：对过硬闸的候选槽跑一次评分——
+  // 结果随台账 basis 落档供对拍，shadow 模式下**不影响选槽结果**（现行 autoMapEntry
+  // 规则不动）；active 模式（TRAY_SCORER_MODE=active）由曼波裁决后另行接线。
+  let shadowScore = null;
+  try {
+    const trayScorer = require('../trayScorer');
+    const firstNeed = filaments && filaments[0] && filaments[0].type ? filaments[0].type : (task && task.materialType) || null;
+    if (firstNeed) {
+      const slotStats = (() => { try { return require('../machineLearning').slotStatsFromRecords(require('../reservationStore').list(), printer.name); } catch { return {}; } })();
+      shadowScore = trayScorer.score({ materialType: firstNeed, color: task && task.color }, trays, slotStats);
+    }
+  } catch { /* 评分旁路——绝不影响映射主链 */ }
   // v97 用户指定色（仅 hex 通道；色名不参与直通映射）——对首条用料生效，多色件其余随文件
   const userHex = parseHexColor(task && task.color);
   const colorNotes = [];
@@ -355,7 +367,13 @@ function buildAmsMapping(task, printer, fileMeta) {
     entries.push({ ams_id: 0, slot_id: 0 });
   }
   const amsMapping = entries.map((e) => (e.ams_id >= 254 ? e.ams_id : e.ams_id * 4 + e.slot_id));
-  return { amsMapping2: entries, amsMapping, colorNotes };
+  // v169：shadow 评分结果随帧返回（dispatcher 落台账时并入 basis；shadow 不改 entries）
+  return {
+    amsMapping2: entries,
+    amsMapping,
+    colorNotes,
+    shadowScore: shadowScore ? { scorer: shadowScore.scorer, mode: shadowScore.mode, basis: shadowScore.basis } : null,
+  };
 }
 
 // ============================================================
