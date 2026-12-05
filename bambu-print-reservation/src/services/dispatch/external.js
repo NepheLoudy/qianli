@@ -1,0 +1,169 @@
+/**
+ * dispatcher 外部占用域（D 线拆分第三步，2026-12-05）：
+ * 从 dispatcher.js 迁出的 4 个类方法——机端直打生命周期（_settleExternal 收尾置闸 /
+ * _sweepExternal 10 分钟对账：重启自愈补登记 + FAILED 挂态空转探测 + 过时闸清理）、
+ * 直打记录链（_logExternalJob JSONL 持久化）、失败/取消残板闸
+ * （_gateResidueAfterStop，v146 三态闭环）。
+ * installExternal 原型挂载（同 acceptance.js 模式）：方法体与原 dispatcher.js 逐字
+ * 对齐——仅迁移必需改动：类签名改 proto 赋值式、方法尾 } 改 };、内联 require 相对
+ * 路径 +1 层。this 语义不变（运行时指向 Dispatcher 实例），调用点零改动。
+ * 本域方法体只依赖 plaza/printerManager/path（直接 require），无主文件模块级
+ * 函数引用，无需 helpers 注入。
+ */
+const path = require('path');
+const printerManager = require('../../printer/manager');
+const plaza = require('../plaza');
+
+function installExternal(proto) {
+  /**
+   * v131：机端直打收尾（完成/异常/中断统一入口）——置取件闸（板上件没走系统流程，
+   * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸走 TTL 自动放行
+   * 语义（external- 前缀非 manual-），确认取件/视觉判定/24h TTL 三通道可摘。
+   */
+  /**
+   * v146 失败/取消收尾挂闸（曼波裁决「失败/取消也走视觉模块」）：板上常有残件/半成品，
+   * 挂 external- 闸让机器对自动匹配不可见，清板后走发单触发验收板空自动放行。
+   * 与 completeTask 置闸的成功路径对称——成功/失败/取消三态闭环。
+   */
+  proto._gateResidueAfterStop = function (printer, task, reason) {
+    const fileShort = String(task.fileName || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w一-龥.-]/g, '') || 'job';
+    const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    // v165 gates 收敛：散装挂闸→原子 _gateSet（visualPending 孤儿清内建）
+    this._gateSet(printer.id, holdId);
+    this._logExternalJob(printer.name, task.fileName, `gate:${reason}`, task.startedAt);
+    console.log(`[分发] 🔎 ${printer.name} ${reason}收尾——板面可能残留半成品，取件闸挂上（清板后发单验收板空自动放行）`);
+    plaza.append({ event: '残板闸', title: `${printer.name} ${reason}——板面可能残留半成品已自动挂闸，请清板；清板后发单即自动验收放行` });
+    // 板上残件基准照（视觉判定数据源；失败残件也值得留档）
+    setImmediate(() => {
+      this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
+        if (r.ok) {
+          this._lastBaseSnaps.set(printer.id, r.path);
+          console.log(`[分发] 残板基准照已拍：${printer.name} → ${r.path}`);
+        } else {
+          this._lastBaseSnaps.delete(printer.id);
+          console.warn(`[分发] 残板基准照失败：${r.error}`);
+        }
+      }).catch((e) => console.warn('[分发] 残板基准照异常:', e.message));
+    });
+  };
+
+  proto._settleExternal = function (printer, external, how) {
+    this.externalBusy.delete(printer.id);
+    // v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：holdId 带文件短名
+    // （页面/日志可读）+ 收尾落 JSONL（plaza 在 PLAZA_ENABLED!=1 时静默，直打历史此前
+    // 完全无持久化痕迹——v131 前的直打更是零感知）
+    const fileShort = String(external.file || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w\u4e00-\u9fa5.-]/g, '') || 'job';
+    const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    // v165 gates 收敛：散装六行挂闸→原子 _gateSet（孤儿清+watchState 清内建）
+    this._gateSet(printer.id, holdId);
+    this._logExternalJob(printer.name, external.file, `finish:${how}`, external.at);
+    console.log(`[分发] 🔎 机端直打${how}：${printer.name}（${external.file || '未知文件'}）——板面待人工确认，取件闸自动挂上`);
+    // v157（曼波令「打完了开始轮询打印人取件」）：直打收尾播报升级为**点名催取**——
+    // 机端直打不知道打印人是谁（跳过了系统），但打完的时刻系统是知道的：群播明示
+    // 「谁打的请取件/其他人可代点确认」。闸侧三通道自动化全在（任何人点确认/视觉
+    // 判定板空/TTL 24h），这里补的是人的触达。
+    plaza.append({ event: '机端直打收尾', title: `📦 ${printer.name} 机端直打${how}「${external.file || '未知文件'}」——**打印人请尽快取件**（其他人看到也可在状态页代点确认）；板上有件时队列单不会开打` });
+    // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
+    setImmediate(() => {
+      this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {
+        if (r.ok) {
+          this._lastBaseSnaps.set(printer.id, r.path);
+          console.log(`[分发] 外部任务板面基准照已拍：${printer.name} → ${r.path}`);
+        } else {
+          this._lastBaseSnaps.delete(printer.id); // v145（审查 P2）：拍失败清旧照——防跨任务残留照冒充
+          console.warn(`[分发] 外部任务板面基准照失败：${r.error}`);
+        }
+      }).catch((e) => console.warn('[分发] 外部基准照异常:', e.message));
+    });
+    this.trigger('receipt-ack'); // 触发匹配：队列单选持闸机入队排队（v105 held 语义），闸摘自动开打
+  };
+
+  /**
+   * v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：机端直打生命周期
+   * JSONL 持久化——start（登记/对账补登记）/finish（收尾置闸，带用时）。append-only
+   * 与视觉样本同模式；PLAZA_ENABLED!=1 静默时的唯一持久痕迹。失败不阻塞主流程。
+   */
+  proto._logExternalJob = function (printerName, file, event, startedAt) {
+    try {
+      const fsMod = require('fs');
+      const dir = process.env.EXTERNAL_JOBS_FILE
+        ? require('path').dirname(process.env.EXTERNAL_JOBS_FILE)
+        : path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_external-jobs');
+      fsMod.mkdirSync(dir, { recursive: true });
+      const outFile = process.env.EXTERNAL_JOBS_FILE || path.join(dir, 'external-jobs.jsonl');
+      fsMod.appendFileSync(outFile, JSON.stringify({
+        ts: new Date().toISOString(),
+        printer: printerName,
+        file: file || null,
+        event, // start | finish:完成/异常结束/中断回空闲
+        startedAt: startedAt ? new Date(startedAt).toISOString() : null,
+        durationMin: startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 60000)) : null,
+      }) + '\n');
+    } catch { /* 记录失败不阻塞主流程 */ }
+  };
+
+  /**
+   * v131 外部占用对账（10 分钟节奏，与 TTL/存储/视觉待核同拍）：
+   * ①重启/漏报自愈：机端在打（status 打印中）但系统无单无闸无登记 → 补登记 externalBusy
+   * ②假 FAILED 空转探测（H2D 2026-11-22 实案：H2 固件挂态把 gcode_state 冻结在 FAILED
+   *   且对指令免疫，机端实际空闲——喷嘴 30°C/目标 0/进度 0。系统判「故障」令 v119 排队单
+   *   死锁等待一个永不来的恢复事件）：FAILED 粘滞 + 温度证据空闲 → 置板面保险闸
+   *   （fail-safe：板上若有残留由取件确认/视觉判定/TTL 兜底）+ 播报。空转标记记入
+   *   externalBusy 防止闸摘后重复置闸。
+   */
+  proto._sweepExternal = function (now = Date.now()) {
+    for (const st of printerManager.getApiStates()) {
+      if (!st.autoDispatch) continue;
+      const pid = Number(st.id);
+      const status = String(st.status || '');
+      const failedStuck = status === '故障' && String(st.gcodeState || '').toUpperCase() === 'FAILED' && !st.stateStale;
+      // v131b（核查 P1）：failed-stuck 标记的状态出口——机端恢复健康（断电重启/人工清错，
+      // 状态不再 FAILED 粘滞）→ 洗标记让机器重新对选机可见（否则 matchPrinter 永久排除，
+      // 拆掉 v119「重启恢复后滞留自动开打」承诺，直到服务重启）。放闸过滤之前：
+      // failed-stuck 机器带着 external 闸，闸由 TTL/人工/视觉独立收尾，不挡标记出口
+      if (this.externalBusy.get(pid)?.event === 'failed-stuck' && !failedStuck) {
+        this.externalBusy.delete(pid);
+        console.log(`[分发] 🔎 ${st.name} FAILED 挂态已解除（现状态 ${status || st.gcodeState || '?'}）——空转标记洗掉，机器恢复对自动分发可见`);
+        continue;
+      }
+      // v146：持 external- 闸的机器进入打印工作态 = 旧闸过时（新打印覆盖板面）——
+      // 清闸（原 v140 逻辑在已退役的轮询里，挪到对账保住这条语义）
+      const staleHold = this.receiptHold.get(pid);
+      if (staleHold && String(staleHold).startsWith('external-')
+        && ['打印中', '准备中', '切片中', '暂停'].includes(status)) {
+        const out = this.releaseHold(pid);
+        plaza.append({ event: '过时闸清理', title: `${st.name} 开始新打印（${st.subtaskName || '未知文件'}）——上一单直打闸已过时自动清除` });
+        console.warn(`[分发] 🔁 ${st.name} 打印工作态——过时 external 闸 ${out.recordId} 清除（对账通道）`);
+      }
+      if (this.printing.has(pid) || this.receiptHold.has(pid)) continue;
+      if (status === '打印中') {
+        if (!this.externalBusy.has(pid)) {
+          const file = String(st.subtaskName || '').trim() || '未知文件';
+          this.externalBusy.set(pid, { at: now, file, event: 'reconciled' });
+          this._logExternalJob(st.name, file, 'start', now);
+          console.log(`[分发] 🔎 外部占用对账补登记：${st.name} 机端在打「${file}」（系统无在册单）——队列单自动排队`);
+          plaza.append({ event: '机端直打', title: `${st.name} 检测到机端直打「${file}」（非系统派单）——系统纳入监控，队列单自动排队` });
+        }
+        continue;
+      }
+      if (!failedStuck || this.externalBusy.get(pid)?.event === 'failed-stuck') continue;
+      const raw = (st.rawState && st.rawState.raw && st.rawState.raw.print) || {};
+      const nozzle = Number(raw.nozzle_temper) || 0;
+      const nozzleTarget = Number(raw.nozzle_target_temper) || 0;
+      const bedTarget = Number(raw.bed_target_temper) || 0;
+      const percent = Number(raw.mc_percent) || 0;
+      if (nozzle < 50 && nozzleTarget === 0 && bedTarget === 0 && percent === 0) {
+        // 挂态空转：机端物理空闲（温度证据）但状态冻结在 FAILED——置保险闸打破排队死锁
+        this.externalBusy.set(pid, { at: now, file: '', event: 'failed-stuck' });
+        this.receiptHold.set(pid, `external-${Date.now().toString(36)}`);
+        this.receiptHoldAt.set(pid, now);
+        this.persistState();
+        this.trigger('receipt-ack');
+        console.warn(`[分发] ⚠️ ${st.name} FAILED 挂态空转探测命中（喷嘴 ${nozzle}°C 无目标/进度 ${percent}%）——机端实际空闲，板面保险闸已挂（确认取件/视觉判定/TTL 兜底），队列恢复流动`);
+        plaza.append({ event: '挂态自愈', title: `${st.name} FAILED 挂态与机端实际不符（温度证据=空闲）——板面保险闸已挂，确认板面后队列继续` });
+      }
+    }
+  };
+}
+
+module.exports = { installExternal };

@@ -19,7 +19,8 @@ function findApiPrinter(id) {
 }
 
 // ---------- 切片预览缓存族（原 index.js 审批台切片预览批，2026-10-18 P0） ----------
-// 【dual-consumer：index.js 留守 slice-layers/slice-layer + routes/printers.js job-preview】
+// 【dual-consumer：routes/reservations.js（slice-layers/slice-layer）
+//  + routes/printers.js job-preview——D 线拆分第三步（2026-12-05）起 index.js 无消费点】
 // 解析切片产物内嵌 gcode（3mf 的 Metadata/plate_1.gcode / 闪铸单 .gcode），按 Z 层
 // 抽出挤出路徑供前端画截面视图；解析结果按文件 mtime+size 缓存（最多 6 份）。
 const slicePreviewCache = new Map();
@@ -172,8 +173,9 @@ function handleAutoDispatchFailure(reservation, err, tag = '') {
 }
 
 // 网格下发（3D 标注工房用）：模型文件 → 抽稀网格 JSON（≤12 万面，浏览器可渲染）
-/** 模型文件 → 3D 预览网格【dual-consumer：index.js 留守 /api/training/mesh
- *  + routes/reservations.js /:id/mesh】（训练标注工坊与审批台 Z 截面预览共用；超 80MB 由调用方拦截） */
+/** 模型文件 → 3D 预览网格【dual-consumer：routes/training.js /mesh
+ *  + routes/reservations.js /:id/mesh】（训练标注工坊与审批台 Z 截面预览共用；
+ *  超 80MB 由调用方拦截——D 线拆分第三步（2026-12-05）起 index.js 无消费点） */
 async function buildMeshPreview(fileBuffer, fileName) {
   const mf = require('../services/modelFeatures');
   let parsed;
@@ -210,8 +212,9 @@ async function buildMeshPreview(fileBuffer, fileName) {
   };
 }
 
-// 上传中间件【dual-consumer：index.js 留守（/api/print/*、/api/training/* 上传口）
-// + routes/reservations.js 提交口（POST /）——multer 实例/白名单/上限必须同源】
+// 上传中间件【dual-consumer：routes/print.js + routes/training.js 上传口
+// + routes/reservations.js 提交口（POST /）——multer 实例/白名单/上限必须同源；
+// D 线拆分第三步（2026-12-05）起 index.js 无上传端点，仅消费 findApiPrinter】
 // 模型/切片扩展名白名单（审查批：拒任意文件）。gcode 系=闪铸切片产物（2026-10-14
 // 双品牌批）：与 3mf 同走「审批直通」（参数已定，引擎不定档），分发时按品牌分流
 const MODEL_EXT_RE = /\.(stl|step|stp|3mf|obj|gcode|gx|g)$/i;
@@ -228,8 +231,16 @@ const upload = multer({
   limits: { fileSize: 200 * 1024 * 1024 }, // 模型/切片文件上限 200MB
 });
 
+// v121 抓手③：机×料时长校准系数（排队池 ETA 用机校准值）【dual-consumer：
+// routes/print.js（policy 窗口 dispatch.durationBias 字段）+ routes/dispatch.js
+// （queue 端点——原 index.js 两处同构 try/catch IIFE 于 D 线拆分第三步 2026-12-05
+// 收敛为单一实现）；dispatchLearning 失败降级 null，不阻塞窗口响应】
+function getDurationBias() {
+  try { return require('../services/dispatchLearning').durationBias(reservationStore.list()); } catch { return null; }
+}
+
 module.exports = {
   findApiPrinter, getSliceLayers, readGcodeFromRecord,
   slimReservation, assertCanManage, handleAutoDispatchFailure, buildMeshPreview,
-  upload,
+  upload, getDurationBias,
 };

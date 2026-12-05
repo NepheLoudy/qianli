@@ -171,33 +171,15 @@ function installAcceptance(proto, helpers = {}) {
 
 
 
-  /**
-   * 与门开判定（v128）：auto-pickup 闸且 visualClear AND manualRelease 双满足。
-   * manual-* 人工置闸永不由视觉自动放行（运维意图）。
-   */
-  proto._autoGateOpen = function (printerId) {
-    const gate = this.releaseGate.get(Number(printerId));
-    return Boolean(gate && gate.type === 'auto-pickup' && gate.visualClear && gate.manualRelease);
-  };
-
   /** 空板基准照存在性（自动判定前置条件） */
   proto._hasBaseline = function (printerName) {
     try { return require('../visualEvidence').hasBaseline(printerName); } catch { return false; }
   };
 
-  /**
-   * 与门开闸判定（v128）：visualClear AND manualRelease 双满足 → 摘闸放行 + 基准照自校准。
-   */
-  proto._maybeOpenGate = async function (printerId, gate) {
-    if (!(gate.visualClear && gate.manualRelease)) return false;
-    const printer = printerManager.getPrinterState(printerId) || { name: `printer=${printerId}` };
-    // v145/C5 原漏网点：与门路径缺轮询态清+迟到回码清——v165 迁移即修漏
-    this._gateClear(printerId);
-    this.trigger('receipt-ack');
-    console.log(`[分发] ✅ 与门开闸：${printer.name}（视觉板空 ${gate.visualDiffPct ?? '?'}% + 人工放行 ${gate.manualBy || ''}）——队列继续`);
-    plaza.append({ event: '取件放行', title: `${printer.name} 视觉确认板空+人工放行——队列自动继续` });
-    return true;
-  };
+  // v167 死链清理：v128「与门」（_autoGateOpen/_maybeOpenGate）退役——releaseGate 全仓零写入点
+  // （v134/v138 两代核查+v167 三代 grep 实锤），_autoGateOpen 恒假、_maybeOpenGate 零调用方。
+  // 取件闸放行职责由 sweepVisualPending / sweepExternalVisualWatch / resolveVisual /
+  // acknowledgeReceipt 承载（v134「程序自主放行」口径）。releaseGate Map 同批删除。
 
   /**
    * 视觉判定（v126 双开关的第二道开关）：reviewer 看两图对比后裁决。

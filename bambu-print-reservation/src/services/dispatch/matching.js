@@ -1,0 +1,454 @@
+/**
+ * dispatcher 选机域（D 线拆分第三步，2026-12-05）：从 dispatcher.js 迁出的 10 个类方法
+ * ——匹配主循环（match 串行串 queue×available / sortQueue 加急+FCFS / isTaskReady 冷却
+ * / findAnyMatch 跨队首穿透）、回执丢失对账（reconcileLostAck 幽灵在册互换）、选机判据
+ * （matchPrinter 指定即权威+品牌隔离+持闸排除 / amsCoversColors 多色覆盖 /
+ * findTray 精确+家族两档）、缺料播报（notifyMaterialMissing）、排队池手动操作
+ * （setQueueUrgent 置顶）。
+ * installMatching 原型挂载（同 acceptance.js 模式）：方法体逐字迁移、this 语义不变、
+ * 内联 require 相对路径 +1 层；announce/storeSafe/rgbToHex 是 dispatcher.js 的模块级
+ * 函数（require 不可达），经 helpers 注入不复制；pure.js 纯函数同目录直接 require。
+ */
+const config = require('../../config');
+const printerManager = require('../../printer/manager');
+const reservationStore = require('../reservationStore');
+const { isUnslicedFileName } = require('../../utils/fileTypes');
+const { brandForFileWithMeta, trayAllowed, trayPreferred, materialMatch, colorDistance, parseTaskColors } = require('./pure');
+
+function installMatching(proto, helpers = {}) {
+  const { announce, storeSafe, rgbToHex } = helpers;
+
+  /** 任务是否已过失败重试冷却期 */
+  proto.isTaskReady = function (task) {
+    return !task.nextMatchAt || task.nextMatchAt <= Date.now();
+  };
+
+  /** @returns {boolean} 本轮是否发生过分发动作（供 trigger 判断是否立即重跑） */
+  proto.match = async function (reason) {
+    let dispatched = false;
+    // 回执丢失对账（2026-10-16 R-008 真单实况）：分发时 project_file 回执超时被误判失败
+    // 回滚回队列，但机器实际已在打印本任务（subtask_name 匹配）——先补记为「打印中」移出
+    // 队列，防机器空闲后二次开打同一文件（自愈也适用于升级部署前遗留在队列的旧案）
+    if (this.reconcileLostAck()) dispatched = true;
+    while (this.queue.length > 0) {
+      // 分发中的打印机对自动匹配不可见（分钟级 await 链里 printing 登记在链尾才发生）
+      const available = printerManager.getAvailablePrinters().filter((p) => !this.dispatching.has(p.id) && !this.printing.has(p.id));
+      if (available.length === 0) break;
+
+      this.sortQueue();
+      const task = this.queue.find((t) => this.isTaskReady(t));
+      if (!task) break; // 全部任务都在重试冷却中
+
+      const result = this.matchPrinter(task, available);
+
+      if (!result) {
+        // v150（曼波问「A1mini 为什么还卡排队」实案）：持闸机候补语义——任务因目标机
+        // 挂取件闸被挡（非缺料/非忙）时触发一次板面验收：板空自动放行该单随即开打，
+        // 有件则提醒清板。v146 发单触发只在「发单被挡那一刻」跑一次，闸是那之后挂上的
+        // 单（如先审批后直打完成的序列）会错过触发——queue-sweep 每 60s 重试匹配，
+        // 在这里补触发（按 recordId 去重防刷）正好覆盖所有「排队中+持闸挡路」的组合
+        const holdEntry = [...this.receiptHold.entries()]
+          .find(([hpid, hrid]) => {
+            const hst = printerManager.getApiStates().find((x) => String(x.id) === String(hpid));
+            return hst && ['空闲', '已完成'].includes(String(hst.status || ''))
+              && !String(hrid).startsWith('manual-');
+          });
+        if (holdEntry) {
+          this._acceptanceOnDispatch(holdEntry[0], task.recordId).catch((err) =>
+            console.error('[视觉验收] 持闸候补触发失败:', err.message));
+        }
+        // 队首匹配不到：不阻塞后续任务，看看后面的任务有没有能匹配的
+        const alternate = this.findAnyMatch(available);
+        if (!alternate) {
+          this.notifyMaterialMissing();
+          break;
+        }
+        await this.dispatch(alternate.task, alternate.printer);
+        dispatched = true;
+        continue;
+      }
+      await this.dispatch(task, result);
+      dispatched = true;
+    }
+    return dispatched;
+  };
+
+  proto.sortQueue = function () {
+    this.queue.sort((a, b) => {
+      if (!!b.isUrgent !== !!a.isUrgent) return b.isUrgent ? 1 : -1; // 加急在前
+      return (a.enqueuedAt || 0) - (b.enqueuedAt || 0);               // 先来先服务
+    });
+    this.queue.forEach((t, i) => {
+      if (!t.enqueuedAt) t.enqueuedAt = Date.now() + i;
+    });
+  };
+
+  /**
+   * 队列任务 × 打印机实况对账（回执丢失自愈，2026-10-16 R-008 真单实况）：
+   * 「project_file 回执超时 → 回滚重排」时机器实际已开打——若某台机器**正在打印的
+   * 文件名（subtask_name）与本任务文件一致**，说明该任务其实已分发成功：补记「打印中」
+   * 并移出队列（否则机器空闲后队列重试会让同一文件二次开打）。
+   */
+  proto.reconcileLostAck = function () {
+    if (this.queue.length === 0) return false;
+    const printingStates = ['打印中', '准备中'];
+    const actives = printerManager.getApiStates().filter((p) => printingStates.includes(p.status));
+    if (actives.length === 0) return false;
+    let healed = false;
+    // v102 阶段1：幽灵在册互换（R20261108-002/-003 双幽灵实案）——开打 ack 超时被判失败
+    // 回滚（002），机端实际受理开打；随后另一单（003）分发成功占住 printing 池且机端没打
+    // 它——「该机已有在册任务」守卫挡住 002 的自愈补记，双幽灵互相锁死。此阶段摘掉
+    // 「机端实况 subtask 与在册任务不符、却与队列任务匹配」的强信号幽灵（回排队重新分发），
+    // 给真正的在打任务让路。无强信号（机端本地任务/续打）不动。
+    for (const p of actives) {
+      const held = this.printing.get(p.id);
+      if (!held) continue;
+      const heldName = String(held.fileName || '').trim();
+      const sub = String(p.subtaskName || '').trim();
+      if (!sub || !heldName || heldName === sub || heldName.includes(sub) || sub.includes(heldName)) continue;
+      const matching = [...this.queue].find((t) => {
+        const n = String(t.fileName || '').trim();
+        return n && !t.cancelled && (sub === n || sub.includes(n) || n.includes(sub));
+      });
+      if (!matching) continue; // 无队列任务与机端实况匹配：不动（保守）
+      console.warn(`[分发] 幽灵在册互换：${held.applicationNo || held.recordId} 在册但机端实况在打「${sub}」（匹配队列单 ${matching.recordId}）——在册单回排队，机端任务补记`);
+      this.printing.delete(p.id);
+      // v103（verifier P1 收口）：只写 DB=QUEUED 不回内存队列=引擎失踪（match 只扫
+      // this.queue，known 守卫还拦 reconcile 重入队）——必须推回队列「回队列重新分发」
+      // 才名副其实。enqueuedAt 重置=排队尾（幽灵重排不插队）；known 保留（防其他来源
+      // 重复 enqueue，match 循环不查 known）。同文件名多单边界：阶段 2 按队列序补记可能
+      // 短暂错配，下一轮本阶段互换收敛（极罕见场景）
+      held.enqueuedAt = Date.now();
+      this.queue.push(held);
+      storeSafe(() => reservationStore.updateStatus(held.recordId, config.status.QUEUED,
+        `幽灵在册摘除：机端实况在打「${sub}」非本单——回队列重新分发`), 'ghost-swap');
+      healed = true;
+    }
+    for (const task of [...this.queue]) {
+      const want = String(task.fileName || '').trim();
+      if (!want || task.cancelled) continue;
+      const hit = actives.find((p) => {
+        if (this.printing.has(p.id)) return false; // 该机已有在册任务：不能把队列任务顶替进去
+        const sub = String(p.subtaskName || '').trim();
+        return sub && (sub === want || sub.includes(want) || want.includes(sub));
+      });
+      if (!hit) continue;
+      if (this.printing.has(hit.id)) continue; // 双保险（find 与 set 之间无 await，此处仅防御性）
+      console.warn(`[分发] ${task.applicationNo || task.recordId} 回执丢失自愈：${hit.name} 正在打印同一文件「${hit.subtaskName}」——按已分发补记（打印中，移出队列）`);
+      this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
+      task.startedAt = task.startedAt || Date.now();
+      this.printing.set(hit.id, task);
+      printerManager.updateState(hit.id, { activeTask: task });
+      storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.PRINTING, `回执丢失补记：已在 ${hit.name} 打印`), 'lost-ack');
+      healed = true;
+    }
+    return healed;
+  };
+
+  /**
+   * 多色匹配（2026-10-05）：打印机 AMS 是否覆盖全部颜色——逐色找近似色槽、
+   * 各色不共槽，材料精确全过或家族全过两档。needMaterial 留空（材料反推场景）
+   * 材料维度放行、仅要求槽上有料（2026-10-07 修复：materialMatch 空串恒 false，
+   * 原实现会让「多色+材料留空」永远选不中机）
+   */
+  proto.amsCoversColors = function (printer, colors, needMaterial, trayOpts = {}) {
+    const m = String(needMaterial || '').trim().toUpperCase();
+    // v124 特种隔离：多色覆盖判定同样排除特种槽（显示料型是占位不可信）
+    let _special = [];
+    try { _special = require('../specialSlotsStore').get(printer.name); } catch { /* 无清单不隔离 */ }
+    const trays = (printer.ams || []).filter((t) => t.type && trayAllowed(t, trayOpts.exclude) && !_special.includes(t.slot));
+    for (const level of ['exact', 'family']) {
+      const used = new Set();
+      let ok = true;
+      for (const color of colors) {
+        const rgb = config.colorReference[color] || null;
+        const tray = trays.find((t) => {
+          if (used.has(t)) return false;
+          if (m && materialMatch(m, t.type) !== level) return false;
+          return !rgb || !t.colorHex || colorDistance(t.colorHex, rgbToHex(rgb)) <= config.dispatch.colorDistanceThreshold;
+        });
+        if (!tray) { ok = false; break; }
+        used.add(tray);
+      }
+      if (ok) return true;
+    }
+    return false;
+  };
+
+  /** 为单个任务选机：指定打印机 → 多色覆盖 → AMS 精确 → AMS 家族 */
+  proto.matchPrinter = function (task, available) {
+    // 双保险：只考虑真正空闲且支持自动分发的打印机（调用方列表未过滤时也不误选）；
+    // 静止的残留故障（FAILED 挂态，指令免疫）同空闲放行——2026-10-16 方案B
+    // （新任务开打自动顶掉残留；有在打痕迹的真故障仍拒绝）；
+    // 文件格式↔品牌隔离（2026-10-14 双品牌批）：拓竹 3mf 与闪铸 gcode 切片格式互不
+    // 兼容，跨品牌分发=打出废件，匹配层直接不可见
+    const candidates = (available || []).filter(
+      (p) => p.autoDispatch
+        && (['空闲', '已完成'].includes(p.status) || printerManager.canDispatchResidueFailed(p))
+        && brandForFileWithMeta(task.fileName, task.machineModel) === (printerManager.brandOf(p.model) || 'bambu')
+        // 取件闸硬条件：持闸机不可选（v128 与门 _autoGateOpen 因 releaseGate 零写入恒假，
+        // v167 死链清理后等价化简；manual-* 人工置闸同样不经视觉自动放行）
+        && !this.receiptHold.has(p.id)
+        && !this.storageHold.has(p.id)
+        // v131 外部占用：机端直打中（对账窗口内状态短暂空闲也不直打——防撞板）
+        && !this.externalBusy.has(Number(p.id))
+    );
+
+    // 切片直通件不做自动分发（2026-10-28 曼波令「自动分发只对纯 step 有效」）：切片文件
+    // 内嵌机型锁死切片 profile，品牌级自动匹配会让 A1 mini 的件落到 X1C（机端 preset
+    // 不匹配/打废）——无指定即滞留提示，等审批补指定；模型直投单（STEP/STL，分发时刻
+    // 现场切片）才真正具备自动匹配资格
+    if (!task.assignedPrinter && !isUnslicedFileName(task.fileName || '')) {
+      const nowSilent = Date.now();
+      if (!task._noAutoSliceLoggedAt || nowSilent - task._noAutoSliceLoggedAt > 10 * 60 * 1000) {
+        task._noAutoSliceLoggedAt = nowSilent;
+        console.warn(`[分发] ${task.applicationNo || task.recordId} 切片直通件未指定打印机——不自动分发（内嵌机型锁定切片 profile，自动匹配仅对模型直投有效），等待审批指定同型号机`);
+      }
+      return null;
+    }
+
+    // 1. 指定打印机（**指定即权威**，2026-10-16 曼波真机反馈「选 A5P 却被分发到 X1C」）：
+    //    指定的机器不在候选（品牌不符/忙/失联）时**滞留等待人工**，绝不静默改派他机——
+    //    此前 fallthrough 到自动匹配，把人的明确指定当空气
+    if (task.assignedPrinter) {
+      const named = candidates.find((p) => p.name === task.assignedPrinter);
+      if (!named && this.receiptHold.has((printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter) || {}).id)) {
+        // v99 排队池语义：指定机在「等取件回执」态 = 本单排队等待（非故障滞留）——
+        // 闸摘（确认取件/TTL 自动放行）后下一轮匹配自动开打。日志节流同滞留口径
+        const now = Date.now();
+        if (!task._holdWaitLoggedAt || now - task._holdWaitLoggedAt > 10 * 60 * 1000) {
+          task._holdWaitLoggedAt = now;
+          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」等待取件回执放行——本单排队中，闸摘后自动开打`);
+          // v162（曼波令「加一个状态量叫视觉模块工作中」）：排队单轨迹落可见状态——
+          // 用户看得到「在等视觉确认」而不是以为系统卡死；节流 10min 与日志口径一致
+          // v163 轮3（A 线 P2-1）：末条同文案不追加——10min 节流窗内每轮都 append 新条
+          // 会把关键历史顶出 HISTORY_CAP（持闸 24h ≈144 条同文案刷屏）
+          try {
+            if (reservationStore.get(task.recordId)) {
+              const rec = reservationStore.get(task.recordId);
+              const lastNote = Array.isArray(rec.history) && rec.history.length ? String(rec.history[rec.history.length - 1].note || '') : '';
+              const noteTxt = `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`;
+              if (!lastNote.includes('视觉模块工作中') || lastNote !== noteTxt) {
+                storeSafe(() => reservationStore.appendHistory(task.recordId, noteTxt), 'visual-working');
+              }
+            }
+          } catch { /* external/镜像单跳过 */ }
+        }
+        // v146（曼波裁决「下一个人发单时才触发视觉验收」）：发单被闸挡住即触发一次板面
+        // 验收（板空自动放行本单随即开打；有件提醒取件）——机器不知道用户何时取件，
+        // 主动轮询已退役，发单是取件后最自然的验收时机
+        this._acceptanceOnDispatch((printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter) || {}).id, task.recordId).catch((err) =>
+          console.error('[视觉验收] 发单触发失败:', err.message));
+        return null;
+      }
+      // v113/v119 忙机排队语义：指定机「打印中」或「FAILED 挂态（待重启）」= 本单排队
+      // 等待恢复（非故障滞留）——释放/重启后下一轮匹配自动开打。日志节流同滞留口径
+      // v152（003 实案）：**FAILED 挂态分两种**——静止残留（无在打痕迹）按 2026-10-16
+      // 方案 B「同空闲放行」（canDispatchResidueFailed），新任务开打自动顶掉残留；只有
+      // 有在打痕迹的真故障才排队等恢复。此前一刀切排队 → 挂闸机摘闸后停在 FAILED 状态，
+      // 排队单死等一个不会来的「重启恢复」（003 实案：辛弘毅取消后固件不清状态）
+      const namedState = printerManager.getApiStates().find((p) => p.name === task.assignedPrinter) || {};
+      const busyWaiting = namedState.status === '打印中'
+        || (namedState.status === '故障' && String(namedState.gcodeState || '').toUpperCase() === 'FAILED'
+          && !printerManager.canDispatchResidueFailed(namedState));
+      if (!named && busyWaiting) {
+        const now = Date.now();
+        if (!task._busyWaitLoggedAt || now - task._busyWaitLoggedAt > 10 * 60 * 1000) {
+          task._busyWaitLoggedAt = now;
+          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${namedState.status === '打印中' ? '打印中——本单排队等待释放后自动开打' : 'FAILED 挂态——本单排队等待重启恢复后自动开打'}`);
+        }
+        return null;
+      }
+      if (!named) {
+        // 日志节流（2026-10-16）：滞留单每 60s 兜底扫描都会走到这里，逐轮刷屏淹没真错误——
+        // 同一任务 10 分钟内只记一次
+        const now = Date.now();
+        if (!task._prefUnavailLoggedAt || now - task._prefUnavailLoggedAt > 10 * 60 * 1000) {
+          task._prefUnavailLoggedAt = now;
+          console.warn(`[分发] ${task.applicationNo || task.recordId} 指定打印机「${task.assignedPrinter}」当前不可用（品牌不符/忙/失联）——滞留等待人工，不改派`);
+          // v159d 失联检测：指定机 stateStale（长时间无报文）——上一次已知状态供文案
+          const staleP = printerManager.getApiStates().find((p) => p.name === task.assignedPrinter);
+          const named0_stale = Boolean(staleP && staleP.stateStale);
+          const staleFailNote = staleP ? `${staleP.status}${staleP.gcodeState ? '/' + staleP.gcodeState : ''}` : '';
+          if (named0_stale) {
+            console.warn(`[分发] ⚠️ ${task.assignedPrinter} 失联（stateStale，最后状态 ${staleFailNote}）——${task.applicationNo || task.recordId} 滞留，需现场查机`);
+          }
+          // 受控改派提示（2026-10-27 曼波令）：模型直投单（STEP/STL）分发时刻才现场切片，
+          // 物理上可在同品牌空闲机间改派——把「可改派到谁」播报出来（30 分钟节流），
+          // 一键改派走 POST /api/dispatch/manual；3mf/gcode 直通件机型锁定，无此选项
+          if (!/\.(3mf|gcode|gx|g)$/i.test(task.fileName || '')
+            && (!task._reassignHintAt || Date.now() - task._reassignHintAt > 30 * 60 * 1000)) {
+            const alt = candidates.filter((p) => p.name !== task.assignedPrinter);
+            if (alt.length) {
+              task._reassignHintAt = Date.now();
+              announce(
+                `改派建议 ${task.recordId}`,
+                require('../../feishu/bot').buildTextCard(
+                  `📋 ${task.applicationNo} 指定的 ${task.assignedPrinter} 暂不可用（忙/失联）。该单是模型直投（分发时现场切片，机型可换）：${alt.map((p) => p.name).join('、')} 空闲且兼容——可在主页该单上点「改派」一键换机。3mf 直通件无此选项，仍滞留等待。`
+                ),
+                (err) => console.error('[分发] 改派建议播报失败:', err.message)
+              );
+            }
+          }
+          // v159d（X1C 2026-12-02 实案：FAILED 后整机失联，重排单卡 26h 无人知晓需重启）：
+          // 指定机**失联**（stateStale）时滞留单主动 DM 申请人+群播——不是所有滞留都
+          // 静默等。忙机/闸等会自然恢复无需打扰；失联=需要人来现场，不说没人知道。
+          // 1 小时节流（与改派建议同量级）。
+          if (named0_stale && (!task._staleHintAt || Date.now() - task._staleHintAt > 60 * 60 * 1000)) {
+            task._staleHintAt = Date.now();
+            const staleMsg = `📡 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 已失联（长时间无状态报文${staleFailNote ? `，最后状态：${staleFailNote}` : ''}）——该单滞留等待中。可能需要现场查看机器（死机/断网需重启恢复）；管理员可在主页对该单操作或等待机器恢复后自动继续。`;
+            announce(
+              `机器失联提醒 ${task.recordId}`,
+              require('../../feishu/bot').buildTextCard(staleMsg),
+              (err) => console.error('[分发] 失联提醒播报失败:', err.message)
+            );
+            if (task.recordId && task.submittedBy) {
+              require('../reservation').notifyApplicantDm(task.recordId,
+                `📡 你的打印单（${(task.fileName || '').slice(0, 30)}）滞留：指定打印机 ${task.assignedPrinter} 已失联${staleFailNote ? `（${staleFailNote}）` : ''}——需要现场查看/重启机器后自动继续，或联系管理员改派`);
+            }
+          }
+        }
+        return null;
+      }
+      // 审批分发指定（2026-10-16）：审批人指定的槽位在分发时刻仍须实装——
+      // 换料/抽走导致槽位不可用时滞留等人工（不静默换槽，尊重审批指定）。
+      // 多耗材批：prefTrays 逐条检查非空条目（留自动的条目无需检查）
+      const prefSlotEntries = Array.isArray(task.prefTrays)
+        ? task.prefTrays.map((t, i) => [i, t]).filter(([, t]) => t && t.slot)
+        : (task.prefTray && task.prefTray.slot ? [[0, task.prefTray]] : []);
+      for (const [fi, pt] of prefSlotEntries) {
+        const tray = (named.ams || []).find((t) => t.slot === pt.slot && t.type);
+        if (!tray) {
+          console.warn(`[分发] ${task.applicationNo} 审批指定槽位「${pt.slot}」在 ${named.name} 已不可用——滞留等待人工处理`);
+          return null;
+        }
+        // v124 特种槽豁免（本条先于料型核对）：槽被标特种隔离=AMS 未录入特种料、显示
+        // 料型是机端占位（假料型）——提单「特种耗材开关」手动指到隔离槽=申请人明确
+        // 声明要用这卷料，料型核对跳过（否则 R20261120-001 实案：PLA 件指特种槽被判
+        // 「PETG≠PLA」永久滞留）。审批人指定普通槽照旧核对
+        let _isSpecialSlot = false;
+        try { _isSpecialSlot = require('../specialSlotsStore').isSpecial(named.name, pt.slot); } catch { /* 无清单 */ }
+        if (_isSpecialSlot) continue;
+        // 槽内料型核对（2026-10-27 曼波令「按实际填充材料改判」）：审批后人把槽里的
+        // PLA 换成 PETG 也能打下去的历史缺口——文件逐条用料优先、提单声明材料兜底，
+        // 类型对不上（exact/family 均不匹配）即滞留播报，不打废件；旧文件/模型直投
+        // 解析不出用料时退回「槽位在即可」不阻塞
+        const wantType = (Array.isArray(task.filaments) && task.filaments[fi] && task.filaments[fi].type)
+          || task.materialType;
+        if (wantType && materialMatch(wantType, tray.type) === false) {
+          // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：审批指定槽料型
+          // 与文件用料不符=确定性拒收——不再滞留等人工换料，按取消收尾（v146 同款
+          // 残件闸语义：换料后重新提交，闸随板面干净自动放行）
+          // v163 轮3（C 线 C2 P0）：拒收必须出队——原实现只 fire 收尾不清队列，任务
+          // 成永生僵尸（queue-sweep 每 60s 重复收尾：DM+终止卡+残件闸+状态机报错刷
+          // 日志）；用户取消走终态短路径跳过 dequeue=无通道能移出引擎，持久化重启也
+          // 杀不死。补：出队+幂等标记（同轮 match/findAnyMatch 双扫防双 fire）
+          if (task._rejectionNoted) return null; // 已拒收过——防同轮双扫/跨轮重复收尾
+          task._rejectionNoted = true;
+          console.warn(`[分发] ${task.applicationNo} 指定槽位「${pt.slot}」在 ${named.name} 现为 ${tray.type}，与文件用料「${wantType}」不符——拒收（材料不匹配，已出队）`);
+          this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
+          this.givenUp.delete(task.recordId);
+          this.persistState();
+          this.humanTerminateTask(task, named, {
+            noteText: `❌ 材料不匹配拒收：审批指定槽 ${pt.slot} 现为 ${tray.type}，与文件用料「${wantType}」不符（CF 与基材互斥）——系统直接拒收不滞留`,
+            dmText: `❌ 你的打印单被系统拒收：指定槽位（${pt.slot}）内材料为 ${tray.type}，与文件要求的「${wantType}」不匹配——碳纤维增强（CF）与普通基材参数互斥不能混用。请确认机端装料后重新提交（提交口会实时初审料位）`,
+            gateReason: `材料不匹配拒收：${String(wantType).slice(0, 30)}`,
+          }).catch((err) => console.error('[分发] 材料拒收收尾失败:', err.message));
+          return null;
+        }
+      }
+      return named;
+    }
+
+    const needMaterial = String(task.materialType || '').trim().toUpperCase();
+    const needColor = String(task.color || '').trim();
+    const colorRgb = config.colorReference[needColor] || null;
+    // 需求标签反推的材料约束（材料留空时生效的 exclude/prefer 随单下发）
+    const trayOpts = { exclude: task.materialExclude, prefer: task.materialPrefer };
+
+    // 2. 多色件（颜色栏含多个颜色）：要求所有颜色同机 AMS 可得
+    const colors = parseTaskColors(task);
+    if (colors.length > 1) {
+      for (const printer of candidates) {
+        if (this.amsCoversColors(printer, colors, needMaterial, trayOpts)) return printer;
+      }
+      return null;
+    }
+
+    // 3. AMS 精确材料匹配（+颜色近似）
+    for (const printer of candidates) {
+      const tray = this.findTray(printer, needMaterial, colorRgb, 'exact', trayOpts);
+      if (tray) return printer;
+    }
+    // 4. 家族匹配（PLA-CF/PLA-HF 等）
+    for (const printer of candidates) {
+      const tray = this.findTray(printer, needMaterial, colorRgb, 'family', trayOpts);
+      if (tray) return printer;
+    }
+    return null;
+  };
+
+  proto.findTray = function (printer, needMaterial, colorRgb, level, opts = {}) {
+    // 排除/优先（2026-10-05 材料反推）：exclude 槽直接不可见；需求为空时优先命 prefer 槽
+    const trays = (printer.ams || []).filter((t) => trayAllowed(t, opts.exclude));
+    if (!needMaterial) {
+      if (Array.isArray(opts.prefer) && opts.prefer.length > 0) {
+        const hit = trays.find((t) => t.type && trayPreferred(t, opts.prefer));
+        if (hit) return hit;
+      }
+      return trays.find((t) => t.type) || null;
+    }
+    for (const tray of trays) {
+      if (materialMatch(needMaterial, tray.type) !== level) continue;
+      if (!colorRgb || !tray.colorHex) return tray;
+      if (colorDistance(tray.colorHex, rgbToHex(colorRgb)) <= config.dispatch.colorDistanceThreshold) {
+        return tray;
+      }
+    }
+    return null;
+  };
+
+  /**
+   * 排队池手动操作（v125 曼波令「排队池手动操作功能」）：置顶/取消加急——
+   * urgent=true 加急置顶（isUrgent 驱动 sortQueue 排队首），false 恢复先来先服务。
+   * reviewer+ 端点消费（审批台排队池按钮）。
+   */
+  proto.setQueueUrgent = function (recordId, urgent) {
+    const task = this.queue.find((t) => t.recordId === recordId);
+    if (!task) throw new Error(`任务不在排队池中: ${recordId}`);
+    task.isUrgent = Boolean(urgent);
+    this.sortQueue();
+    this.persistState();
+    console.log(`[分发] 排队池置顶调整：${recordId} → ${urgent ? '加急置顶' : '常规序'}`);
+    this.trigger('queue-sweep');
+    const pos = this.queue.findIndex((t) => t.recordId === recordId);
+    return { recordId, urgent, position: pos + 1, queueLength: this.queue.length };
+  };
+
+  /** 遍历整个队列找任何一个能匹配的组合（避免队首缺料阻塞整条队列；冷却中的任务跳过） */
+  proto.findAnyMatch = function (available) {
+    for (const task of this.queue) {
+      if (!this.isTaskReady(task)) continue;
+      const printer = this.matchPrinter(task, available);
+      if (printer) return { task, printer };
+    }
+    return null;
+  };
+
+  proto.notifyMaterialMissing = function () {
+    const now = Date.now();
+    if (now - this.lastMaterialRemind < config.dispatch.materialRemindMinutes * 60 * 1000) return;
+    this.lastMaterialRemind = now;
+
+    const needs = this.queue
+      .slice(0, 5)
+      .map((t) => `${t.materialType || '任意材料'}×${t.color || '任意颜色'}（${t.applicationNo || t.fileName || t.recordId}）`)
+      .join('；');
+    announce('缺料提醒', require('../../feishu/bot').buildMaterialMissingCard(this.queue.length, needs), (err) =>
+      console.error('[分发] 缺料提醒播报失败:', err.message)
+    );
+    console.log(`[分发] ${this.queue.length} 个任务缺料等待: ${needs}`);
+  };
+}
+
+module.exports = { installMatching };

@@ -44,9 +44,10 @@ check('互打白名单组：组内放行、组外仍拒、默认空表=严格同
 });
 
 check('probe-model 端点与 fail-closed 链静态锚：路由/指纹/兼容组三处接线', () => {
-  // D 线拆分（2026-12-05 G 工位）：提交路由随 reservations 组迁入 routes/reservations.js
+  // D 线拆分第三步（2026-12-05）：提交路由随 reservations 组读 routes/reservations.js，
+  // probe-model 端点随 print 组迁入 routes/print.js（index.js 已无直注册）
   const idx = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
-  assert.ok(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8').includes('/api/print/probe-model'), 'probe-model 探测端点必须存在（留守 index.js）');
+  assert.ok(fs.readFileSync(path.join(__dirname, '../src/routes/print.js'), 'utf8').includes("router.post('/probe-model'"), 'probe-model 探测端点必须存在（routes/print.js）');
   assert.ok(idx.includes('modelCompatible(probeModel, pr.model, config.machineCompatGroups)'), '提交路由机型锁定必须接兼容组');
   assert.ok(idx.includes('probeModel && isSlicedFinal'), 'v98 修复：机型锁死必须只咬切片直通件（工程件交审批链）');
   assert.ok(!idx.includes('isUnslicedFinal'), 'v98 修复：未声明变量 isUnslicedFinal 不得残留');
@@ -67,7 +68,7 @@ check('纯 gcode 封死（2026-11-06 曼波令终裁）：提交/probe/复刻三
   // D 线拆分（2026-12-05 G 工位）：提交口随 reservations 组迁入 routes/reservations.js
   const idx = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
   assert.ok(idx.includes('不再接受纯 .gcode 文件'), '提交口必须拒收纯 gcode');
-  assert.ok(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8').includes('不再接受纯 .gcode——请在切片软件'), 'probe-model 必须拒收纯 gcode（留守 index.js）');
+  assert.ok(fs.readFileSync(path.join(__dirname, '../src/routes/print.js'), 'utf8').includes('不再接受纯 .gcode——请在切片软件'), 'probe-model 必须拒收纯 gcode（routes/print.js）');
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('系统已不再支持该格式'), '复刻链必须拒纯 gcode 存量单');
   const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');

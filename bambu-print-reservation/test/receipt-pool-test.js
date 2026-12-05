@@ -93,19 +93,16 @@ check('恢复兼容：旧档无 receiptHoldAt 键 → 闸按现在起算（不�
 check('v130 两段化：确认=fail-closed 闸保持（无基准照不冒险放行）+ 取件码直摘', async () => {
   dispatcher.receiptHold.set(96, 'R-TEST-ACK');
   dispatcher.receiptHoldAt.set(96, Date.now());
-  dispatcher.releaseGate.set(96, { recordId: 'R-TEST-ACK', type: 'auto-pickup', visualClear: false, manualRelease: false, updatedAt: Date.now() });
   const r1 = await dispatcher.acknowledgeReceipt('R-TEST-ACK'); // 测试环境无摄像头凭证 → 拍照失败 fail-closed
   assert.strictEqual(r1.held, true, '确认被受理');
   assert.strictEqual(r1.queueResumed, false, '视觉不完备绝不放行（v130 fail-closed）');
   assert.strictEqual(r1.visualPending, true, '进视觉待核');
   assert.ok(dispatcher.receiptHold.has(96), '闸保持（等 reviewer 裁决）');
   assert.ok(dispatcher.visualPending.has('R-TEST-ACK'), 'visualPending 有待核条目');
-  assert.ok(dispatcher.releaseGate.has(96), '与门闸同步保持');
   const r2 = await dispatcher.acknowledgeReceipt('R-TEST-ACK', { skipVisual: true }); // 取件码强确认通道直摘+清待核
   assert.strictEqual(r2.held, true, '取件码强确认直摘成功');
   assert.strictEqual(r2.queueResumed, true, '直摘=队列继续');
   assert.ok(!dispatcher.receiptHold.has(96), '取件码直摘闸清');
-  assert.ok(!dispatcher.releaseGate.has(96), '与门残留清除');
   assert.ok(!dispatcher.visualPending.has('R-TEST-ACK'), '直摘时待核条目同步清理');
 });
 
@@ -221,9 +218,13 @@ check('v123 回归锚（审查 P0）：calibratedEta 必须有定义——排队
   const approve = fs.readFileSync(path.join(__dirname, '../public/approve.html'), 'utf8');
   assert.ok(/const calibratedEta = \(printerName, mins\)/.test(approve), 'calibratedEta 函数定义必须存在（v121 遗漏实案）');
   assert.ok(approve.includes('calibratedEta(target, pr.remainingMinutes)'), '调用点必须接函数');
-  // durationBias 透出锚
-  const idx = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
-  assert.ok(idx.includes("require('./services/dispatchLearning').durationBias"), 'queue 端点必须透出校准系数');
+  // durationBias 透出锚（D 线拆分第三步 2026-12-05：queue 端点随 dispatch 组迁入
+  // routes/dispatch.js，计算收敛到 routes/shared.js 的 getDurationBias——与 print 组
+  // policy 窗口共用同一份，原「index.js 内联 IIFE」锚随搬家改读两个真实载体）
+  const dispatchRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/dispatch.js'), 'utf8');
+  const sharedRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/shared.js'), 'utf8');
+  assert.ok(dispatchRoutes.includes('durationBias: getDurationBias()'), 'queue 端点必须透出校准系数（routes/dispatch.js）');
+  assert.ok(sharedRoutes.includes("require('../services/dispatchLearning').durationBias"), '校准系数计算必须接 dispatchLearning（routes/shared.js）');
 });
 
 __chain.then(() => process.exit(failures > 0 ? 1 : 0));

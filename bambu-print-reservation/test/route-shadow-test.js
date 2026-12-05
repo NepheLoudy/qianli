@@ -96,19 +96,44 @@ checks.push(check('组内纪律静态锚：字面路径全部在第一条 :id �
   assert.ok(src.includes('字面路径（available/history/ams-sync…）永远排在 :id 路由之前'), '文件头组内纪律注释必须保留');
 }));
 
-// ⑤ 挂载纪律静态锚：两组挂载行存在且相对序保持（reservations 在前、printers 在后、
-//    dispatch 端点殿后——D 线第二步（2026-12-05）reservations 组整体搬走后，锚语义从
-//    「reservations 端点之后」改为「reservations 挂载行之后」的等价断言）
-checks.push(check('挂载纪律静态锚：reservations 挂载行在 printers 之前、dispatch 端点之前', async () => {
+// ⑤ 挂载纪律静态锚：六组挂载行存在且相对序保持原端点注册序——D 线第三步
+//    （2026-12-05）auth/print/training/dispatch 四组整体搬走后，锚语义从「dispatch
+//    端点殿后」改为「dispatch 挂载行殿后」的等价断言；每行先过存在性检查（indexOf
+//    失配返回 -1、后续 < 比较会恒真——「碰巧通过」隐患，见 receipt-pool 先例）
+checks.push(check('挂载纪律静态锚：六组挂载行按原注册序 auth<print<training<reservations<printers<dispatch', async () => {
   const fs = require('fs');
   const idx = fs.readFileSync(require('path').join(__dirname, '../src/index.js'), 'utf8');
-  const mountRes = idx.indexOf("app.use('/api/reservations', require('./routes/reservations'))");
-  const mountPrinters = idx.indexOf("app.use('/api/printers', require('./routes/printers'))");
-  const firstDispatch = idx.indexOf("app.post('/api/dispatch/queue/:id/nudge'");
-  assert.ok(mountRes > 0, 'index.js 必须有 reservations 路由组挂载行');
-  assert.ok(mountPrinters > 0, 'index.js 必须有 printers 路由组挂载行');
+  const mountAt = (line) => {
+    const at = idx.indexOf(line);
+    assert.ok(at > 0, `index.js 必须有挂载行: ${line}`);
+    return at;
+  };
+  const mountAuth = mountAt("app.use('/api/auth', require('./routes/auth'))");
+  const mountPrint = mountAt("app.use('/api/print', require('./routes/print'))");
+  const mountTraining = mountAt("app.use('/api/training', require('./routes/training'))");
+  const mountRes = mountAt("app.use('/api/reservations', require('./routes/reservations'))");
+  const mountPrinters = mountAt("app.use('/api/printers', require('./routes/printers'))");
+  const mountDispatch = mountAt("app.use('/api/dispatch', require('./routes/dispatch'))");
+  assert.ok(mountAuth < mountPrint, 'auth 挂载必须在 print 之前（原端点注册序）');
+  assert.ok(mountPrint < mountTraining, 'print 挂载必须在 training 之前（原端点注册序）');
+  assert.ok(mountTraining < mountRes, 'training 挂载必须在 reservations 之前（原端点注册序）');
   assert.ok(mountRes < mountPrinters, 'reservations 挂载必须在 printers 之前（原端点注册序）');
-  assert.ok(firstDispatch > mountPrinters, '两组挂载必须在 dispatch 端点之前（原 :id 路由相对位置）');
+  assert.ok(mountPrinters < mountDispatch, 'printers 挂载必须在 dispatch 之前（原端点注册序）');
+  // 四组端点已整体搬走：index.js 不得残留任何直注册的组内端点（残留=搬家漏网）
+  assert.ok(!/app\.(get|post|put|delete)\('\/api\/(auth|print|training|dispatch)\//.test(idx),
+    'index.js 不得残留 /api/auth|print|training|dispatch 直注册端点（已全部走挂载）');
+}));
+
+// ⑥ 新组自检 IIFE 存在性锚：D 线第三步四新组必须各自带方法敏感自检（require 时
+//    抛错防线——自检被顺手删掉时本锚兜底）
+checks.push(check('新组自检 IIFE 存在性锚：auth/print/training/dispatch 四组各带方法敏感自检', async () => {
+  const fs = require('fs');
+  const pathMod = require('path');
+  for (const f of ['auth', 'print', 'training', 'dispatch']) {
+    const src = fs.readFileSync(pathMod.join(__dirname, `../src/routes/${f}.js`), 'utf8');
+    assert.ok(src.includes('assertLiteralBeforeParam'), `src/routes/${f}.js 必须带 assertLiteralBeforeParam 自检 IIFE`);
+    assert.ok(src.includes(`[${f} 路由组]`), `src/routes/${f}.js 自检报错必须带组名前缀`);
+  }
 }));
 
 server.listen(0, '127.0.0.1', () => {

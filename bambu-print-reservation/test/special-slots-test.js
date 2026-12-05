@@ -99,7 +99,10 @@ check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错拒收（v161b
 
 check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提单 prefTray 全链 + 观察台/预约台 UI', () => {
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  assert.ok(disp.includes("require('./specialSlotsStore')"), 'dispatcher 必须接特种隔离');
+  // D 线拆分第三步（2026-12-05）：多色判定/选机隔离随选机域搬 dispatch/matching.js——
+  // 隔离 require 锚随方法迁移改读新文件（内联 require 相对路径 +1 层）
+  const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
+  assert.ok(mch.includes("require('../specialSlotsStore')"), '选机域必须接特种隔离（matching.js）');
   // D 线拆分（2026-12-05）：buildLocalTask/autoMapEntry 抽到 dispatch/pure.js——
   // prefTray 透传与自动映射隔离锚随函数搬家；dispatcher.js 保留多色判定接线
   const pure = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');
@@ -108,7 +111,6 @@ check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('traySource = reservation.prefTray'), 'approve 链必须读单据预存（审批显式可覆盖）');
   assert.ok(resv.includes("_special.includes(t.slot)"), '初审料位覆盖必须排除特种槽');
-  const idx = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8');
   // D 线拆分（2026-12-05 G 工位）：special-slots 端点随 printers 路由组迁入 routes/printers.js
   const printersRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/printers.js'), 'utf8');
   assert.ok(printersRoutes.includes("router.get('/:id/special-slots'"), '设置/查询端点必须存在（routes/printers.js）');

@@ -232,7 +232,9 @@ Promise.all(pending).then(() => {
     const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'routes', 'reservations.js'), 'utf8');
     const routeIdx = indexSrc.indexOf("router.post('/:id/reprint'");
     assert.ok(routeIdx > 0, 'reprint 路由应存在');
-    const routeBody = indexSrc.slice(routeIdx, indexSrc.indexOf("router.post('/:id/cancel'"));
+    const cancelIdx = indexSrc.indexOf("router.post('/:id/cancel'");
+    assert.ok(cancelIdx > routeIdx, '锚文本存在且在 reprint 之后：cancel 路由（防 -1 让 routeBody 截断失真）');
+    const routeBody = indexSrc.slice(routeIdx, cancelIdx);
     assert.ok(/config\.dispatch\.autoDispatch/.test(routeBody), 'reprint 路由应判 autoDispatch 开关');
     assert.ok(/approveReservation\([\s\S]*?\{\s*auto:\s*true\s*\}/.test(routeBody), '自动通过必须传 { auto: true }（切片闸豁免+机型学习信号，v88 P0）');
     assert.ok(/setImmediate/.test(routeBody), '自动通过应 setImmediate 异步执行（响应不被审批链阻塞）');

@@ -177,14 +177,16 @@ check('加急任务排在普通任务前', () => {
 // ---------- v162 视觉模块工作中状态量（静态锚） ----------
 check('v162 静态锚：「视觉模块工作中」三处接线（验收启动/连判轮次/持闸排队）', () => {
   const fs = require('fs');
-  const src = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   // D 线拆分第二步（2026-12-05）：验收域 29 方法搬 dispatch/acceptance.js——
-  // 发单触发验收/cautious 轮次两处落点随方法迁移；持闸排队落点（matchPrinter）留在主文件
+  // 发单触发验收/cautious 轮次两处落点随方法迁移
+  // D 线拆分第三步（2026-12-05）：matchPrinter 随选机域搬 dispatch/matching.js——
+  // 持闸排队轨迹落点随方法迁移改读新文件
   const acc = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
-  assert.ok(src.includes('👁 视觉模块工作中'), '持闸排队轨迹必须留在 dispatcher.js（matchPrinter 排队分支）');
+  const mch = fs.readFileSync(require('path').join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
+  assert.ok(mch.includes('👁 视觉模块工作中'), '持闸排队轨迹必须随 matchPrinter 落在 matching.js（排队分支）');
   assert.ok(acc.includes('👁 视觉模块工作中'), '验收启动轨迹必须含状态量文案（acceptance.js）');
   assert.ok(
-    (src.match(/视觉模块工作中/g) || []).length
+    (mch.match(/视觉模块工作中/g) || []).length
       + (acc.match(/视觉模块工作中/g) || []).length >= 3,
     '三处落点（发单触发验收/cautious 轮次/持闸排队）都要在'
   );

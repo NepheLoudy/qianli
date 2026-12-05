@@ -43,7 +43,6 @@ dispatcher.queue = [
   { recordId: 'r2', applicationNo: '2026B', materialType: 'PETG', color: '黑', applicant: { name: '乙' } },
 ];
 dispatcher.printing = new Map([[1, { recordId: 'r3', applicationNo: '2026C', fileName: 'x.3mf', startedAt: 2000 }]]);
-dispatcher.completedCount = new Map([[1, 5]]);
 dispatcher.flushState();
 
 check('落盘文件已生成', () => assert.ok(fs.existsSync(STATE_FILE)));
@@ -62,7 +61,6 @@ check('恢复：打印中映射（printerId=1 → r3）', () => {
 check('恢复：known 含全部 recordId（含打印中）', () => {
   assert.ok(d2.known.has('r1') && d2.known.has('r2') && d2.known.has('r3'));
 });
-check('恢复：完成计数保留', () => assert.equal(d2.completedCount.get(1), 5));
 
 // ---------- 2. known 截尾（防无限增长） ----------
 d2.known = new Set(Array.from({ length: 3000 }, (_, i) => `old_${i}`));

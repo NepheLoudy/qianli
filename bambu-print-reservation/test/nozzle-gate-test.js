@@ -176,12 +176,12 @@ check('precheckSlicedSubmission：无内嵌机型初审跳过（老文件不误�
 });
 
 check('静态锚：三道闸接线（提交初审/选机过滤/审批硬校验）与前端红标', () => {
-  // D 线拆分（2026-12-05 G 工位）：提交链随 reservations 组迁入 routes/reservations.js，
-  // probe-model 留守 index.js——两条提交链锚读路由文件，probe 锚留守原文件
+  // D 线拆分第三步（2026-12-05）：提交链随 reservations 组读 routes/reservations.js，
+  // probe-model 随 print 组迁入 routes/print.js（index.js 已无直注册）
   const idx = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
   assert.ok(idx.includes('nozzleDiameters: extracted.nozzleDiameters'), '提交链 embeddedParams 必须带喷嘴口径');
   assert.ok(idx.includes('nozzleDiameters: embeddedParams.nozzleDiameters'), '提交初审必须传喷嘴口径');
-  assert.ok(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8').includes('nozzleDiameters: ext.nozzleDiameters'), 'probe-model 必须透出喷嘴口径（留守 index.js）');
+  assert.ok(fs.readFileSync(path.join(__dirname, '../src/routes/print.js'), 'utf8').includes('nozzleDiameters: ext.nozzleDiameters'), 'probe-model 必须透出喷嘴口径（routes/print.js）');
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('nozzlesCover(fileNozzles, installed)'), '审批链必须接喷嘴硬校验');
   assert.ok(resv.includes('nozzleDiameters: p.nozzleDiameters'), '学习选机候选必须带机端实装口径');
@@ -208,6 +208,7 @@ check('真件回归（可选）：曼波实单 45m52s 若在本地则提取 0.4/
 check('v101 回归锚：选机调用不得引用未定义变量（R20261108-001 实案——非严格模块裸变量=静默 ReferenceError）', () => {
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   const at = resv.indexOf('chooseMachineForSliced(');
+  assert.ok(at >= 0, '锚文本存在：chooseMachineForSliced 调用（防 indexOf=-1 空串让否定断言碰巧通过）');
   const seg = resv.slice(at, at + 1600);
   assert.ok(!/\(embeddedParams &&/.test(seg), '选机参数不得裸写 embeddedParams（必须 reservation.embeddedParams）');
   assert.ok(seg.includes('reservation.embeddedParams && reservation.embeddedParams.nozzleDiameters'), 'v101 修复必须就位');

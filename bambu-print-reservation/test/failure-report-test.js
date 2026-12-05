@@ -67,11 +67,22 @@ check('报告卡：标题带机器名、正文带原因与处置、发往 alert 
 check('静态锚：failTask 与熔断分支接线、人因终止不经群播', () => {
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   assert.ok(disp.includes('sendFailureReport('), '群播函数必须存在');
-  const failSeg = disp.slice(disp.indexOf('async failTask'), disp.indexOf('async failTask') + 1200);
+  // D 线拆分第三步（2026-12-05）：failTask/humanTerminateTask 随收尾域搬
+  // dispatch/settle.js——收尾链锚随方法迁移改读新文件（签名已 proto 赋值式）
+  const st = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/settle.js'), 'utf8');
+  const failAt = st.indexOf('proto.failTask');
+  assert.ok(failAt >= 0, '锚文本存在：settle.js proto.failTask（防 indexOf=-1 空串碰巧通过）');
+  const failSeg = st.slice(failAt, failAt + 1200);
   assert.ok(failSeg.includes('sendFailureReport('), 'failTask 必须接线群播');
-  const holdSeg = disp.slice(disp.indexOf('err.storageOffline'), disp.indexOf('err.storageOffline') + 1200);
+  const holdAt = disp.indexOf('err.storageOffline');
+  assert.ok(holdAt >= 0, '锚文本存在：dispatcher.js err.storageOffline 分支（防 indexOf=-1 空串碰巧通过）');
+  const holdSeg = disp.slice(holdAt, holdAt + 1200);
   assert.ok(holdSeg.includes('sendFailureReport('), '存储熔断分支必须接线群播');
-  const human = disp.slice(disp.indexOf('async humanTerminateTask'), disp.indexOf('async humanTerminateTask') + 1500);
+  const humanAt = st.indexOf('proto.humanTerminateTask');
+  assert.ok(humanAt >= 0, '锚文本存在：settle.js proto.humanTerminateTask（否定断言前必须锚存在）');
+  // 否定断言窗口取「到下一个方法定义」而非固定 1500 字符——方法体变长时固定窗口会把要查的调用截在窗外恒真
+  const humanEnd = st.indexOf('\n  proto.', humanAt + 10);
+  const human = st.slice(humanAt, humanEnd > 0 ? humanEnd : undefined);
   assert.ok(!human.includes('sendFailureReport('), '人因终止不得进群播（手动停的不喊群）');
   assert.ok(disp.includes('failureReportThrottle'), '节流表必须存在');
 });

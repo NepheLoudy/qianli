@@ -61,7 +61,10 @@ check('静态锚：熔断三件套（标记/过滤/解除）与播报 DM 接线'
   const client = fs.readFileSync(path.join(__dirname, '../src/printer/client.js'), 'utf8');
   assert.ok(client.includes('e.storageOffline = true'), 'client 层必须打 storageOffline 标记');
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-  assert.ok(disp.includes('!this.storageHold.has(p.id)'), 'matchPrinter 候选必须过滤熔断机器');
+  // D 线拆分第三步（2026-12-05）：matchPrinter 随选机域搬 dispatch/matching.js——
+  // 熔断过滤锚随方法迁移改读新文件
+  const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
+  assert.ok(mch.includes('!this.storageHold.has(p.id)'), 'matchPrinter 候选必须过滤熔断机器');
   assert.ok(disp.includes('if (err.storageOffline)'), '分发 catch 必须识别熔断标记');
   // D 线拆分第二步（2026-12-05）：解除巡检方法体搬 dispatch/acceptance.js——
   // dispatcher.js 保留定时器接线（start() receiptTtlTimer → this.sweepStorageHold()）
