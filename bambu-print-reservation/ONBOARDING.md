@@ -73,13 +73,25 @@ npm run push       # 不带参数！本仓 push.js 是纯 SFTP 直传（无 git 
 
 ```
 src/
-  index.js            ← 全部 HTTP 路由（2100+ 行）+ 启动/优雅退出/HTTPS mirror
+  index.js            ← 启动序列/优雅退出/HTTPS mirror/WS upgrade + 路由组挂载行（~410 行；路由本体在 routes/）
+  routes/             ← HTTP 路由组（v165-v167 拆分）：printers(33 端点)/reservations(21)/training(20)/
+                         dispatch/auth/print + shared.js 公共件（dual-consumer 单一来源）。每组尾部有
+                         方法敏感自检 IIFE（字面路径落在同方法 :id 路由之后即 require 抛错）；挂载序
+                         改动看 test/route-shadow-test.js；启动时序铁律见 index.js 头注释
   config.js           ← .env 读取与默认值
   auth.js             ← requireUser 中间件（cookie 会话 + X-API-Token 双通道）
   services/
     reservationStore.js  ← 预约记录 JSON 存储（唯一真相源）
     reservation.js       ← 预约业务（提交/审批/取消/复刻/样本入库）
-    dispatcher.js        ← 分发引擎：队列/匹配/上传/下发/重试/回执闸/放弃池（最大最复杂）
+    dispatcher.js        ← 分发引擎核心（~1250 行）：gates 三原子(_gateSet/_gateClear/_gateSnapshot)/
+                           start 定时器接线/bindPrinterEvents/dispatch+dispatchLocked(永不拆)/持久化
+      dispatch/pure.js       ← 纯函数层（22 导出零真机依赖：materialMatch/autoMapEntry/buildAmsMapping…）
+      dispatch/acceptance.js ← 验收+闸运维域（29 方法：取件确认/视觉判定/闸运维/拍照链/取件码/催办）
+      dispatch/settle.js     ← 收尾域（completeTask/failTask/humanTerminateTask/sweepStalePrinting）
+      dispatch/external.js   ← 外部占用域（_settleExternal/_sweepExternal/_gateResidueAfterStop）
+      dispatch/matching.js   ← 选机域（match/matchPrinter/findTray/amsCoversColors/reconcileLostAck）
+      ⚠ 类方法拆分=原型挂载模式（installXxx(proto, helpers)）：新方法按域进对应文件；主文件模块级
+        函数/常量（storeSafe/notifyUserDm 等）经 helpers 注入不复制；挂/摘闸一律走 gates 三方法
     autoSlice.js         ← 模型单自动切片（规则参数 → Orca CLI → 盘内排布 3mf）
     processRules.js      ← 工艺映射规则库（勾选/feat 条件 → 切片参数；白名单+校验+热改）
     taxonomy.js          ← 需求标签词汇表（9 组 24 字段 + 冲突规则）

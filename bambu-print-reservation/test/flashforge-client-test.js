@@ -287,6 +287,138 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
       .forEach((s) => assert.strictEqual(M[s], 'IDLE', s));
   });
 
+  // ============ v163 B 线机会③：8898 三命令（speed/fan/temp）桩回归 ============
+
+  await ok('setSpeed：超界钳位 + payload 形状 + 回读确认（printerCtl_cmd speed）', async () => {
+    mockFetch({ '/detail': { code: 0, detail: { ...DETAIL_INNER, printSpeedAdjust: 150 } }, '/control': { code: 0 } });
+    const c = new FlashforgeClient(PRINTER);
+    c.state = DETAIL; c.connected = true;
+    calls.length = 0;
+    const r = await c.setSpeed(200, { pollMs: 10, timeoutMs: 300 });
+    assert.strictEqual(r.sent, true);
+    assert.strictEqual(r.reflected, true, 'detail 回读 printSpeedAdjust=150 应判已体现');
+    assert.strictEqual(r.applied, 150, '请求 200 应钳位到 150（固件上限）');
+    assert.strictEqual(r.clamped, true, '钳位必须如实标注（不得静默按 150 假装没钳）');
+    const p = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p.cmd, 'printerCtl_cmd');
+    assert.strictEqual(p.args.speed, 150, '发出去的必须是钳位后的值');
+  });
+
+  await ok('setSpeed 回读不体现 → reflected:false + observed 最后观测值（202 的协议层地基）', async () => {
+    mockFetch({ '/detail': { code: 0, detail: { ...DETAIL_INNER, printSpeedAdjust: 100 } }, '/control': { code: 0 } });
+    const c = new FlashforgeClient(PRINTER);
+    c.state = DETAIL; c.connected = true;
+    const r = await c.setSpeed(130, { pollMs: 10, timeoutMs: 60 });
+    assert.strictEqual(r.sent, true);
+    assert.strictEqual(r.reflected, false, '机端停在 100 ≠ 目标 130，必须如实回 reflected:false');
+    assert.strictEqual(r.observed.printSpeedAdjust, 100, '最后观测值透出（真机核验用）');
+    assert.ok(/受理≠动作|未体现/.test(r.note), 'note 必须标注受理未确认语义');
+  });
+
+  await ok('setFanSpeed kind 归一：opts 占第二参默认 cooling；chamber 不带 coolingFan 键', async () => {
+    mockFetch({ '/detail': { code: 0, detail: { ...DETAIL_INNER, coolingFanSpeed: 80, chamberFanSpeed: 60 } }, '/control': { code: 0 } });
+    const c = new FlashforgeClient(PRINTER);
+    c.state = DETAIL; c.connected = true;
+    calls.length = 0;
+    // kind 省略：第二参直接是 opts 对象——不归一会把 opts 当 kind 拼成 '[object Object]' 拒单
+    const r1 = await c.setFanSpeed(80, { pollMs: 10, timeoutMs: 300 });
+    assert.strictEqual(r1.kind, 'cooling', 'kind 省略必须归一为 cooling');
+    assert.strictEqual(r1.percent, 80);
+    assert.strictEqual(r1.reflected, true, 'coolingFanSpeed=80 回读应确认');
+    const p1 = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p1.cmd, 'printerCtl_cmd');
+    assert.strictEqual(p1.args.coolingFan, 80);
+    assert.strictEqual(p1.args.chamberFan, undefined, 'cooling 档不得带 chamberFan 键（多带键会误关另一风扇）');
+    // chamber 档只带 chamberFan
+    calls.length = 0;
+    const r2 = await c.setFanSpeed(60, 'chamber', { pollMs: 10, timeoutMs: 300 });
+    assert.strictEqual(r2.reflected, true, 'chamberFanSpeed=60 回读应确认');
+    const p2 = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p2.args.chamberFan, 60);
+    assert.strictEqual(p2.args.coolingFan, undefined, 'chamber 档不得带 coolingFan 键');
+    // both 两键同值（大小写归一）
+    calls.length = 0;
+    await c.setFanSpeed(50, 'BOTH', { pollMs: 10, timeoutMs: 60 });
+    const p3 = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p3.args.coolingFan, 50);
+    assert.strictEqual(p3.args.chamberFan, 50);
+  });
+
+  await ok('setTemp：只发传入通道（0=关闭发 -100），回读确认 target', async () => {
+    mockFetch({ '/detail': { code: 0, detail: { ...DETAIL_INNER, rightTargetTemp: 220, platTargetTemp: 60 } }, '/control': { code: 0 } });
+    const c = new FlashforgeClient(PRINTER);
+    c.state = DETAIL; c.connected = true;
+    calls.length = 0;
+    const r = await c.setTemp(220, 60, { pollMs: 10, timeoutMs: 300 });
+    assert.strictEqual(r.reflected, true, 'rightTargetTemp=220 / platTargetTemp=60 回读应确认');
+    assert.deepStrictEqual(r.target, { nozzle: 220, bed: 60 });
+    const p = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p.cmd, 'temperatureCtl_cmd', '温度走 temperatureCtl_cmd（非 printerCtl_cmd）');
+    assert.strictEqual(p.args.rightNozzle, 220);
+    assert.strictEqual(p.args.platform, 60);
+    // 关闭喷嘴：0 → rightNozzle:-100；未传 bed 不带 platform 键（发 0 会误关热床）
+    calls.length = 0;
+    const r2 = await c.setTemp(0, null, { pollMs: 10, timeoutMs: 60 });
+    assert.deepStrictEqual(r2.target, { nozzle: 0, bed: null });
+    const p2 = JSON.parse(JSON.parse(calls.find((x) => x.path === '/control').opts.body).payload);
+    assert.strictEqual(p2.args.rightNozzle, -100, '0=关闭，协议值是 -100');
+    assert.strictEqual(p2.args.platform, undefined, '未传 bed 不得带 platform 键');
+    // 至少一项校验
+    await assert.rejects(() => c.setTemp(null, null, { pollMs: 10, timeoutMs: 10 }), /至少一个/);
+  });
+
+  await ok('静态锚：202 语义三端点 / 半死标接线 / 基准防呆 / 死链退役（v163 B 线工位）', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    const routes = read('src/routes/printers.js');
+    const managerSrc = read('src/printer/manager.js');
+    const clientSrc = read('src/printer/client.js');
+    const ffSrc = read('src/printer/flashforge.js');
+    const statusSrc = read('public/status.html');
+    // ① ff 三端点：reflected:false → HTTP 202（受理未确认不得当成功）各一处
+    assert.strictEqual((routes.match(/out\.reflected \? 200 : 202/g) || []).length, 3,
+      'ff 三端点必须各保留一处 out.reflected ? 200 : 202');
+    // ② P1-7 基准采集防呆：判定有件 409 拒采 + force 强制口
+    const base = routes.slice(routes.indexOf("router.post('/:id/empty-baseline'"));
+    assert.ok(base.includes('analyzeBedPlate'), '采集入库前必须先走视觉判定');
+    assert.ok(base.includes('板面判定有件——拒绝采集基准'), '判有件必须 409 拒采（脏基准=系统性撞板）');
+    assert.ok(base.includes('res.status(409)'), '防呆拒绝码必须是 409');
+    assert.ok(base.includes("f === true || f === 1 || f === '1'"), 'force 强制口必须兼容 true/1/\'1\' 三形态');
+    // ③ 半死标接线：manager 透出 + flashforge 成功轮询复位（不复位=徽标粘死）
+    assert.ok(managerSrc.includes('halfDead: Boolean(client && client.serviceHalfDead)'),
+      'manager.getApiStates 必须透出 halfDead（此前 flashforge.js 只写不读）');
+    assert.ok(/consecutiveErrors = 0;[\s\S]{0,220}?this\.serviceHalfDead = false/.test(ffSrc),
+      '轮询成功路径必须复位 serviceHalfDead（服务恢复徽标要能自动摘除）');
+    // ④ 死链退役锚：三层裸 gcode 死链 + sftpPut/ssh2 不复存在
+    assert.ok(!routes.includes("router.post('/:id/print'"), 'POST /:id/print 端点应已退役（零活调用方）');
+    assert.ok(!/\bstartPrintOnPrinter\s*\(/.test(managerSrc), "manager.startPrintOnPrinter 应已退役（函数与调用形态零残留；注释留痕提及函数名不计）");
+    assert.ok(!/\basync startPrint\(/.test(clientSrc), '拓竹 client.startPrint（第三层）应已退役');
+    assert.ok(!clientSrc.includes('sftpPut(') && !clientSrc.includes('sshClient'), 'sftpPut/sshClient 应已整体退役');
+    assert.ok(!clientSrc.includes("require('ssh2')"), 'ssh2 require 应已随之移除（依赖待 package.json 清理）');
+    // ⑤ status.html 前端接线锚
+    // 实现写法：fetch(`/api/printers/${id}/ff/${kind}`) 模板字符串 + ffSend 内三 kind 分派——锚按实现断言
+    assert.ok(statusSrc.includes('/api/printers/${id}/ff/${kind}'), '三命令前端必须接线（/ff/${kind} 模板 fetch）');
+    ['speed', 'fan', 'temp'].forEach((k) => assert.ok(statusSrc.includes("kind === '" + k + "'"), '三命令 kind 分派缺：' + k));
+    // ⑥ 打印态守卫（2026-12-05 空闲态真机实测：三命令 ACK 但全空转，A5P/C5P 双机一致）——
+    //    manager 层非 PRINTING/PAUSE 人话拒绝不发包；前端非打印态置灰不渲染控件
+    assert.ok(/\['PRINTING', 'PAUSE'\]\.includes\(gs\)/.test(managerSrc), 'manager 打印态守卫必须只放行 PRINTING/PAUSE');
+    assert.ok(managerSrc.includes('仅打印中可调'), 'manager 守卫必须人话说明「机端空闲态会受理但忽略」');
+    assert.ok(statusSrc.includes('仅打印中可调'), '前端非打印态必须置灰并提示仅打印中可调');
+    assert.ok(/const ffPrinting = \['PRINTING', 'PAUSE'\]\.includes\(/.test(statusSrc), '前端置灰口径必须与 manager 守卫一致（PRINTING/PAUSE）');
+    assert.ok(statusSrc.includes('已受理，机端尚未体现'), '202/reflected:false 中间态文案必须存在');
+    assert.ok(statusSrc.includes('已钳位到'), 'clamped:true 必须渲染钳位标注');
+    assert.ok(statusSrc.includes('视觉核对中'), 'P2-2 视觉核对中间态必须存在');
+    assert.ok(statusSrc.includes('疑似半死·建议断电重启'), '半死徽标必须存在');
+    // ⑥ P2-2 语义锚：visualPending 分支不得撒花
+    const qk = statusSrc.slice(statusSrc.indexOf('async function qkReceipt'));
+    const pend = qk.slice(qk.indexOf('if (data.visualPending)'), qk.indexOf('} else {', qk.indexOf('if (data.visualPending)')));
+    assert.ok(pend.length > 0, 'qkReceipt 必须处理 visualPending 两段化');
+    assert.ok(!pend.includes('confetti'), '视觉核对中间态不得撒花（受理≠放行）');
+    const done = qk.slice(qk.indexOf('} else {', qk.indexOf('if (data.visualPending)')));
+    assert.ok(done.includes('Viz.confetti'), '真放行（queueResumed）路径保留撒花');
+  });
+
   console.log(`\n闪铸客户端桩测试: ${passed} 项通过${process.exitCode ? '（有失败）' : ''}`);
   // 显式退出：require 链（bambu-link/ssh2 等）有常驻句柄，靠自然退出会挂住部署闸门
   process.exit(process.exitCode || 0);

@@ -100,7 +100,9 @@ const flush = () => new Promise((r) => setTimeout(r, 30)); // setImmediate 链�
     // 静默关闭态（等价窗口外）：monkey-patch settings 不可行（闭包捕获），
     // 用行为等价断言：reservation.js 必须以 gatePayload 返回值为闸（源码契约锚）
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'reservation.js'), 'utf8');
-    const fn = src.slice(src.indexOf('function notifyApplicantDm'));
+    const fnAt = src.indexOf('function notifyApplicantDm');
+    assert.ok(fnAt >= 0, '锚文本存在：notifyApplicantDm 定义（防 indexOf=-1 取到文件末字符）');
+    const fn = src.slice(fnAt);
     assert.ok(fn.includes("quietHours.gatePayload('dm-text'"), 'notifyApplicantDm 应以 dm-text 载荷过闸');
     assert.ok(/if \(quietHours\.gatePayload\([^)]+\)\) return;/.test(fn), '闸返回 true 时 return（积压补发），false 时直发');
   });

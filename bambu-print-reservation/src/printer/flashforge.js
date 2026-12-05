@@ -94,6 +94,7 @@ class FlashforgeClient {
     this.base = `http://${printerConfig.host}:8898`;
     this.auth = { serialNumber: printerConfig.serial || '', checkCode: printerConfig.accessCode || '' };
     this.consecutiveErrors = 0;
+    this.serviceHalfDead = false; // v129 半死指纹（terminated）——v163 B 线接线批起被 manager/观察台消费
   }
 
   // ---------- 生命周期（轮询驱动，connect 语义=开始轮询） ----------
@@ -144,6 +145,9 @@ class FlashforgeClient {
     try {
       data = await this.postJson('/detail', this.auth);
       this.consecutiveErrors = 0;
+      // v163 接线批：轮询成功即摘半死标——只写不清的话徽标会在服务恢复后粘死
+      // （原实现仅非 terminated 错误路径复位，成功路径漏了）
+      this.serviceHalfDead = false;
       if (!this.connected) {
         this.connected = true;
         console.log(`[闪铸] ${this.config.name} 已连接`);
@@ -451,6 +455,8 @@ class FlashforgeClient {
   /**
    * 打印速度倍率（printerCtl_cmd speed）：固件钳位 50-150，请求超界本地先钳并如实标注。
    * 回读 /detail.printSpeedAdjust（spdMag 的机端源字段，getPrintStatus 同源）。
+   * 真机实锤（2026-12-05 A5P/C5P）：空闲态 ACK 但空转——回读必 202，属正常；
+   * 幂等写（目标=当前值）恒 reflected；非打印态由 manager 守卫前置拦截。
    * @returns {{sent, reflected, applied, clamped, ack, observed?, note?}}
    */
   async setSpeed(mag, opts = {}) {

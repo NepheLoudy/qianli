@@ -160,6 +160,10 @@ function toast(msg) {
 // ---------- 单据快捷操作（v70 曼波令：回执/复刻/取消不用回主界面翻） ----------
 // 数据源同主界面 /api/reservations；操作按钮只对「我的单或 reviewer」显示（后端权限为准）
 let QUICK_ME = null;
+// v163 P2-2 取件确认两段化（与申请人页同款契约）：visualPending:true 的单进入
+// 「视觉核对中」中间态展示窗——35 分钟 TTL 对齐后端 30 分钟 sweep 重判节奏，
+// 过期后随 15s 刷新自然退场（不编造判定结果，只如实展示已知状态）
+const visualPendShown = new Map(); // recordId → 进入中间态的时刻（ms）
 async function loadQuickOps() {
   if (!QUICK_ME) {
     try { const r = await fetch('/api/auth/me'); QUICK_ME = r.ok ? await r.json() : null; } catch { QUICK_ME = null; }
@@ -172,8 +176,11 @@ async function loadQuickOps() {
     records = await res.json();
   } catch { return; } // 静默——下一轮再试
   const isReviewer = QUICK_ME.role === 'reviewer' || QUICK_ME.role === 'admin';
+  // 视觉核对中间态展示窗（P2-2）：回执已落但板面待视觉判定的单保持可见（黄色
+  // 「视觉核对中」徽标），TTL 内不随 15s 刷新消失——防「点了确认页面无反馈」
+  const vpAlive = (r) => visualPendShown.has(r.id) && Date.now() - visualPendShown.get(r.id) < 35 * 60 * 1000;
   const actionable = records.filter((r) =>
-    (r.status === '已完成' && !r.receipt)
+    (r.status === '已完成' && (!r.receipt || vpAlive(r)))
     || (['待审批', '排队中', '打印中'].includes(r.status) && (isReviewer || r.submittedBy === QUICK_ME.id)));
   actionable.sort((a, b) => {
     const rank = (r) => (r.status === '已完成' ? 0 : r.status === '打印中' ? 1 : r.status === '排队中' ? 2 : 3);
@@ -187,6 +194,7 @@ async function loadQuickOps() {
     const badge = { '已完成': 'var(--ok)', '打印中': 'var(--accent)', '排队中': 'var(--muted)', '待审批': 'var(--warn)' }[r.status] || 'var(--muted)';
     const ops = [];
     if (r.status === '已完成' && !r.receipt) ops.push(`<button class="ok" onclick="qkReceipt('${esc(r.id)}')">📦 确认取件</button>`);
+    else if (r.status === '已完成' && vpAlive(r)) ops.push(`<span class="qk-badge" style="color:var(--warn);border-color:var(--warn)" title="确认已受理——摄像头正在复核板面是否干净，判定完成自动放行（reviewer 也会在审批台复核；无需重复点确认）">👁 视觉核对中</span>`);
     if (mine || isReviewer) ops.push(`<button class="mini" onclick="qkReprint('${esc(r.id)}')">复刻</button>`);
     if (mine || isReviewer) ops.push(`<button class="mini ghost" onclick="qkCancel('${esc(r.id)}')">取消</button>`);
     // v155l：排队单带排因副行——「排队中」裸状态被误读成被打回（二连打同族误读源）
@@ -207,7 +215,19 @@ async function loadQuickOps() {
 async function qkReceipt(id) {
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/receipt`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
-  if (res && res.ok) { toast(`📦 已回执 #${id}${data.queueResumed ? '，队列继续' : ''}`); Viz.confetti(document.body); }
+  if (res && res.ok) {
+    if (data.visualPending) {
+      // P2-2 两段化：确认已受理但板面尚未确认干净（有件/灰区/拍照失败）——闸保持、
+      // 进视觉待核（30 分钟未判定自动重拍重判，reviewer 审批台两图裁决）：显示
+      // 「视觉核对中」中间态，不撒花（受理≠放行）；dedup 重复点击同走本口径
+      visualPendShown.set(id, Date.now());
+      toast(`👁 #${id} 已受理——板面视觉核对中，判定完成后自动放行（无需重复点确认）`);
+    } else {
+      visualPendShown.delete(id);
+      toast(`📦 已回执 #${id}${data.queueResumed ? '，队列继续' : ''}`);
+      Viz.confetti(document.body);
+    }
+  }
   else toast('❌ ' + (data.error || '回执失败'));
   loadQuickOps();
 }
@@ -604,6 +624,106 @@ function fanPct(v) {
   return Math.round((n <= 15 ? n / 15 : n / 255) * 100);
 }
 
+// ---------- 闪铸三命令直控区（v163 B 线机会③前端接线，2026-12-05）----------
+// 8898 /control 三命令（POST /api/printers/:id/ff/{speed,fan,temp}，reviewer+）——
+// 全部带「受理≠动作」回读验证（reflected），结果四态如实渲染：
+//   reflected:true（HTTP 200）→ 绿「已生效（回读值）」；
+//   reflected:false（HTTP 202）→ 黄「已受理，机端尚未体现」——绝不当成功撒花
+//     （灯控「受理≠动作」前车之鉴，与后端 202 语义对齐）；
+//   400/其它失败 → 红 error 文案；clamped:true → 附「已钳位到 N」。
+// 拓竹机不走本区（控制面板的档位/滑杆是拓竹链路）；非 reviewer 不渲染（controlPanelHtml 已拦）。
+const ffFanKind = new Map();      // printerId → 'cooling'|'chamber'（5s 重绘间保持选择）
+const ffResultCache = new Map();  // `${id}:${kind}` → {at, html, tone}（重绘后恢复最近一次结果）
+function ffTone(tone) { return tone === 'ok' ? 'var(--ok)' : tone === 'wait' ? 'var(--warn)' : 'var(--bad)'; }
+function ffResultHtml(id, kind) {
+  const hit = ffResultCache.get(`${id}:${kind}`);
+  const t = hit ? new Date(hit.at) : null;
+  const ts = t ? ` <span style="opacity:.55">（${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}）</span>` : '';
+  return `<div class="detail" id="ffRes${kind}${id}" style="margin:2px 0 6px;color:${ffTone(hit && hit.tone)}">${hit ? hit.html + ts : ''}</div>`;
+}
+function ffDirectSection(p) {
+  // 打印态守卫置灰（与 manager._flashforgeClient 同口径，2026-12-05 A5P/C5P 空闲态真机实测：
+  // 三命令机端全 ACK 但空转——速度/风扇/温度是打印过程参数，非打印态不渲染控件只给人话）
+  const ffPrinting = ['PRINTING', 'PAUSE'].includes(String(p.gcodeState || '').toUpperCase());
+  if (!ffPrinting) {
+    return `<div class="panel"><h4>🎛 闪铸直控（8898 带回读）</h4>
+      <div class="detail" style="color:var(--warn)">⏸ 仅打印中可调——机端空闲态会受理但忽略（打印过程参数），当前「${esc(p.status || p.gcodeState || '未知')}」</div></div>`;
+  }
+  const fanKind = ffFanKind.get(p.id) || 'cooling';
+  const kindBtn = (k, label) => `<button class="mini" style="${fanKind === k ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="ffFanKind.set(${p.id},'${k}');loadFleet(true)">${label}</button>`;
+  const spd = p.spdMag != null ? Math.min(150, Math.max(50, Math.round(p.spdMag))) : 100;
+  return `<div class="panel"><h4>🎛 闪铸直控（8898 带回读）</h4>
+    <div class="fanline ffline"><label>速度倍率</label>
+      <input type="range" min="50" max="150" step="5" value="${spd}" id="ffSpd${p.id}" oninput="$('ffSpdVal${p.id}').textContent=this.value+'%'">
+      <span class="fval" id="ffSpdVal${p.id}">${spd}%</span>
+      <span class="detail">机端现值 ${p.spdMag != null ? p.spdMag + '%' : '—'}</span>
+      <button class="mini ok" onclick="ffSend(${p.id},'speed')">下发</button></div>
+    ${ffResultHtml(p.id, 'speed')}
+    <div class="fanline ffline"><label>风扇</label>
+      ${kindBtn('cooling', '冷却')}${kindBtn('chamber', '腔')}
+      <input type="range" min="0" max="100" step="5" value="100" id="ffFan${p.id}" oninput="$('ffFanVal${p.id}').textContent=this.value+'%'">
+      <span class="fval" id="ffFanVal${p.id}">100%</span>
+      <button class="mini ok" onclick="ffSend(${p.id},'fan')">下发</button></div>
+    ${ffResultHtml(p.id, 'fan')}
+    <div class="tempRow ffline"><label>喷嘴 °C</label>
+      <input type="number" min="0" max="320" placeholder="不变" value="${p.nozzleTargetTemp > 0 ? p.nozzleTargetTemp : ''}" id="ffNz${p.id}" style="width:74px">
+      <label>热床 °C</label>
+      <input type="number" min="0" max="140" placeholder="不变" value="${p.bedTargetTemp > 0 ? p.bedTargetTemp : ''}" id="ffBd${p.id}" style="width:74px">
+      <button class="mini ok" onclick="ffSend(${p.id},'temp')">下发</button>
+      <span class="detail">0=关闭；留空=不变</span></div>
+    ${ffResultHtml(p.id, 'temp')}
+  </div>`;
+}
+async function ffSend(id, kind) {
+  let body = {};
+  if (kind === 'speed') body = { mag: Number($(`ffSpd${id}`).value) };
+  else if (kind === 'fan') body = { percent: Number($(`ffFan${id}`).value), kind: ffFanKind.get(id) || 'cooling' };
+  else if (kind === 'temp') {
+    const nz = $(`ffNz${id}`), bd = $(`ffBd${id}`);
+    const nozzle = nz && nz.value !== '' ? Number(nz.value) : undefined;
+    const bed = bd && bd.value !== '' ? Number(bd.value) : undefined;
+    if (nozzle == null && bed == null) return toast('喷嘴/热床至少填一个（0=关闭，留空=不变）');
+    if (nozzle != null) body.nozzle = nozzle;
+    if (bed != null) body.bed = bed;
+  }
+  let res;
+  try {
+    res = await fetch(`/api/printers/${id}/ff/${kind}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  } catch (err) {
+    return toast('❌ 网络错误：服务不可达（' + err.message + '）');
+  }
+  if (res.status === 401) { location.reload(); return; }
+  const data = await res.json().catch(() => ({}));
+  const render = (html, tone) => {
+    const text = html + ` <span style="opacity:.55">（${new Date().toTimeString().slice(0, 8)}）</span>`;
+    ffResultCache.set(`${id}:${kind}`, { at: Date.now(), html: text, tone });
+    const el = $(`ffRes${kind}${id}`);
+    if (el) { el.style.color = ffTone(tone); el.innerHTML = text; }
+  };
+  if (!res.ok) {
+    const msg = data.error || (res.status === 403 ? '权限不足' : '指令失败');
+    render(`❌ ${esc(msg)}`, 'bad');
+    return toast('❌ ' + msg);
+  }
+  // clamped=true → 请求超界被本地钳位（如实标注，不当成功隐瞒）
+  const clampNote = data.clamped && data.applied != null ? ` <b>已钳位到 ${data.applied}</b>` : '';
+  if (data.reflected) {
+    const val = kind === 'speed' ? `${data.applied}%`
+      : kind === 'fan' ? `${data.percent}%（${data.kind === 'chamber' ? '腔' : data.kind === 'both' ? '冷却+腔' : '冷却'}）`
+      : `喷嘴 ${data.target && data.target.nozzle != null ? data.target.nozzle + '°' : '—'} / 热床 ${data.target && data.target.bed != null ? data.target.bed + '°' : '—'}`;
+    render(`✅ 已生效（回读 ${esc(val)}）${clampNote}`, 'ok');
+    toast('✅ 闪铸指令已生效（机端回读确认）');
+  } else {
+    // HTTP 202：已受理但 /detail 回读未体现——固件可能空转，不当成功
+    const obs = data.observed ? '；机端回读 ' + Object.entries(data.observed).map(([k, v]) => `${k}=${v ?? '—'}`).join(' ') : '';
+    render(`🟡 已受理，机端尚未体现${clampNote}${esc(data.note ? '——' + data.note : '')}${esc(obs)}`, 'wait');
+    toast('🟡 已受理但机端状态未体现——固件可能空转，稍后重试或到打印机屏幕确认');
+  }
+  setTimeout(loadFleet, 1500); // 回读后刷新机队状态（spdMag/目标温度回流）
+}
+
 
 
 /**
@@ -632,7 +752,7 @@ function controlPanelHtml(p) {
     const ffClear = IS_ADMIN && ['已完成', '故障'].includes(p.status)
       ? `<div class="cmds"><button onclick="clearResidue(${p.id},${jsq(p.name)})">🧹 清屏弹窗（解锁控制；打印完成后屏幕弹窗会挡住灯/暂停）</button></div>`
       : '';
-    return quickBar + ffClear
+    return quickBar + ffClear + ffDirectSection(p)
       + '<div class="meta">闪铸机型：暂停/恢复/灯/停止；若点了没反应，先点清屏弹窗（或到打印机屏幕上点掉弹窗）</div>';
   }
 
@@ -1090,6 +1210,7 @@ function cardHtml(p) {
       <span class="badge ${p.brand === 'flashforge' ? 'brandB' : 'brandT'}">${p.brand === 'flashforge' ? '闪铸' : '拓竹'}</span>
       <span class="detail">${esc(p.model)} · ${esc(p.host)}</span>
       ${statusBadge(p)}
+      ${p.halfDead ? '<span class="staleTag" style="font-weight:600">💀 疑似半死·建议断电重启</span>' : ''}
       ${p.autoDispatch ? '' : '<span class="detail">⚙️ 人工机型</span>'}
     </div>
     ${camSection(p)}
@@ -1114,8 +1235,9 @@ async function loadFleet(force = false) {
   if (!force) {
     // 5s 重渲染跳过条件（v56 复查批收窄）：仅在拖风扇滑条/输 gcode 等连续输入时跳过——
     // 此前按「焦点在 .panel 内」一刀切，页签按钮也在面板内 → 点页签永远不刷新（全部失灵）
+    // v163：.ffline（闪铸直控区三行）同入守卫——速度/风扇滑杆与温度输入正在操作时不被重绘打断
     const ae = document.activeElement;
-    const inContinuousInput = ae && ae.tagName === 'INPUT' && ae.closest && ae.closest('.fanline,.gline');
+    const inContinuousInput = ae && ae.tagName === 'INPUT' && ae.closest && ae.closest('.fanline,.gline,.ffline');
     if (inContinuousInput) return;
     // MSE 会话守卫（2026-10-16）：jmuxer 持有 video 元素引用，卡片重绘会换掉 DOM 导致画面丢失——
     // MSE 观看期间跳过整绘（状态数字暂不刷新，断开画面即恢复；WebCodecs 路径不受影响）

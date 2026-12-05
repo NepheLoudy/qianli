@@ -1,5 +1,6 @@
 const { BambuLink } = require('bambu-link');
-const { Client: SSHClient } = require('ssh2');
+// v163 B 线退役：ssh2 已随 sftpPut 一并删除（SSH 22 真机全关、零活调用方，仅测试桩
+// 以实例覆写形式引用——覆写残留属性无害）；package.json 的 ssh2 依赖待运维择机移除
 const ftp = require('ftp');
 const { Client: FTPSClient } = require('basic-ftp');
 const tls = require('tls');
@@ -73,7 +74,7 @@ const BED_TYPE_TOKENS = {
 };
 
 // 文件传输超时：挂起的上传会把分发引擎的串行匹配段永久卡死
-const SFTP_TIMEOUT_MS = 120 * 1000;
+// （v163：SFTP_TIMEOUT_MS 已随 sftpPut 退役删除——SSH 22 真机全关）
 const FTP_TIMEOUT_MS = 60 * 1000;
 // 外圈总超时 vs 控制通道空闲超时（2026-10-19 自动切片上传实锤）：basic-ftp 的
 // Client(timeout) 是**控制通道**超时，传输期间固件可能几十秒不吭声——原 15s 会把
@@ -100,7 +101,6 @@ class PrinterClient {
     this.listeners = [];
     this.ftpClient = null;
     this.ftpsClient = null;
-    this.sshClient = null;
     // 最近一次含 device 域的全量片段缓存（2026-10-16 双喷头）：device.extruder/nozzle
     // 只在低频全量报文中出现，state.raw 仅存最后一条增量——必须累存，否则增量一到就丢
     this.lastDevice = null;
@@ -503,13 +503,10 @@ class PrinterClient {
   }
 
   // ============ 打印控制 ============
-
-  async startPrint(filePath) {
-    if (!this.client || !this.connected) {
-      throw new Error('打印机未连接');
-    }
-    return this.client.printGcode_file(filePath);
-  }
+  // v163 B 线死链退役：startPrint(filePath)（printGcode_file 裸 gcode 直打）已删——
+  // 提交口 2026-11-06 封死裸 gcode 后零活调用方（唯一链路 routes POST /:id/print →
+  // manager.startPrintOnPrinter → 本方法，三层同批退役）。开打走 startProjectFile
+  // （project_file，切片参数随文件）——分发引擎与 /print-sdcard 共用此口。
 
   /**
    * 直接下发 3mf 打印任务（切片参数随文件）。
@@ -1047,7 +1044,7 @@ class PrinterClient {
     return { close() { closed = true; try { sock.destroy(); } catch { /* 已关 */ } } };
   }
 
-  // ============ 文件传输（SFTP 优先，FTPS/FTP 兜底） ============
+  // ============ 文件传输（FTPS 优先，FTP 兜底） ============
 
   /**
    * 上传 Buffer 到打印机存储。
@@ -1162,75 +1159,13 @@ class PrinterClient {
     }
   }
 
-  // v163 备案：SSH 22 真机全关（22 端口链路上传通道已由 FTPS 优先取代）仅测试桩引用——
-  // 若确认无回归需求可退役 ssh2 依赖（FTP 兜底链的兄弟函数，暂保留）
-  sftpPut(buffer, remotePath) {
-    return new Promise((resolve, reject) => {
-      const tryUpload = (sftp) => {
-        const stream = sftp.createWriteStream(remotePath);
-        const timer = setTimeout(() => {
-          // 超时视为会话已坏：断开并置空，下次上传重建连接
-          stream.destroy();
-          if (this.sshClient) {
-            try { this.sshClient.end(); } catch (e) { /* ignore */ }
-            this.sshClient = null;
-          }
-          reject(new Error(`SFTP 上传超时（${SFTP_TIMEOUT_MS / 1000}s）: ${remotePath}`));
-        }, SFTP_TIMEOUT_MS);
-        stream.on('error', (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-        stream.on('close', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-        stream.end(Buffer.from(buffer));
-      };
-
-      if (this.sshClient && this.sshClient.sftpReady) {
-        return tryUpload(this.sshClient.sftp);
-      }
-
-      const conn = new SSHClient();
-      conn.on('ready', () => {
-        conn.sftp((err, sftp) => {
-          if (err) {
-            conn.end();
-            return reject(err);
-          }
-          // 顶掉旧会话时显式关闭，避免连接泄漏
-          if (this.sshClient && this.sshClient !== conn) {
-            try { this.sshClient.end(); } catch (e) { /* ignore */ }
-          }
-          this.sshClient = conn;
-          this.sshClient.sftp = sftp;
-          this.sshClient.sftpReady = true;
-          tryUpload(sftp);
-        });
-      });
-      conn.on('error', (err) => reject(err));
-      conn.on('close', () => {
-        // 只处理当前会话的关闭：旧连接的 close 不能误清新会话的 sftpReady
-        if (this.sshClient === conn) {
-          this.sshClient = null;
-        }
-      });
-      conn.connect({
-        host: this.config.host,
-        port: 22,
-        username: 'bblp',
-        password: this.config.accessCode,
-        readyTimeout: 15000,
-      });
-    });
-  }
+  // v163 B 线退役（2026-12-05）：sftpPut 已删——SSH 22 真机全关（2026-10-15 H2D
+  // 实测 ECONNREFUSED），上传通道自 v56 起全机型统一 FTPS(990) 优先 + FTP(21) 回退，
+  // 生产链零调用方（仅 printer-upload-channel-test 以实例覆写断言「uploadBuffer 不碰
+  // SFTP」，覆写保留即该断言永久成立）。ssh2 依赖随之失去唯一消费点，可从 package.json
+  // 移除（依赖清理属 package.json 面，本批只报告不动）。
 
   async disconnectFileSession() {
-    if (this.sshClient) {
-      this.sshClient.end();
-      this.sshClient = null;
-    }
     this.disconnectFTPS();
     if (this.ftpClient) {
       await this.disconnectFTP();

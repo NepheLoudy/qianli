@@ -183,22 +183,10 @@ function requireIdleForMachine(printerId, res) {
   return true;
 }
 
-router.post('/:id/print', requireUser('admin'), async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { filePath } = req.body;
-
-    if (!filePath) {
-      return res.status(400).json({ error: '文件路径不能为空' });
-    }
-
-    await printerManager.startPrintOnPrinter(parseInt(id), filePath);
-    res.json({ success: true });
-  } catch (err) {
-    console.error('开始打印失败:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
+// v163 B 线死链退役（2026-12-05）：POST /:id/print（裸 gcode 文件直接开打）已删——
+// 全仓 grep 实锤零前端/测试调用方，且裸 gcode 提交口 2026-11-06 已封死；其调用链
+// manager.startPrintOnPrinter → 拓竹 client.startPrint 三层同批退役（manager/client
+// 各留退役注释）。开打入口=分发引擎（提单）或 POST /:id/print-sdcard（admin+空闲门控）。
 
 router.post('/:id/pause', requireUser('reviewer'), async (req, res) => {
   try {
@@ -687,26 +675,82 @@ router.get('/:id/camera/mjpeg', requireUser(), async (req, res) => {
 // 带腔灯+1.5s 曝光稳定+黑帧拒收+lowBed 抬 Z 取最完全帧+精确归位，与验收帧同曝光同几何态。
 // 此前裸拍不控灯不控时序：基准里带过件（白件实案）、基准曝光态漂离验收帧
 // → dBright 爆炸假「有件」——基准质量=判定质量的地基
+//
+// v163 P1-7 采集防呆（2026-12-05）：此前采集无「板上真的没件」校验——对着带件板面
+// 点采集=脏基准入库，后续全部「板空」判定以脏板为参照 → 系统性撞板。防呆层级：
+//   ①有基准可比（重采）→ analyzeBedPlate 特征差分主判据——判有件/灰区/cautious 均
+//     409 拒采（fail-closed：基准是地基，存疑宁可拒收）；
+//   ②首采无基准 → analyzeBedPlate 内建的全画幅强有件否决器（绝对特征保守门：
+//     edge≥15&blob≥15 / blob≥25 才拒，真空板不误伤——v133b 校准阈值），
+//     另加 lowBed（板面在画面占比过小=盲区件看不见）护栏；黑帧护栏沿用下方 luma 检查；
+//   ③lowBed 两态同拒（部分视野基准=盲区异物永久不可见）；
+//   ④判定链异常 → 409 fail-closed。
+// 运维强制口：body {"force":true}（兼容旧 {"force":"1"}）跳过防呆与暗帧拒收——本端点
+// 本就 requireUser('admin')，force=纯 admin 口。
 router.post('/:id/empty-baseline', requireUser('admin'), async (req, res) => {
   try {
     const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
     if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const forced = (() => { const f = (req.body || {}).force; return f === true || f === 1 || f === '1'; })();
     const r = await dispatcher._snapBestView(fleet.id, fleet.name, 'standard-empty-capture');
     if (!r.ok) return res.status(400).json({ error: r.error });
     // v158b P2-5：暗基准拒收——基准亮度 <60/255 会把黑帧护栏的相对门限拉到地板
     // （darkLimit=max(30, base×0.55)，P1S 暗基准 62.7 实案门限仅剩 34.5），护栏灵敏度报废
     // （v155e 在册未闭环项）。X1C 曝光补偿机型正常亮度 ~63-75，60 以下=真暗帧/灯控异常。
-    // force=1 可强行收录（现场确认光照特殊时人工兜底），响应带警告。
+    // force 可强行收录（现场确认光照特殊时人工兜底），响应带警告。
     const luma = await dispatcher._meanLuma(r.path).catch(() => null);
     const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
     const darkBaseline = luma != null && luma < DARK_BASELINE_LIMIT;
-    if (darkBaseline && String((req.body && req.body.force) || '') !== '1') {
+    if (darkBaseline && !forced) {
       return res.status(400).json({
-        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废。请检查腔灯/曝光后重采；确需收录传 {"force":1}`,
+        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废。请检查腔灯/曝光后重采；确需收录传 {"force":true}`,
       });
     }
-    const saved = require('../services/visualEvidence').saveBaseline(fleet.name, require('fs').readFileSync(r.path));
-    res.json({ ok: true, printer: fleet.name, baseline: saved, luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline });
+    // ---- P1-7 防呆：入库前先确认「板上真的没件」（照搬 dispatcher 系拍照→判定调用方式）----
+    const ve = require('../services/visualEvidence');
+    let verdict = null;
+    let verdictErr = null;
+    if (!forced) {
+      try { verdict = await ve.analyzeBedPlate(fleet.name, r.path); }
+      catch (err) { verdictErr = err; }
+    }
+    const hasBase = ve.hasBaseline(fleet.name);
+    const judgeNote = forced
+      ? '已跳过（force 强制口）'
+      : (verdict && verdict.note) || `判定链异常：${verdictErr ? verdictErr.message : '无返回'}`;
+    if (!forced) {
+      const reject = (reason) => res.status(409).json({
+        error: reason,
+        judge: judgeNote,
+        features: (verdict && verdict.features) || null,
+      });
+      if (verdictErr || !verdict) {
+        // 判定链异常 fail-closed：链不可信时无从确认板空——脏基准=系统性撞板地基
+        return reject(`板面判定链异常（${verdictErr ? verdictErr.message : '判定无返回'}）——无法确认板上没件，fail-closed 拒绝采集。现场确认干净后传 {"force":true} 强采`);
+      }
+      if (verdict.empty === false) {
+        return reject('板面判定有件——拒绝采集基准（脏基准会让后续全部「板空」判定失真=系统性撞板）。请取件/清板后重采');
+      }
+      if (verdict.lowBed) {
+        return reject('板面在画面中占比过低（lowBed，抬 Z 后仍不可见）——盲区里的件采不进基准，拒绝采集。请检查板位/相机视角后重采');
+      }
+      if (verdict.empty === true && verdict.cautious) {
+        return reject('判空但构图大变/局部异常（cautious）——单帧可信度不足，拒绝采集。请等光照/板位稳定后重采，或现场确认后 {"force":true}');
+      }
+      if (verdict.empty === null) {
+        if (hasBase) {
+          return reject('板面无法自动确认干净（灰区/曝光漂移/基准可疑）——重采走 fail-closed 拒绝。请重试；现场确认干净后可 {"force":true} 强采');
+        }
+        // 首采：灰区是预期态（无基准可比，V2 判定器只回强有件否决）——保守门（否决器）
+        // 未命中且板面可见即放行；能力所及的护栏（否决器/lowBed/黑帧）已全部走完
+      }
+    }
+    const saved = ve.saveBaseline(fleet.name, require('fs').readFileSync(r.path));
+    res.json({
+      ok: true, printer: fleet.name, baseline: saved,
+      luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline,
+      forced, firstBaseline: !hasBase, judge: judgeNote,
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

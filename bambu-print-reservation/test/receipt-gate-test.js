@@ -28,6 +28,16 @@ let fail = 0;
 const checks = [];
 function check(name, fn) { checks.push([name, fn]); }
 
+// 确定性等待（v166 部署闸实测：固定 80ms 在机器负载高时偶发不足→假红 13/1，复跑即绿）——
+// 异步落定类断言一律轮询条件而非赌固定时长
+async function waitUntil(pred, what, timeoutMs = 4000) {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > timeoutMs) throw new Error(`等待超时：${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 async function main() {
   const dispatcher = require('../src/services/dispatcher');
   const store = require('../src/services/reservationStore');
@@ -119,9 +129,8 @@ async function main() {
     assert.strictEqual(snapCalls.length, callsBefore, 'skipVisual 不拍照');
   }]);
 
-  checks.push(['resolveVisual taken：真摘闸 + releaseGate 同步清 + 轨迹落档（v130 脏闸修复锚）', async () => {
+  checks.push(['resolveVisual taken：真摘闸 + 轨迹落档（v130 脏闸修复锚；releaseGate v167 死代码退役）', async () => {
     dispatcher.receiptHold.set('p1', 'R-RT-1');
-    dispatcher.releaseGate.set('p1', { recordId: 'R-RT-1', type: 'auto-pickup', visualClear: true, manualRelease: false });
     dispatcher.visualPending.set('R-RT-1', { printerId: 'p1', printerName: 'X1C', at: Date.now() });
     const rec = store.create({ applicant: '视觉员', fileName: 'v.3mf', filePath: '/tmp/v.3mf', selection: { temp_class: 't50' } });
     for (const st of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, st, `流转→${st}`);
@@ -130,7 +139,6 @@ async function main() {
     const out = await dispatcher.resolveVisual(rec.id, 'taken', '审批员');
     assert.strictEqual(out.released, true, 'taken 真摘闸');
     assert.strictEqual(dispatcher.receiptHold.has('p1'), false, '回执闸清');
-    assert.strictEqual(dispatcher.releaseGate.has('p1'), false, '与门闸同步清（脏闸残留修复）');
     const after = store.get(rec.id);
     assert.ok(after.history.some((h) => /视觉核对判定已取走/.test(h.note || '')), 'history 落视觉判定轨迹');
   }]);
@@ -152,7 +160,7 @@ async function main() {
     visualImpl.compareWithBaseline = async () => ({ empty: false, diffPct: 20, note: '有件' });
     const ack = await dispatcher.acknowledgeReceipt(rec.id);
     assert.strictEqual(ack.visualPending, true);
-    await new Promise((r) => setTimeout(r, 80)); // notifyUserDm setImmediate 异步
+    await waitUntil(() => sent.some((s) => s.openId === 'ou_test-ackwarn-openid'), '确认人警告 DM 落定'); // notifyUserDm setImmediate 异步
     const warn = sent.find((s) => s.openId === 'ou_test-ackwarn-openid');
     assert.ok(warn, '确认人收到警告 DM');
     assert.ok(/取件确认警告/.test(warn.text), `text=${warn.text.slice(0, 60)}`);
@@ -203,7 +211,7 @@ async function main() {
     visualImpl.hasBaseline = () => false; // 无基准 → 重拍后进灰区，不触发放行/DM
     const callsBefore = snapCalls.length;
     dispatcher.sweepVisualPending();
-    await new Promise((r) => setTimeout(r, 80));
+    await waitUntil(() => snapCalls.length > callsBefore, '重判重拍');
     assert.ok(snapCalls.length > callsBefore, '重判 31min 后必须重拍（v158 回归：1h DM 节流不得拖慢重判）');
     const p = dispatcher.visualPending.get('R-RK-1');
     assert.ok(Math.abs(p.lastRecheckAt - Date.now()) < 5000, 'lastRecheckAt 已刷新');
@@ -224,7 +232,7 @@ async function main() {
     snapResult = { ok: true, path: confirmFile };
     visualImpl.hasBaseline = () => false;
     dispatcher.sweepVisualPending();
-    await new Promise((r) => setTimeout(r, 80));
+    await waitUntil(() => { const q = dispatcher.visualPending.get('R-RK-2'); return q && q.remindCount === 2; }, 'DM-only 轮 remindCount 自增');
     const p = dispatcher.visualPending.get('R-RK-2');
     assert.strictEqual(p.remindCount, 2, 'DM 超节流窗口 → remindCount 自增（DM-only 轮，非重判驱动）');
     assert.ok(Math.abs(p.lastRecheckAt - Date.now()) < 5000, '进轮刷新 lastRecheckAt（DM 轮顺势重判，板空即提前放行）');

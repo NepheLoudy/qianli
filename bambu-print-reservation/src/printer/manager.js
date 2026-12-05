@@ -383,6 +383,10 @@ class PrinterManager {
           }
         })(),
         stateStale: client ? client.isStateStale() : true,
+        // v163 B 线 serviceHalfDead 接线：闪铸 Web 服务半死指纹（err/rawFetch 含
+        // terminated 时置位，flashforge.js 只写不读的历史悬空标志）——观察台机队卡
+        // 消费（红色「疑似半死·建议断电重启」徽标）；拓竹链路无此字段恒 false
+        halfDead: Boolean(client && client.serviceHalfDead),
         // 最后一条 state 报文的毫秒时间戳（0=从未收到）——观察台离线标注展示
         // 「最后 HH:MM」快照时间用（2026-10-17 X1C 掉网案）
         lastStateAt: client ? client.lastStateAt || 0 : 0,
@@ -442,6 +446,7 @@ class PrinterManager {
       connected: Boolean(client && client.connected),
       lastStateAt: client ? client.lastStateAt : null,
       stateStale: client ? client.isStateStale() : true,
+      halfDead: Boolean(client && client.serviceHalfDead), // v163：闪铸半死指纹透出（/debug 诊断面）
       status: state.status,
       gcodeState: state.gcodeState,
       activeTask: state.activeTask ? { recordId: state.activeTask.recordId, applicationNo: state.activeTask.applicationNo } : null,
@@ -610,6 +615,17 @@ class PrinterManager {
     if (this.printerStates[printerId].brand !== 'flashforge') {
       throw new Error('该机型品牌不支持此指令（速度/风扇/温度直控为闪铸专属指令）');
     }
+    // v163 打印态守卫（2026-12-05 A5P/C5P 空闲态真机实测）：三命令机端全 ACK
+    // {code:0,Success} 但**全字段空转**（速度/风扇/温度一个都不变、喷嘴不加热），
+    // 双机一致=固件族共性——非打印态在 manager 层直接人话拒绝、不发包（回读验证
+    // 层只能事后发现，白白等 12s 超时回 202）。暂停态放行（暂停中调温合理）。
+    // 状态口径：printerStates 归一 gcodeState（requireIdleForMachine 的镜像语义——
+    // 那边放行 IDLE/FINISH/FAILED，这边反过来只放 PRINTING/PAUSE）。
+    const st = this.printerStates[printerId];
+    const gs = String((st && st.gcodeState) || '').toUpperCase();
+    if (!['PRINTING', 'PAUSE'].includes(gs)) {
+      throw new Error(`速度/风扇/温度仅打印中可调（机端空闲态会受理但忽略，实测 2026-12-05 A5P/C5P）——当前「${(st && st.status) || gs || '未知'}」`);
+    }
     return client;
   }
 
@@ -698,20 +714,11 @@ class PrinterManager {
     return client.openCameraStream();
   }
 
-  async startPrintOnPrinter(printerId, filePath) {
-    const client = this.clients[printerId];
-    if (!client || !client.connected) {
-      throw new Error('打印机未连接');
-    }
-    // v163 轮2（B 线 P1）：22 个控制端点里唯一漏品牌守卫的——闪铸 client 无 startPrint
-    // 方法，直调=TypeError 500 裸错（裸 gcode 通道拓竹专属，提交口 2026-11-06 已封死）
-    const { capabilitiesFor } = require('./capabilities');
-    if (capabilitiesFor(client.config && client.config.model).brand !== 'bambu') {
-      throw new Error('该机型品牌不支持此指令（裸 gcode 直打仅拓竹链路）');
-    }
-
-    await client.startPrint(filePath);
-  }
+  // v163 B 线死链退役（2026-12-05）：startPrintOnPrinter 已删——裸 gcode 提交口
+  // 2026-11-06 已封死（.gcode 提单拒收），全仓 grep 实锤唯一调用方是 routes 的
+  // POST /:id/print 端点（同批退役），而该端点零前端/测试调用方——三层死链
+  // （端点→本方法→拓竹 client.startPrint）整链无活消费。开打请走分发引擎或
+  // /print-sdcard（admin + 空闲门控）。
 
   async pausePrintOnPrinter(printerId) {
     const client = this.clients[printerId];
