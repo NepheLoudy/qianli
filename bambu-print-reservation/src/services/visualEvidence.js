@@ -551,17 +551,41 @@ async function analyzeBedPlateV2(printerName, jpegPath) {
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 判空但${!compositionStable ? `构图大变（像素 ${pixelDiff}%）` : `块级 warn（${blockDiff.hotBlocks} 块超阈，光照/反光疑似）`}——cautious（二连确认要求）`);
     }
+  } else {
+    // v161a 灰区细分（C5P 12-06 实案 evt_101：R20261205-002 闸被灰区死循环挂 2h——
+    // edge 稳定（-2.62~-2.75 板真空）而 dBright +4.84~+6.25（房灯/开门亮通道整体抬高），
+    // stableEmpty 三项判据过不了 → 灰区转人工 → 人工链无人接 → 静默死等 TTL；
+    // v159e 同族第三踩）。光照型灰区识别（实案 18 样本回放定阈值）：
+    // **edge 在空板侧（结构信号无异物）+ dDark 不超（暗通道没动，实案 -0.49~+0.10）
+    // + dBright 超限 + 块级中位漂移可证全局光照（driftB 或 driftD ≥3：实案 driftD
+    // 5.78~8.35 稳定超线；driftB 仅 0.76~2.73 不稳——漂移可能在任一通道显影）**。
+    // drift 语义=v160 漂移修正：件的信号是【离群块】，全部块同向漂移是【光照】——
+    // 中位漂移大=光照底噪大，此时 dBright 全帧超限大概率是同源光照而非板面异物。
+    // → 判空+cautious，走既有 cautious 二连放行链（自动轮询天然做二连），基准不自校准。
+    // 真有件会被 occupiedHit（edge≥4 或块级离群）拦住，不会进本分支。
+    const driftEvidence = Math.max(Math.abs(blockDiff.driftB || 0), Math.abs(blockDiff.driftD || 0)) >= Number(process.env.VISUAL_LIGHT_DRIFT || 3);
+    const edgeCleanSide = dEdgeEff <= empEdge; // 空板侧（含负向=光照软化，v160f.1 口径）
+    const darkCleanSide = dDarkEff <= empBlobEff;
+    if (edgeCleanSide && darkCleanSide && dBrightEff > empBlobEff && driftEvidence) {
+      empty = true;
+      cautious = true;
+      console.warn(`[视觉] ${printerName || '?'} 光照型灰区降级判空：edge 空板侧（${dEdgeEff}）+ 亮通道抬升（+${dBrightEff}）与块级全局漂移同源（driftB ${blockDiff.driftB}/driftD ${blockDiff.driftD}）——判光照非异物，cautious 二连放行（基准不自校准）`);
+    }
   }
   const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff, blockDiff };
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）`;
+  // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
+  const lightGrayDowngraded = empty === true && cautious && !(emptyOk);
   const note = empty === true
-    ? `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`
+    ? (lightGrayDowngraded
+      ? `板空（光照型灰区降级：${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——edge 空板侧+亮通道与全局漂移同源，判光照非异物）`
+      : `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`)
     : empty === false
       ? `板面有件（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——超出空板基准）`
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
-  return { empty, features, note, cautious, lowBed }; // v158b：lowBed 补齐（升板协议判定链恢复）
+  return { empty, features, note, cautious, lowBed, lightGrayDowngraded }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记
 }
 
 /**

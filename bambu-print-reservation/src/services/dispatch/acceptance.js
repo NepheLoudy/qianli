@@ -353,7 +353,30 @@ function installAcceptance(proto, helpers = {}) {
                 `⚠️ 取件确认警告：你确认过的 ${p.printerName} 单 ${recordId}，摄像头复查**板上还有件**——请回机器旁核实（若件不是你的/已取走请忽略本提醒，reviewer 会人工复核）。`, 'visual-ack-warn');
             }
           } else {
-            console.warn(`[分发] 视觉重判灰区：${recordId}（${verdict.note}）——保持人工判定`);
+            // v161a 灰区升级链（C5P 实案 evt_101：灰区转人工后人工链无人接 → 静默死等
+            // 24h TTL，卢的 007 白等 2h——「一定不要人工」= 人工链断了必须有人被叫醒）。
+            // 灰区轮次计数（p.grayStreak 复用 cautiousStreak 同款 pending 态），≥3 轮
+            // DM reviewer（12h 节流）——判定器修不了的兜底防线，正常被 V1 光照降级吸收。
+            p.grayCount = (p.grayCount || 0) + 1;
+            const GRAY_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
+            const GRAY_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
+            if (p.grayCount >= GRAY_ESCALATE && (!p.lastGrayDmAt || Date.now() - p.lastGrayDmAt > GRAY_DM_MS)) {
+              p.lastGrayDmAt = Date.now();
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `👁 视觉复查连续 ${p.grayCount} 轮灰区（判定器无法自动裁决）——已通知管理员人工复核（闸保持，不会静默放行）`, { type: 'visual-round', data: { verdict: 'gray-escalate' } }), 'visual-gray-escalate');
+              try {
+                // v161a：reviewer/admin 名单（authStore.listUsers 过滤角色，飞书 openid 才能私信）
+                const authStore = require('../authStore');
+                const reviewerIds = (authStore.listUsers() || [])
+                  .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+                  .map((u) => u.feishuOpenId);
+                for (const rid of reviewerIds.slice(0, 3)) {
+                  notifyUserDm(rid, `⚠️ 视觉判定升级：${p.printerName} 的取件闸单 ${recordId} 已连续 ${p.grayCount} 轮灰区（边缘差稳定但光照漂移超限）——请到观察台看一眼 ${p.printerName} 实拍画面后在审批台人工裁决（已取走/未取走），否则 24h TTL 自动放行。`);
+                }
+              } catch { /* reviewer 列表不可用不阻塞 */ }
+              console.warn(`[分发] 视觉重判灰区升级：${recordId} 连续 ${p.grayCount} 轮——已 DM reviewer`);
+            }
+            console.warn(`[分发] 视觉重判灰区：${recordId}（${verdict.note}）——保持人工判定（第 ${p.grayCount} 轮）`);
           }
         }).catch((err) => console.error('[分发] 视觉重判异常:', err.message));
       }
@@ -641,8 +664,24 @@ function installAcceptance(proto, helpers = {}) {
         const dEdge = verdict.features ? verdict.features.dEdge : null;
         const dBright = verdict.features ? verdict.features.dBright : null;
         const dDark = verdict.features ? verdict.features.dDark : null;
-        const stableEmpty = dEdge != null && Math.abs(dEdge) < 2.5
-          && Math.abs(dBright) < 3 && Math.abs(dDark) < 3; // 三项都在空板侧小幅波动
+        // v161a（C5P 实案 evt_101）：stableEmpty 拆通道——原「三项全 |d|<3」把**全局光照
+        // 抬升**与**板面异物**混为一谈：实案 dBright +4.84~+6.25（房灯）连卡 4 轮灰区，
+        // 而 edge（结构信号）稳定 -2.62~-2.75、块级中位漂移 driftD 5.78~8.35 可证全局
+        // 光照。修正三处：
+        // ①dBright 超限时若块级漂移≥3（光照底噪大，全帧亮通道被同源抬高）则亮通道
+        //   不计入失稳——判定权交给 edge 与 dDark（未动）。光照降级判空的 verdict 自带
+        //   lightGrayDowngraded（V1 判定矩阵），同款豁免。
+        // ②edge 判据改【空板侧单向】（v160f.1 口径对齐 cautious 链 stableEmptyC<5）：
+        //   件的信号只往正向加边缘，负向 edge（光照软化，实案 -2.62~-2.75）不是有件
+        //   证据——原 |dEdge|<2.5 把 -2.70 误拒（双踩：三项判据一个都没过但板真空）。
+        //   上界 5 对齐 occupied 线（occEdge 4）留缓冲：越过 +4 才算有件信号。
+        // ③dDark 同理单向（暗通道涨=可能深色件；负向=光照软化不拒）。
+        const blockDiff = verdict.features ? verdict.features.blockDiff : null;
+        const lightDriftEvidence = (verdict.lightGrayDowngraded === true)
+          || (blockDiff && blockDiff.available && Math.max(Math.abs(blockDiff.driftB || 0), Math.abs(blockDiff.driftD || 0)) >= Number(process.env.VISUAL_LIGHT_DRIFT || 3));
+        const stableEmpty = dEdge != null && dEdge < 5 // 空板侧单向：负向=软化非有件，正向 <5 留 occEdge 缓冲
+          && dDark < 3
+          && (dBright < 3 || lightDriftEvidence); // 亮通道超限须有全局漂移旁证
         st.grayStreak = (verdict.note && verdict.note.includes('灰区')) ? (st.grayStreak || 0) + 1 : 0;
         if (st.grayStreak >= 2 && stableEmpty) {
           // v158b：灰区放行同款归属复核（await 窗口闸可能已被换）
@@ -660,6 +699,25 @@ function installAcceptance(proto, helpers = {}) {
           // 纯灰区（empty===null）不重置=同单第 2 轮永远不来（v160f 声称根治的 R6
           // 同款停摆，灰区漏网）。
           st.lastAcceptFor = null;
+          // v161a 灰区升级链（同 sweep 链口径）：连判不达标（特征漂移超空板侧）持续
+          // ≥GRAY_ESCALATE 轮 → DM reviewer（12h 节流）——发单验收链的灰区若一直
+          // 「漂移超空板侧」也绝不静默（005 实案路径：每分钟验收全灰区 → 死等 TTL）。
+          st.grayCount = st.grayStreak >= 2 ? (st.grayCount || 0) + 1 : 0;
+          const GRAY_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
+          const GRAY_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
+          if (st.grayCount >= GRAY_ESCALATE && (!st.lastGrayDmAt || Date.now() - st.lastGrayDmAt > GRAY_DM_MS)) {
+            st.lastGrayDmAt = Date.now();
+            try {
+              const authStore = require('../authStore');
+              const reviewerIds = (authStore.listUsers() || [])
+                .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+                .map((u) => u.feishuOpenId);
+              for (const rid of reviewerIds.slice(0, 3)) {
+                notifyUserDm(rid, `⚠️ 视觉判定升级：${printerName} 发单验收连续 ${st.grayCount} 轮灰区且特征漂移超空板侧（${recordId || '排队单'} 在等这块板）——请到观察台看一眼 ${printerName} 实拍画面后人工裁决（取件闸管理），否则 24h TTL 自动放行。`);
+              }
+            } catch { /* reviewer 列表不可用不阻塞 */ }
+            console.warn(`[视觉验收] ${printerName} 灰区升级：连续 ${st.grayCount} 轮不达标——已 DM reviewer`);
+          }
           console.log(`[视觉验收] ${printerName} 灰区（${verdict.note}）——闸保持，下轮 queue-sweep 再验${st.grayStreak >= 2 && !stableEmpty ? '（特征漂移超空板侧，不放行）' : `（灰区第 ${st.grayStreak} 轮）`}`);
         }
       }

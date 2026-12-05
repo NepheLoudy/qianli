@@ -286,7 +286,7 @@ check('静态锚：guide.html 三处补改（观察台队列总览卡 / 催办�
   assert.ok(gd.includes('催一下') && gd.includes('每单每天一次'), '说明书必须写催办说明（每天一次）');
   assert.ok(gd.includes('效率与批量→高速打印'), '加急口径必须与实现一致（勾选高速打印联动加急）');
   assert.ok(!gd.includes('提交时勾加急'), '旧口径「提交时勾加急」必须清除（与实现不符）');
-  assert.ok(gd.includes('当前 v167'), '版本行 v167 保持不动');
+  assert.ok(/当前 v1\d\d/.test(gd), '版本行随批更新存在（v168 文档批起版本行随最新版本走，不再钉死）');
 });
 
 console.log(`\nhistory-render-test: ${pass} 断言${failures ? `，${failures} 红` : '全过'}`);
