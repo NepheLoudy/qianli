@@ -1699,7 +1699,11 @@ async function loadList() {
     // 本机持的是 external- 闸（机端直打占用）时本单按钮根本走不通——给真实出路文案。
     const receiptDone = r.status === '已完成' && r.receipt;
     const receiptVisualPending = receiptDone && RECEIPT_HOLD_IDS.has(r.id); // 已确认+闸未放=视觉核对中
-    const receiptBtn = r.status === '已完成' && !r.receipt && !RECEIPT_HOLD_IDS.has(r.id)
+    // ⚠ 按钮抑制只看 !r.receipt（v167 A 线 P1 回归修复）：后端序是「先落 receipt 再进视觉待核」，
+    // 回执已落即不出按钮——中间态自然被抑制。**不得再加闸态守卫**：取件闸在打印完成时就挂上、
+    // 早于回执存在，加 `!RECEIPT_HOLD_IDS.has(r.id)` 会把所有「等取件」单的确认按钮一起误杀
+    // （v167d 上线后申请人页主入口按钮消失，生产实测 R20261204-004/005）。
+    const receiptBtn = r.status === '已完成' && !r.receipt
       ? `<button class="mini" data-receipt onclick="ackReceipt('${r.id}')">确认取件</button>` : '';
     const receiptTag = r.status === '已完成'
       ? (receiptVisualPending

@@ -130,9 +130,12 @@ check('静态锚：选机排队语义 + TTL 接线 + 回执全民化', () => {
   const receiptSeg = resvRoutes.slice(receiptAt, receiptAt + 500);
   assert.ok(!receiptSeg.includes('assertCanManage'), '取件回执端点必须解除本人/reviewer 限制（v99 全民化）');
   const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
-  // v163 P2-6 两段化：按钮仍对所有人可见（无权限门），但加了闸态守卫——
-  // 视觉核对中（RECEIPT_HOLD_IDS 命中）不渲染确认按钮，锚同步锁新表达式形态
-  assert.ok(/r\.status === '已完成' && !r\.receipt && !RECEIPT_HOLD_IDS\.has\(r\.id\)\s*\n?\s*\? `<button class="mini" data-receipt onclick="ackReceipt/.test(front), '前端确认取件按钮必须对所有人可见（v163 闸态守卫形态）');
+  // v163 P2-6 两段化：按钮仍对所有人可见（无权限门）；中间态抑制只靠 !r.receipt（后端先落
+  // 回执再进视觉待核）。**按钮条件不得含闸态守卫**——v167 A 线 P1 回归：取件闸在打印完成时
+  // 就挂上、早于回执存在，`&& !RECEIPT_HOLD_IDS.has(r.id)` 会误杀全部「等取件」单的按钮
+  const btnLine = front.split('\n').find((l) => l.includes('const receiptBtn = r.status'));
+  assert.ok(btnLine && /const receiptBtn = r\.status === '已完成' && !r\.receipt\s*$/.test(btnLine), '前端确认取件按钮条件=已完成且未回执（不得含闸态守卫）');
+  assert.ok(/const receiptBtn = r\.status === '已完成' && !r\.receipt\s*\n?[\s\S]{0,600}?\? `<button class="mini" data-receipt onclick="ackReceipt/.test(front), '前端确认取件按钮必须对所有人可见（v163 闸态守卫形态）');
   assert.ok(front.includes('视觉核对中（板面疑似有件，系统复查后自动放行）'), 'visualPending 中间态文案必须存在（不得撒花假成功）');
   assert.ok(/if \(data\.visualPending\)\s*\{[\s\S]*?视觉核对中/.test(front), 'ackReceipt 响应必须按 visualPending 分支——中间态不报成功');
 });
