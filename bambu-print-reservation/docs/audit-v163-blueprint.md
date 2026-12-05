@@ -121,7 +121,7 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 
 **环境事实入档**：小电脑是 Windows（Git Bash，home=C:\Users\mechax），非 Linux。
 
-### 第三轮五线体检（进行中，对象=HEAD 679c89f）
+### 第三轮五线体检（对象=HEAD 679c89f）
 - 新焦点：拆分后结构健康度（依赖环/helpers TDZ/新暴露死代码/静默失败面）、与门化简等价性、持久化兼容（删字段后旧 state 恢复）、控制端点×品牌守卫矩阵、capabilities 单一事实源契约、history 类型化地基契约
 - B/C/D 三线已派（general-purpose，不读 A2a 在改的三个前端文件）；A/E 两线待 A2a 回收后派
 - 体检后：修复迭代批（含 capabilities 扩表/history 类型化两个设计项实现）→ 提交部署 → 文档+git 维护
@@ -159,5 +159,20 @@ C 线 P0（本轮插入）：C1 一行修 / C2 拒收分支出队+幂等标记 /
 - P2 文案卫生批：status.html:243 取消警告未三页统一；index.html:1707 视觉核对中缺时长（三页中唯一不说「最快约 30 分钟」的）；index.html:1685 extGate 指路缺时限（与 nudge 文案「等 24h 自动放行」口径不一）；approve.html 槽位徽标 🧪 与观察台隔离槽 🧪 语义复用（title 注明）；单据总览 8 列窄屏无卡片化+「预计」列不可排序；fleet-dock.js:36/status.html:113「待取件」残留两处。
 - **history 类型化前端消费面**：status.html qReason（:203，~15 行，REASON_TYPES 集合+正则兜底）/ index 拒收向导（:1827，~10 行，type===reject-material 精确替代关键词）/ renderTimeline（:1783，~20 行，STAGE_BY_TYPE 优先、无 type 落正则；**回归用例：「👁 视觉模块工作中」必须归「视觉确认」节点**）。正则兜底保留两版（HISTORY_CAP=200 滚动，6-8 周旧数据冲完）。
 - 下一批提案：E-1 催办按钮（零后端）→ E-2 速赢批（零后端）→ E-3 history 类型化（小后端）→ E-4 等待时长透出（queue 快照补 receiptHoldAt/visualPending 节奏字段，等取件道显示「已等 Xh/24h TTL」）→ E-5 单据详情深链页（中期，留档）。
+
+**A 线核心裁决（用户全路径轴）**——结论：本轮刚修 6 项复验 5 闭合 + **1 项修复引入回归**。
+- **P1-1 确认按钮回归（实测，v167f 已热修复 118c97e）**：v167d 给 index.html 确认按钮加的闸态守卫  过收——后端序=打印完成即挂闸、确认时才落回执，闸早于回执存在 → 所有「等取件」单的确认按钮被误杀（生产实测 R20261204-004/005 无按钮，申请人页主入口失效，另有两页+飞书指令替代入口故非死局）。修=按钮抑制只看 !r.receipt（后端先落回执再进视觉待核，回执已落即不出按钮），锚改锁「按钮条件不得含闸态守卫」。**教训：加守卫前先核对各状态量的时序先后（闸 vs 回执谁先存在）**。
+- P1-2 催办零前端入口（与 E 线 P1① 同）→ F2。P2-1 manual- 闸对申请人无解释（机队卡/fleet-dock/审批台排队池三处对 manual- 闸仍渲染或引导确认→必 400）→ F2 补「运维压闸，联系管理员」分支。P2-2 guide「提交时勾加急」与实现不符（表单无加急勾选，唯一路径=勾「高速打印」联动 isUrgent 或管理员置顶）→ F2。P2-3 status.html 快捷操作区取消按钮状态集合缺「已通过」（主入口正常）。P2-4 核实 nudge「等 24h」文案准确（external 闸吃 TTL、manual- 豁免）。
+- 复验闭合项：取件两段化（防连点 finally 恢复/15s 重绘稳定/loadGivenUp 失败保留上轮快照不误显按钮）、external 闸三处入口、特种槽审批人可见（后端「指定即权威」一致）、基准防呆四层护栏、词汇统一、status 三件套；取消/复刻前后端口径完全一致；4xx/5xx 无白屏路径。
+
+**五线汇总（第三轮）**：P0 零、P1×4（ssh2 注释✅/催办前端断链✅F2/时间轴归组✅F2/确认按钮回归✅热修）。修复迭代批交付：
+
+### v168 修复迭代批（F1+F2+三项裁决，commits 89de274+21db6e2，2026-12-05）✅ 657 断言绿
+- **裁决①分族判据接受**：机端自拒按文本 `/口径|材料|文件|切片/ → reject-material` else `early-fail`——与 errorCodes 语义对齐，工位方案原样落笔。
+- **裁决②词表扩值**：HISTORY_EVENT_TYPES 15→17 基础上落笔为 **19 值全集**（新增 `cancel`/`fail` 归入取消/失败重排族）；三调用点补 type（文案零改动）：settle.js 打印失败重排→`fail`、matching.js 回执丢失补记→`queue`（复用排队族语义）、reservation.js 取消预约→`cancel`。
+- **裁决③蓝图笔误勘正**：上文「落 type 调用点 19 处已列（dispatcher×5/matching×1/acceptance×10/reservation×1）」系笔误，**实落 18 处**（dispatcher×5/acceptance×10/reservation×2/matching×1），commit 89de274 消息按实数记录。
+- **F1 后端（89de274）**：HISTORY_EVENT_TYPES 受控词表+buildHistoryEntry 统一构造（meta={type,data} 可选，无 meta 逐字段兼容旧形态，非法 type 抛错）+appendHistory/updateStatus/acknowledgeReceipt meta 透传（回执条目默认 receipt-ack、取件码覆盖 receipt-code）；getQueueSnapshot 补 holdAt（E-4 等待时长透出）；持久化零迁移（旧 JSON 无 type 原样保留）；history-types-test 13 断言（词表冻结锚+18 调用点静态锚+note 逐字零改动锚）。
+- **F2 前端（21db6e2）**：E-1 催办按钮（排队中+本人+已指定机+持闸真单号，POST nudge 200 toast+置灰今日已催/400 转后端文案/external-/manual- 不渲染）；时间轴 STAGE_BY_TYPE 16 type 优先归组+词表外正则兜底（回归用例锁「👁 视觉模块工作中」归「视觉确认」）；qReason REASON_TYPES 8 词/拒收向导 reject-material 精确替代关键词；manual- 闸三处改「运维压闸请联系管理员」；文案卫生批 7 处+guide 补队列总览卡与催办说明+加急句纠正；E-4 等取件道「已等 Xh/24h」；history-render-test 26 断言。
+- 遗留：E-5 单据详情深链页（中期留档）/ acceptance 二拆（visual-chain.js）/ capabilities ③④步 / 闪铸三命令打印态生效性（ff-verify 需 RUNNING 时）。
 
 ### 轮次历史（前五轮，2026-12-05 上午）
