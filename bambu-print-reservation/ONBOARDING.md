@@ -101,6 +101,8 @@ src/
     paramModel.js        ← 参数智能层：kNN 案例推理 + 岭回归 + MLP 三族 LOFO 竞技（v60/v61）
     mlp.js               ← 纯 JS 多层神经网络引擎（Adam/集成/置换重要性，零依赖）
     paramModelStore.js   ← 参数模型 candidate/active 存档与采纳流
+    materialLedger.js    ← 耗材匹配决策台账（v169：decision 快照+outcome 回联 jsonl，pair()=训练样本流）
+    trayScorer.js        ← 耗材槽位评分器插槽（v169：installScorer 契约+规则基线+shadow 默认+fail-open；算法协作者对接面，契约 docs/material-scorer-contract.md）
     orientationFitter.js ← 摆向策略拟合（24 轴向候选 × 标签 → 评分权重，LOFO 验证）
     modelOrient.js       ← 24 轴向摆向搜索（接触/支撑/高度度量；只保留正当旋转）
     orientationExtract.js← 专家摆向标签提取（3mf matrix → 四元数）
@@ -284,6 +286,11 @@ test/                  ← 测试全部独立可跑（npm test 自动发现，�
 | auto-slice-test / param-fit-test / slice-artifacts-test / printer-*-test / flashforge-client-test / rtsps-test / ams-filament-test / spatial-sanitize-test / source-pairing-test | 切片与打印机协议 |
 | engine3mf-test / printer-upload-channel-test / stub-test-gcode-meta / stub-test-model-lock / stub-test-nozzle-gate / stub-test-color-dispatch | 工程 3mf 自解析 / 上传通道分流（FTPS 优先）/ gcode 机型指纹 / 切片件机型锁 / 喷嘴闸（v97）/ 颜色分发降级（v98）——stub-\* 四套链外手跑 |
 | stub-test-storage-hold / stub-test-name-audit / stub-test-training-quality | v112 存储熔断停派+恢复巡检 / v111 源文件名称对账（切片名剥尾对照+多模型兼容）/ v107 训练库质量四档+工程 3mf 入库拒收——stub-\* 三套链外手跑 |
+| split-integrity-test / route-shadow-test | v167 拆分完整性（静态引用防线+运行时挂载 53 方法）/ v166 路由组遮蔽自检（方法敏感） |
+| capabilities-test | v167e 命令×品牌×状态 SUPPORT 矩阵一致性（15 命令） |
+| history-types-test / history-render-test | v168 history 类型化（词表 19 值冻结锚+18 调用点静态锚）/ 前端消费（STAGE_BY_TYPE 归组 26 项含视觉文案回归锚） |
+| tray-scorer-test | v169 耗材特征回归底层（台账读写配对/规则基线/评分器插槽 shadow+fail-open/_cover CF 闸四例回归） |
+| queue-live-test / ux-polish-test | v169 前端（排队实况 join+/print-status 故障可见 / fleet-dock 中间态+guide 对齐+驳回 dialog 静态锚） |
 
 写新测试照现有模子：`check(name, fn)` + assert + 末尾 `process.exit(failures ? 1 : 0)`——`npm test` 经 `scripts/run-tests.js` 自动发现 `test/*-test.js`，无需挂链（2026-11-05 起）。
 
