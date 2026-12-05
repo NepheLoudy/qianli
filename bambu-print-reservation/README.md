@@ -206,3 +206,13 @@ npm test    # 全量自动发现 test/*-test.js（当前 53 套，与 push.js �
 ## 参数智能层（2026-10-30 v60/v61：几何特征 × 工况 → 切片参数的多变量学习）
 
 规则库管**显式工艺因果与安全硬约束**（材料排除/绝缘禁 CF/耐温档），数值工艺参数（层高/墙/壳/填充/支撑/孔补偿/温差/裙边）由学习模型预测——三族 LOFO 竞技场：**kNN 案例推理**（相似专家案例加权融合，可审计「参考了哪几条」）+ **加权岭回归**（多变量，工况 one-hot 进 X）+ **多层神经网络**（mlp.js 手写多任务共享底座+5 网络集成+置换重要性，纯 JS 零依赖）。每参数按留一家族（LOFO）MAE 与中位数基线比，严格优于基线才上岗，学不会的诚实回退；置信度门控（<0.55 回退）；样本权重消费打印 outcome（失败×0.3）与录入 confidence，仅质量打标 clean 的样本进拟合（v121，打标走训练台/`POST /api/training/samples/:id/quality`，reviewer+）。训练→candidate→admin 采纳（**shadow 只建议 / active 真修正** 双模式）。模块：`featureVector.js`（统一向量空间，spec 随模型冻结）+ `paramModel.js` + `mlp.js` + `paramModelStore.js`；API `POST /api/training/param-model/fit|adopt|mode|deactivate|preview`、`GET …/audit`；UI 在 train.html「🧠 参数智能层」。学习范式定位与双链路完整解读见 [TRAINING-ARCHITECTURE.md](TRAINING-ARCHITECTURE.md)。
+
+## 耗材匹配特征回归底层（2026-12-05 v169：数据管道 + 评分器插槽）
+
+特征回归的瓶颈不在算法在数据——本节是**底层管道与插槽**，算法侧（外部协作者）照契约填实现，本仓不动闸。
+
+- **决策台账 `materialLedger.js`**：每次开打映射落一条 decision 快照（任务特征 + 候选槽全量 + 最终 mapping + 决策来源 method + basis）到 `$PRINTER_SNAPSHOTS_DIR/material-ledger.jsonl`（env `MATERIAL_LEDGER_FILE` 可改）；收尾三时机（完成/失败/人工终止）回联 outcome（success/fail/cancelled + 实际用时 + 原因）。`ledger.pair()` 输出 decision↔outcome 配对即训练样本流；`ledger.stats()` 巡检体积。台账是旁路数据，写失败不阻塞主链。
+- **评分器插槽 `trayScorer.js`**：`installScorer(name, fn)` 注册 → env `TRAY_SCORER=<name>` 选用；**shadow 默认**（`TRAY_SCORER_MODE=shadow`，评分只随台账记录不影响选槽）/ `active` 留待裁决接线。内置**规则基线**（v85 权重：exact 1.0/family 0.6 − 色差惩罚 + 槽位成功率×0.2 + 余量×0.15 + active×0.05）；评分器抛错 **fail-open** 回规则基线（每评分器只 warn 一次）。
+- **三铁律（契约 [docs/material-scorer-contract.md](docs/material-scorer-contract.md)）**：①硬闸不可翻案——v161 CF 互斥/特种槽隔离/外挂排除在候选收集层（`buildAmsMapping`）已完成，评分器只对过硬闸的候选排优劣序；②fail-open——评分器 bug 绝不允许打断开打主链；③ranked 必须是 candidates 子集排序。
+- **选机覆盖口径统一（v169）**：`machineLearning.chooseMachineForSliced` 材料覆盖判断改走 `pure.materialMatch` 权威实现（原 `_fam` 剥后缀无 CF 闸，PETG 槽会误判覆盖 PETG-CF 需求——v161 同族漏洞收口）。
+- **shadow 对拍与 adopt**：shadow 期比较台账 basis（评分器 Top1）与实际 mapping 的一致率，及两者分组成功率差——是 `TRAY_SCORER_MODE=active` 与模型采纳的裁决依据（paramModelStore.MODES 同款范式）。
