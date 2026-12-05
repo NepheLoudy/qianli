@@ -434,7 +434,7 @@ class Dispatcher {
           if (progress === 0 && withinEarly) {
             console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
             storeSafe(() => reservationStore.appendHistory(task.recordId,
-              `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`), 'early-fail-abort');
+              `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`, { type: 'early-fail' }), 'early-fail-abort');
             // v159c 语义：曼波令「主动熔断取消」——取消（不重排不占机），非 failTask 重排
             // （文件级失败重排只会再失败再占机 3 轮）；走 humanTerminateTask 同款收尾
             // （挂残件闸/置已取消），文案定制为「系统熔断」防误读「人工取消」。
@@ -490,8 +490,12 @@ class Dispatcher {
               || null;
             if (ecDesc && ecDesc.phase === 'before') {
               console.warn(`[分发] ${printer.name} 打印前机端自拒（${ecDesc.desc}）——按码表语义不重排，转人工处理`);
+              // v168 history 类型化（E-3「按 ecDesc 分族」裁决）：口径/材料/文件/切片类自拒=
+              // 耗材文件侧可自修 → reject-material（拒收向导材料分支）；调平/归位/温度/SD 卡
+              // 等机器环境类 → early-fail（早期失败，向导非材料分支）
+              const ecType = /口径|材料|文件|切片/.test(ecDesc.desc) ? 'reject-material' : 'early-fail';
               storeSafe(() => reservationStore.appendHistory(task.recordId,
-                `打印前机端自拒：${ecDesc.desc}——不自动重排（重试注定再败），转人工核对机器/文件`), 'ec-phase');
+                `打印前机端自拒：${ecDesc.desc}——不自动重排（重试注定再败），转人工核对机器/文件`, { type: ecType }), 'ec-phase');
               this.humanTerminateTask(task, printer).catch((err) =>
                 console.error('[分发] 打印前自拒收尾失败:', err.message));
               return;
@@ -1025,6 +1029,7 @@ class Dispatcher {
           storeSafe(() => reservationStore.appendHistory(
             task.recordId,
             `颜色降级（材料 ${n0.material || '未知'} 内匹配，未跨耗材）：请求 ${n0.requested} → ${n0.trayType || '?'}${n0.trayColorHex || ''}（色差 ${Math.round(n0.dist)}，阈值 ${config.dispatch.colorDistanceThreshold}）`,
+            { type: 'color-downgrade', data: { dist: Math.round(n0.dist), threshold: config.dispatch.colorDistanceThreshold } },
           ), 'color-downgrade');
         }
       }
@@ -1114,9 +1119,9 @@ class Dispatcher {
           `单据：${task.applicationNo || task.recordId}`, 'storage-offline');
         plaza.append({ event: '存储熔断', title: `${printer.name} 机端存储离线（sdcard=false），已暂停派单——请检查 U 盘/SD 卡并重新插好（恢复后队列自动继续）` });
         storeSafe(() => reservationStore.appendHistory(task.recordId,
-          `存储熔断：${printer.name} 机端存储离线（疑似 U 盘/SD 卡被拔）——本单暂停滞留队列，机器恢复后自动继续`), 'storage-hold');
+          `存储熔断：${printer.name} 机端存储离线（疑似 U 盘/SD 卡被拔）——本单暂停滞留队列，机器恢复后自动继续`, { type: 'storage-hold' }), 'storage-hold');
         if (fromLocal) {
-          storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `存储熔断滞留：${printer.name} 机端存储离线——恢复后自动继续`), 'storage-hold');
+          storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `存储熔断滞留：${printer.name} 机端存储离线——恢复后自动继续`, { type: 'storage-hold' }), 'storage-hold');
           require('./reservation').notifyApplicantDm(task.recordId,
             `⏸ 你的打印件暂缓：${printer.name} 的存储盘掉挂载了（疑似 U 盘/SD 卡被拔）。\n本单已安全排队，机器恢复后自动继续打印。`);
         }

@@ -288,7 +288,7 @@ function installSettle(proto, helpers = {}) {
     );
 
     if (isLocalTask(task)) {
-      storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `打印失败重排：${reason}`), 'fail');
+      storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `打印失败重排：${reason}`, { type: 'fail' }), 'fail'); // v168 类型化（裁决②）
       require('../reservation').notifyApplicantDm(task.recordId,
         `⚠️ 你的打印单失败（${String(reason || '未知').slice(0, 80)}），已自动重新排队（第 ${task.dispatchRetries}/${config.dispatch.maxRetries} 次重试）——若反复失败会转入放弃池等人工处理`);
       // 入库样本失败回填（2026-10-16）：重试若成功会再覆盖为「成功」——末次真实结果为准
@@ -385,6 +385,16 @@ function installSettle(proto, helpers = {}) {
       assignedPrinter: t.assignedPrinter || null, // v148（审查 P1）：排队池「等什么」join 字段——此前缺失致前端四分支全死代码
       remaining: Number(t.remaining) > 0 ? Number(t.remaining) : 0, // 份数续打剩余
       estMinutes: Number(t.estMinutes) > 0 ? Number(t.estMinutes) : null, // 预估时长（队列 ETA）
+      // v168 E-4（等待时长透出）：本单被上一单取件闸挡住时透出挂闸时刻（ms 时间戳）——
+      // 前端「等取件道」显示「已等 Xh / 24h TTL」。assignedPrinter 是机名而 receiptHold 键是
+      // 机 id（同 nudgeQueueHolder 定位链），先经 printerManager 解析；无指定机/机不在册/
+      // 该机无闸 = null（正常排队或等打印释放）。只加字段不改既有字段
+      holdAt: (() => {
+        if (!t.assignedPrinter) return null;
+        const st = printerManager.getAllPrinterStates().find((p) => p.name === t.assignedPrinter);
+        if (!st) return null;
+        return this.receiptHold.has(st.id) ? (this.receiptHoldAt.get(st.id) || null) : null;
+      })(),
     }));
   };
 

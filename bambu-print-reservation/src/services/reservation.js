@@ -451,7 +451,7 @@ class ReservationService {
       return { success: true, idempotent: true, note: '单据已终态，无需重复取消' };
     }
 
-    store.updateStatus(id, config.status.CANCELLED, '取消预约');
+    store.updateStatus(id, config.status.CANCELLED, '取消预约', { type: 'cancel' }); // v168 类型化（裁决②）
     const dispatcher = require('./dispatcher');
     dispatcher.dequeue(id); // 队列中/分发中/打印中（停机）统一由 dequeue 处理
 
@@ -568,7 +568,7 @@ class ReservationService {
     // 落地；防御式探测保留（极端并发/旧实例热更新窗口下静默跳过，不炸主流程）
     if (typeof store.appendHistory === 'function') {
       try {
-        store.appendHistory(src.id, `被复刻为新单 ${record.id}`);
+        store.appendHistory(src.id, `被复刻为新单 ${record.id}`, { type: 'reprint-clone', data: { newId: record.id } });
       } catch (err) {
         // 源单极端并发下被删等异常不中断复刻主流程（新单已落档）
         console.warn(`appendHistory(源单轨迹) 失败（复刻 ${record.id} ← ${src.id}）:`, err.message);

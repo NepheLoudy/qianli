@@ -195,7 +195,7 @@ function installAcceptance(proto, helpers = {}) {
       this.trigger('receipt-ack');
       console.log(`[分发] 视觉判定已取：${recordId}（判定人 ${judgedBy || '?'}）——闸清，队列继续`);
       storeSafe(() => reservationStore.appendHistory(recordId,
-        `视觉核对判定已取走（判定人：${judgedBy || '?'}）——队列放行`), 'visual-history');
+        `视觉核对判定已取走（判定人：${judgedBy || '?'}）——队列放行`, { type: 'visual-verdict' }), 'visual-history');
       return { verdict, released: true };
     }
     // onboard：闸保持 + DM 申请人（「取件后若还是未取发私信提醒」曼波令原文）
@@ -203,7 +203,7 @@ function installAcceptance(proto, helpers = {}) {
     // v130 对冲（核查工位抓出）：确认时已先落「取件回执」轨迹——onboard 判定必须
     // 追加对冲条目，防单据轨迹读起来像「已确认取走」
     storeSafe(() => reservationStore.appendHistory(recordId,
-      `视觉核对判定**未取走**（判定人：${judgedBy || '?'}）——取件回执暂缓生效，闸保持`), 'visual-history');
+      `视觉核对判定**未取走**（判定人：${judgedBy || '?'}）——取件回执暂缓生效，闸保持`, { type: 'visual-verdict' }), 'visual-history');
     pending.remindedAt = Date.now();
     this.visualPending.set(recordId, pending);
     storeSafe(() => require('../reservation').notifyApplicantDm(recordId,
@@ -314,7 +314,7 @@ function installAcceptance(proto, helpers = {}) {
               console.log(`[分发] ✅ 视觉重判 cautious 二连判空：${recordId}（${verdict.diffPct}%，连续 ${p.cautiousStreak} 轮）——场景合法变化，摘闸（基准不自校准，等下轮正常确认）`);
               plaza.append({ event: '视觉取件确认', title: `${p.printerName} 连续二轮判空（像素漂移=场景变化）——滞留单自动放行` });
               storeSafe(() => reservationStore.appendHistory(recordId,
-                `视觉复查连续二轮判空（像素 ${verdict.diffPct}%，场景合法变化）——取件闸自动放行`), 'visual-cautious-history');
+                `视觉复查连续二轮判空（像素 ${verdict.diffPct}%，场景合法变化）——取件闸自动放行`, { type: 'visual-round', data: { round: p.cautiousStreak, verdict: 'empty' } }), 'visual-cautious-history');
               return;
             }
             console.warn(`[分发] 视觉重判 cautious：${recordId}（${verdict.note}）——保留待核，下轮重验（cautious 第 ${p.cautiousStreak} 轮）`);
@@ -333,14 +333,14 @@ function installAcceptance(proto, helpers = {}) {
             console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，基准照已更新`);
             plaza.append({ event: '视觉取件确认', title: `${p.printerName} 板面已确认取走——滞留单自动放行` });
             storeSafe(() => reservationStore.appendHistory(recordId,
-              `视觉复查判定板面已清（${verdict.diffPct}%）——取件闸自动放行，队列继续`), 'visual-recheck-history'); // v149：plaza off 时单据留痕
+              `视觉复查判定板面已清（${verdict.diffPct}%）——取件闸自动放行，队列继续`, { type: 'visual-round', data: { verdict: 'empty' } }), 'visual-recheck-history'); // v149：plaza off 时单据留痕
           } else if (verdict.empty === false) {
             console.warn(`[分发] 视觉重判仍有件：${recordId}（${verdict.diffPct}%）${dmCapped ? '（DM 已达上限，继续重判盯梢）' : `——DM 提醒申请人（第 ${p.remindCount} 次）`}`);
             // v158b P2-4：自动重判「有件」补对冲轨迹——确认按钮/v158 快捷指令都是先落回执
             // 再判定，单据轨迹停在「已确认取件」而闸实际保持，审计面读起来像已取走；
             // 对齐 resolveVisual 人工裁决路径的 v130 对冲口径
             storeSafe(() => reservationStore.appendHistory(recordId,
-              `视觉复查判定**未取走**（像素 ${verdict.diffPct}%）——取件回执暂缓生效，闸保持待复核`), 'visual-recheck-history');
+              `视觉复查判定**未取走**（像素 ${verdict.diffPct}%）——取件回执暂缓生效，闸保持待复核`, { type: 'visual-round', data: { verdict: 'occupied' } }), 'visual-recheck-history');
             if (!dmCapped) {
               storeSafe(() => require('../reservation').notifyApplicantDm(recordId,
                 `📦 取件提醒：${p.printerName} 上的打印件（${recordId}）经摄像头复查**还在板上**（已提醒 ${p.remindCount}/3 次）——请尽快取件，板上件会影响后续打印。`), 'visual-auto');
@@ -536,7 +536,7 @@ function installAcceptance(proto, helpers = {}) {
           const lastNote0 = Array.isArray(rec0.history) && rec0.history.length ? String(rec0.history[rec0.history.length - 1].note || '') : '';
           if (!lastNote0.includes('视觉模块工作中')) {
             storeSafe(() => reservationStore.appendHistory(recordId,
-              `👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`), 'visual-working');
+              `👁 视觉模块工作中：摄像头正在确认 ${printerName} 板面是否清空（放行排队任务）——确认通过后自动开打，无需人工`, { type: 'visual-start' }), 'visual-working');
           }
         }
       } catch { /* 单不在本地 store（external/镜像）——跳过轨迹，验收照常 */ }
@@ -592,7 +592,7 @@ function installAcceptance(proto, helpers = {}) {
             try {
               if (reservationStore.get(recordId)) {
                 storeSafe(() => reservationStore.appendHistory(recordId,
-                  `👁 视觉模块工作中：${printerName} 板面初判为空，进行二连确认（第 ${st.grayStreak}/2 轮，约 1 分钟/轮）——通过后自动开打`), 'visual-working');
+                  `👁 视觉模块工作中：${printerName} 板面初判为空，进行二连确认（第 ${st.grayStreak}/2 轮，约 1 分钟/轮）——通过后自动开打`, { type: 'visual-round', data: { round: st.grayStreak, verdict: 'cautious' } }), 'visual-working');
               }
             } catch { /* external 单跳过 */ }
           }
@@ -1025,7 +1025,7 @@ function installAcceptance(proto, helpers = {}) {
       console.warn(`[分发] 取件闸超时自动放行：printer=${pid}（${rid}，挂置 ${ageHours.toFixed(1)}h ≥ TTL ${config.dispatch.receiptTtlHours}h）——队列恢复，请人工确认台板件已取走`);
       // rid 是 recordId（manual- 前缀已在上方 continue 掉），单据轨迹落档提醒
       storeSafe(() => reservationStore.appendHistory(rid,
-        `取件确认超时自动放行（挂置 ${ageHours.toFixed(1)} 小时）——机器已对队列开放，请确认台板件已取走后再开新件`), 'receipt-ttl');
+        `取件确认超时自动放行（挂置 ${ageHours.toFixed(1)} 小时）——机器已对队列开放，请确认台板件已取走后再开新件`, { type: 'receipt-ack', data: { via: 'ttl' } }), 'receipt-ttl');
     }
   };
 
@@ -1066,7 +1066,7 @@ function installAcceptance(proto, helpers = {}) {
     notifyUserDm(holderId,
       `📦 取件催办：你的件在 ${printerName} 上（单 ${rid}）还没确认取走——后面有排队的小伙伴在等这块板。取走后请回页面点「确认取件」（或回复取件码），队列会立即放行~`);
     storeSafe(() => reservationStore.appendHistory(recordId,
-      `📣 已向上一单取件人（${holderName}）发送取件催办`), 'nudge');
+      `📣 已向上一单取件人（${holderName}）发送取件催办`, { type: 'nudge' }), 'nudge');
     return { ok: true, nudged: holderName, holdRecordId: rid };
   };
 
@@ -1112,7 +1112,7 @@ function installAcceptance(proto, helpers = {}) {
     try {
       const rec = reservationStore.get(entry.recordId);
       if (rec) {
-        const out = reservationStore.acknowledgeReceipt(entry.recordId, { displayName: receiptBy, id: String(senderId || '') });
+        const out = reservationStore.acknowledgeReceipt(entry.recordId, { displayName: receiptBy, id: String(senderId || '') }, { type: 'receipt-code' });
         receiptBy = (out.receipt && out.receipt.by) || receiptBy;
       }
     } catch (err) {

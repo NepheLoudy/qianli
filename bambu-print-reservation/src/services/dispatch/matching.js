@@ -139,7 +139,7 @@ function installMatching(proto, helpers = {}) {
       task.startedAt = task.startedAt || Date.now();
       this.printing.set(hit.id, task);
       printerManager.updateState(hit.id, { activeTask: task });
-      storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.PRINTING, `回执丢失补记：已在 ${hit.name} 打印`), 'lost-ack');
+      storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.PRINTING, `回执丢失补记：已在 ${hit.name} 打印`, { type: 'queue' }), 'lost-ack'); // v168 类型化（裁决②）：补记=回队列/在打语义，复用 queue 族
       healed = true;
     }
     return healed;
@@ -229,7 +229,7 @@ function installMatching(proto, helpers = {}) {
               const lastNote = Array.isArray(rec.history) && rec.history.length ? String(rec.history[rec.history.length - 1].note || '') : '';
               const noteTxt = `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`;
               if (!lastNote.includes('视觉模块工作中') || lastNote !== noteTxt) {
-                storeSafe(() => reservationStore.appendHistory(task.recordId, noteTxt), 'visual-working');
+                storeSafe(() => reservationStore.appendHistory(task.recordId, noteTxt, { type: 'visual-start' }), 'visual-working');
               }
             }
           } catch { /* external/镜像单跳过 */ }

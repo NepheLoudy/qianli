@@ -35,6 +35,34 @@ const TRANSITIONS = {
 // 历史轨迹截尾（防无限增长；200 条足够回溯单据全生命周期）
 const HISTORY_CAP = 200;
 
+// 历史事件受控词表（v168 history 类型化，第三轮 D/E 线共同裁决）：appendHistory/updateStatus
+// 的 meta.type 必须在枚举内否则抛错——防 type 散落漂移。无 type 的旧条目读取原样保留
+//（读侧 h.type ?? null，前端正则兜底），不做迁移。前端消费契约与本表对齐：
+// index.html STAGE_BY_TYPE / 拒收向导 TRIG_TYPES / status.html REASON_TYPES。
+const HISTORY_EVENT_TYPES = [
+  'submit', 'approve', 'reject', 'queue', 'queue-hold', 'cancel', 'fail', // 提交/审批/排队族/取消/失败重排
+  'visual-start', 'visual-round', 'visual-verdict',                // 视觉判定链
+  'receipt-ack', 'receipt-code', 'nudge',                          // 取件/取件码/催办
+  'reject-material', 'early-fail', 'storage-hold', 'color-downgrade', // 拒收/失败/熔断/降级
+  'reprint-clone',                                                 // 复刻血缘
+];
+
+/** history 条目统一构造（v168）：{at, from, to, note} 基座 + meta={type?,data?} 均可选——
+ * 无 meta 时与旧形态逐字段一致（键序/键集零变化，旧消费零破坏）；type 不在受控词表抛错 */
+function buildHistoryEntry(at, from, to, note, meta = {}) {
+  const entry = { at, from, to, note };
+  if (meta && typeof meta === 'object') {
+    if (meta.type !== undefined) {
+      if (!HISTORY_EVENT_TYPES.includes(meta.type)) {
+        throw new Error(`非法 history type「${String(meta.type)}」——必须在 HISTORY_EVENT_TYPES 受控词表内`);
+      }
+      entry.type = meta.type;
+    }
+    if (meta.data !== undefined) entry.data = meta.data;
+  }
+  return entry;
+}
+
 // mtime 缓存（2026-10-08）：预约低频写但读频繁（列表轮询/指令/审批每次都全文件 parse），
 // 以文件 mtime 作新鲜度凭证——外部手改文件（运维/测试）mtime 变化自动失效重读，
 // 本模块写入后直接刷新缓存，语义与每次重读完全一致
@@ -235,8 +263,8 @@ const reservationStore = {
     return load().filter((r) => r.status === status).length;
   },
 
-  /** 状态流转（状态机校验非法流转即抛）；printer 可选记录分配结果 */
-  updateStatus(id, to, note = '') {
+  /** 状态流转（状态机校验非法流转即抛）；meta={type?,data?} 第四参透传进 history 条目 */
+  updateStatus(id, to, note = '', meta = {}) {
     const records = load();
     const record = records.find((r) => r.id === id);
     if (!record) throw new Error(`预约不存在: ${id}`);
@@ -245,7 +273,7 @@ const reservationStore = {
       throw new Error(`状态机不允许「${record.status}」→「${to}」`);
     }
     const at = new Date().toISOString();
-    record.history.push({ at, from: record.status, to, note });
+    record.history.push(buildHistoryEntry(at, record.status, to, note, meta));
     if (record.history.length > HISTORY_CAP) record.history = record.history.slice(-HISTORY_CAP);
     record.status = to;
     record.updatedAt = at;
@@ -301,7 +329,7 @@ const reservationStore = {
    * 幂等（重复回执覆盖为最新）；终态单均可回执（巡检补完成的老单也能补确认）。
    * 队列闸的清理由 dispatcher.acknowledgeReceipt 负责（端点串联两步）。
    */
-  acknowledgeReceipt(id, user) {
+  acknowledgeReceipt(id, user, meta = {}) {
     const records = load();
     const record = records.find((r) => r.id === id);
     if (!record) throw new Error(`预约不存在: ${id}`);
@@ -316,19 +344,23 @@ const reservationStore = {
       at: new Date().toISOString(),
     };
     record.updatedAt = record.receipt.at;
-    record.history.push({ at: record.receipt.at, from: record.status, to: record.status, note: `取件回执：${record.receipt.by}` });
+    // v168 类型化（E-3 裁决「确认→receipt-ack」）：回执条目落受控 type；meta.type 可覆盖
+    //（取件码通道传 receipt-code——申请人本人回码强确认，与页面确认分型）；非法 type 抛错
+    const m = { type: 'receipt-ack', ...(meta && typeof meta === 'object' ? meta : {}) }; // 默认 receipt-ack，meta 可覆盖 type/补 data
+    record.history.push(buildHistoryEntry(record.receipt.at, record.status, record.status, `取件回执：${record.receipt.by}`, m));
     if (record.history.length > HISTORY_CAP) record.history = record.history.slice(-HISTORY_CAP);
     save(records);
     return { ...record };
   },
 
-  /** 轨迹追加（不流转状态）：复刻血缘等「单据间事件」记档（2026-11-04 任务卡 B） */
-  appendHistory(id, note) {
+  /** 轨迹追加（不流转状态）：复刻血缘等「单据间事件」记档（2026-11-04 任务卡 B）
+   * v168 类型化：meta={type?,data?} 可选——type 受控词表校验（非法抛错），无 meta 时落档与旧形态逐字段一致 */
+  appendHistory(id, note, meta = {}) {
     const records = load();
     const record = records.find((r) => r.id === id);
     if (!record) throw new Error(`预约不存在: ${id}`);
     const at = new Date().toISOString();
-    record.history.push({ at, from: record.status, to: record.status, note });
+    record.history.push(buildHistoryEntry(at, record.status, record.status, note, meta));
     if (record.history.length > HISTORY_CAP) record.history = record.history.slice(-HISTORY_CAP);
     record.updatedAt = at;
     save(records);
@@ -372,4 +404,5 @@ const reservationStore = {
 };
 
 reservationStore._saveForBackfill = save; // v84：DNA 回填脚本专用保存通道（受控导出，不进常规 API）
+reservationStore.HISTORY_EVENT_TYPES = HISTORY_EVENT_TYPES; // v168：history 受控词表（测试/前端契约核对用）
 module.exports = reservationStore;
