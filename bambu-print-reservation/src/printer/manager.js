@@ -2,7 +2,7 @@ const config = require('../config');
 const PrinterClient = require('./client');
 const FlashforgeClient = require('./flashforge');
 const bitableApi = require('../feishu/bitable');
-const { capabilitiesFor } = require('./capabilities');
+const { capabilitiesFor, supports, STATE_SETS } = require('./capabilities');
 
 /**
  * 机型 → 品牌适配层分派（2026-10-18 P0：能力矩阵统一收编，见 capabilities.js，
@@ -64,7 +64,8 @@ function resolveJobEvent(prevState, to, hasActiveTask) {
  * 速度/风扇/灯/gcode 打印中可用（调参正是打印中的需求），不走此门。
  */
 function canJogMachine(gcodeState) {
-  return ['IDLE', 'FINISH', 'FAILED'].includes(String(gcodeState || '').toUpperCase());
+  // v167 B 线迁移②：集合收编进 capabilities.STATE_SETS.idleOnly（单一事实源）
+  return STATE_SETS.idleOnly.includes(String(gcodeState || '').toUpperCase());
 }
 
 /**
@@ -575,47 +576,63 @@ class PrinterManager {
   }
 
   // ============ 全量远控转发（2026-10-15 观察台 v55）============
-  // 通用闸门：连接在、品牌支持（新指令仅拓竹链路有实现）；状态门控在端点层用 canJogMachine
+  // 通用闸门：连接在、命令支持（v167 B 线迁移②起品牌+状态口径走 capabilities
+  // 支持矩阵——守卫仍是唯一执行点，只是判定源收编）；状态门控在端点层用 canJogMachine
 
-  _bambuClient(printerId) {
+  _bambuClient(printerId, cmd) {
     const client = this.clients[printerId];
     if (!client || !client.connected) {
       throw new Error('打印机未连接');
     }
-    if (this.printerStates[printerId].brand !== 'bambu') {
+    // 品牌谓词收编（v167 B 线迁移②）：品牌→命令的支持判定走 capabilities 支持矩阵
+    // （supports 是唯一事实源）。通道身份另有一闸：本守卫只服务拓竹链路方法，
+    // 闪铸机打进来按原语义拒绝——速度/风扇/温度三键矩阵里是双品牌共有（拓竹 MQTT
+    // 与闪铸 /control 各有实现），通道归属不在矩阵管辖，故保留这一处通道闸。
+    const st = this.printerStates[printerId];
+    const brand = (st && st.brand) || 'bambu';
+    if (brand !== 'bambu') {
       throw new Error('该机型品牌不支持此指令（仅拓竹链路）');
+    }
+    const verdict = supports(brand, cmd, st && st.gcodeState);
+    if (!verdict.ok) {
+      throw new Error(verdict.reason);
     }
     return client;
   }
 
   setSpeedOnPrinter(printerId, level) {
-    return this._bambuClient(printerId).setSpeed(level);
+    return this._bambuClient(printerId, 'speed').setSpeed(level);
   }
 
   setFanSpeedOnPrinter(printerId, kind, speed) {
-    return this._bambuClient(printerId).setFanSpeed(kind, speed);
+    return this._bambuClient(printerId, 'fan').setFanSpeed(kind, speed);
   }
 
   sendGcodeOnPrinter(printerId, line) {
-    return this._bambuClient(printerId).sendGcode(line);
+    return this._bambuClient(printerId, 'gcode').sendGcode(line);
   }
 
   calibrationOnPrinter(printerId, option) {
-    return this._bambuClient(printerId).calibration(option);
+    return this._bambuClient(printerId, 'calibrate').calibration(option);
   }
 
   // ============ 闪铸专属直控（2026-12-05 B 线机会③：速度/风扇/温度，协议层） ============
-  // _bambuClient 的反向模式：这三个命令走闪铸 8898 /control（printerCtl_cmd/
+  // _bambuClient 的镜像模式：这三个命令走闪铸 8898 /control（printerCtl_cmd/
   // temperatureCtl_cmd），拓竹 MQTT 链路自有同名实现（上方 setSpeedOnPrinter 等），
   // 两套方法名分开、品牌守卫各自把门。返回值带 reflected 回读判定——端点层（主线接）
   // 不得把「sent 且 reflected:false」当成功播报。
 
-  _flashforgeClient(printerId) {
+  _flashforgeClient(printerId, cmd) {
     const client = this.clients[printerId];
     if (!client || !client.connected) {
       throw new Error('打印机未连接');
     }
-    if (this.printerStates[printerId].brand !== 'flashforge') {
+    // 品牌谓词收编（v167 B 线迁移②）：品牌→命令的支持判定走 capabilities 支持矩阵
+    // （supports 是唯一事实源）。通道身份另有一闸：本守卫只服务闪铸链路方法，拓竹机
+    // 打进来按原语义拒绝——速度/风扇/温度三键矩阵里是双品牌共有，通道归属不在矩阵管辖。
+    const st = this.printerStates[printerId];
+    const brand = (st && st.brand) || 'bambu';
+    if (brand !== 'flashforge') {
       throw new Error('该机型品牌不支持此指令（速度/风扇/温度直控为闪铸专属指令）');
     }
     // v163 打印态守卫（2026-12-05 A5P/C5P 空闲态真机实测）：三命令机端全 ACK
@@ -624,32 +641,33 @@ class PrinterManager {
     // 层只能事后发现，白白等 12s 超时回 202）。暂停态放行（暂停中调温合理）。
     // 状态口径：printerStates 归一 gcodeState（requireIdleForMachine 的镜像语义——
     // 那边放行 IDLE/FINISH/FAILED，这边反过来只放 PRINTING/PAUSE）。
-    const st = this.printerStates[printerId];
-    const gs = String((st && st.gcodeState) || '').toUpperCase();
-    if (!['PRINTING', 'PAUSE'].includes(gs)) {
-      throw new Error(`速度/风扇/温度仅打印中可调（机端空闲态会受理但忽略，实测 2026-12-05 A5P/C5P）——当前「${(st && st.status) || gs || '未知'}」`);
+    // v167 B 线迁移②：品牌+状态双闸合并为 supports('flashforge', cmd) 单次判定。
+    const verdict = supports(brand, cmd, st && st.gcodeState);
+    if (!verdict.ok) {
+      const gs = String((st && st.gcodeState) || '').toUpperCase();
+      throw new Error(`${verdict.reason}——当前「${(st && st.status) || gs || '未知'}」`);
     }
     return client;
   }
 
   /** 闪铸打印速度倍率（50-150，printerCtl_cmd speed；带回读验证） */
   setFlashforgeSpeedOnPrinter(printerId, mag, opts) {
-    return this._flashforgeClient(printerId).setSpeed(mag, opts);
+    return this._flashforgeClient(printerId, 'speed').setSpeed(mag, opts);
   }
 
   /** 闪铸风扇转速百分比（0-100；kind=cooling/chamber/both，printerCtl_cmd；带回读验证） */
   setFlashforgeFanSpeedOnPrinter(printerId, percent, kind, opts) {
-    return this._flashforgeClient(printerId).setFanSpeed(percent, kind, opts);
+    return this._flashforgeClient(printerId, 'fan').setFanSpeed(percent, kind, opts);
   }
 
   /** 闪铸目标温度（{nozzle, bed} 至少一项，temperatureCtl_cmd；带回读验证） */
   setFlashforgeTempOnPrinter(printerId, nozzle, bed, opts) {
-    return this._flashforgeClient(printerId).setTemp(nozzle, bed, opts);
+    return this._flashforgeClient(printerId, 'temp').setTemp(nozzle, bed, opts);
   }
 
   // 温度/AMS/文件管理（v56 设备化）：温度与 AMS 切槽仅拓竹链路有实现
   setNozzleTempOnPrinter(printerId, deg) {
-    return this._bambuClient(printerId).setNozzleTemp(deg);
+    return this._bambuClient(printerId, 'temp').setNozzleTemp(deg);
   }
 
   /**
@@ -667,11 +685,11 @@ class PrinterManager {
   }
 
   setBedTempOnPrinter(printerId, deg) {
-    return this._bambuClient(printerId).setBedTemp(deg);
+    return this._bambuClient(printerId, 'temp').setBedTemp(deg);
   }
 
   amsChangeFilamentOnPrinter(printerId, amsId, trayId) {
-    return this._bambuClient(printerId).amsChangeFilament(amsId, trayId);
+    return this._bambuClient(printerId, 'ams-switch').amsChangeFilament(amsId, trayId);
   }
 
   /** 清除任务残留（admin）。拓竹=clean_print_error（多形态组帧见 client.cleanPrintError）；
@@ -689,23 +707,23 @@ class PrinterManager {
   }
 
   listSdcardFilesOnPrinter(printerId) {
-    return this._bambuClient(printerId).listSdcardFiles();
+    return this._bambuClient(printerId, 'gcode').listSdcardFiles();
   }
 
   deleteSdcardFileOnPrinter(printerId, name) {
-    return this._bambuClient(printerId).deleteSdcardFile(name);
+    return this._bambuClient(printerId, 'gcode').deleteSdcardFile(name);
   }
 
   homeOnPrinter(printerId) {
-    return this._bambuClient(printerId).home();
+    return this._bambuClient(printerId, 'home').home();
   }
 
   moveAxisOnPrinter(printerId, axis, distance) {
-    return this._bambuClient(printerId).moveAxis(axis, distance);
+    return this._bambuClient(printerId, 'move').moveAxis(axis, distance);
   }
 
   unloadFilamentOnPrinter(printerId) {
-    return this._bambuClient(printerId).unloadFilament();
+    return this._bambuClient(printerId, 'unload').unloadFilament();
   }
 
   /** 摄像头上游流（拓竹 P1/A1 系 TCP6000；每个观看客户端独立 socket） */

@@ -404,11 +404,22 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(statusSrc.includes('/api/printers/${id}/ff/${kind}'), '三命令前端必须接线（/ff/${kind} 模板 fetch）');
     ['speed', 'fan', 'temp'].forEach((k) => assert.ok(statusSrc.includes("kind === '" + k + "'"), '三命令 kind 分派缺：' + k));
     // ⑥ 打印态守卫（2026-12-05 空闲态真机实测：三命令 ACK 但全空转，A5P/C5P 双机一致）——
-    //    manager 层非 PRINTING/PAUSE 人话拒绝不发包；前端非打印态置灰不渲染控件
-    assert.ok(/\['PRINTING', 'PAUSE'\]\.includes\(gs\)/.test(managerSrc), 'manager 打印态守卫必须只放行 PRINTING/PAUSE');
-    assert.ok(managerSrc.includes('仅打印中可调'), 'manager 守卫必须人话说明「机端空闲态会受理但忽略」');
+    //    manager 层非 PRINTING/PAUSE 人话拒绝不发包；前端非打印态置灰不渲染控件。
+    //    v167 B 线迁移②起：守卫判定走 capabilities 支持矩阵（supports 单一事实源），
+    //    文案与 printOnly 集合搬进 capabilities.js——锚改为「manager 守卫接线 supports()」
+    //    +「capabilities.js 保有仅打印中可调文案与 PRINTING/PAUSE 集合」。
+    const capSrc = read('src/printer/capabilities.js');
+    assert.ok(managerSrc.includes("supports(brand, cmd, st && st.gcodeState)"),
+      'manager 守卫必须走 supports()（capabilities 单一事实源），不得自写品牌谓词');
+    assert.ok(managerSrc.indexOf('_flashforgeClient(printerId, cmd)') !== -1,
+      'manager._flashforgeClient 必须收 cmd 参数查矩阵');
+    assert.ok(capSrc.includes('仅打印中可调'), '「机端空闲态会受理但忽略」人话文案必须在 capabilities.js 保有');
+    assert.ok(capSrc.indexOf("printOnly: ['PRINTING', 'PAUSE']") !== -1,
+      'capabilities.STATE_SETS.printOnly 必须只放行 PRINTING/PAUSE（indexOf 显式断言，防 -1 碰巧）');
+    assert.ok(managerSrc.indexOf('${verdict.reason}——当前「') !== -1,
+      'manager 守卫拒绝文案必须拼接 supports() 结论+当前状态上下文（indexOf 显式断言，防 -1 碰巧）');
     assert.ok(statusSrc.includes('仅打印中可调'), '前端非打印态必须置灰并提示仅打印中可调');
-    assert.ok(/const ffPrinting = \['PRINTING', 'PAUSE'\]\.includes\(/.test(statusSrc), '前端置灰口径必须与 manager 守卫一致（PRINTING/PAUSE）');
+    assert.ok(/const ffPrinting = \['PRINTING', 'PAUSE'\]\.includes\(/.test(statusSrc), '前端置灰口径必须与守卫一致（PRINTING/PAUSE）');
     assert.ok(statusSrc.includes('已受理，机端尚未体现'), '202/reflected:false 中间态文案必须存在');
     assert.ok(statusSrc.includes('已钳位到'), 'clamped:true 必须渲染钳位标注');
     assert.ok(statusSrc.includes('视觉核对中'), 'P2-2 视觉核对中间态必须存在');

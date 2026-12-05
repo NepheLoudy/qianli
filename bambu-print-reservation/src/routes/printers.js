@@ -22,6 +22,7 @@ const printerManager = require('../printer/manager');
 const { BAMBU_FILAMENT_PRESETS } = require('../printer/client');
 const FlashforgeClient = require('../printer/flashforge');
 const { findApiPrinter, getSliceLayers } = require('./shared');
+const { STATE_SETS } = require('../printer/capabilities');
 
 const router = express.Router();
 
@@ -173,10 +174,12 @@ router.get('/:id', requireUser(), (req, res) => {
 //   低危（暂停/恢复/灯/速度/风扇）= reviewer+；危险（停止/gcode/动机械）= admin
 //   「动机械」（回原点/轴移动/校准/退料）另有状态门控：仅空闲/完成/故障态可发（canJogMachine）
 
-// 动机械门控前置校验：非空闲态 409（前端按钮置灰为第一道，这里硬校验兜底）
+// 动机械门控前置校验：非空闲态 409（前端按钮置灰为第一道，这里硬校验兜底）。
+// v167 B 线迁移②：空闲集合改读 capabilities.STATE_SETS.idleOnly（单一事实源，
+// 与 manager.canJogMachine 同源——此前两处各写一份字面数组）。409 语义与文案不变。
 function requireIdleForMachine(printerId, res) {
   const st = printerManager.getPrinterState(printerId);
-  if (!printerManager.canJogMachine(st ? st.gcodeState : '')) {
+  if (!STATE_SETS.idleOnly.includes(String((st && st.gcodeState) || '').toUpperCase())) {
     res.status(409).json({ error: `打印机非空闲态（${st ? st.status : '未知'}），禁止动机械指令` });
     return false;
   }
