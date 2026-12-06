@@ -551,6 +551,11 @@ class ReservationService {
         assignedPrinter: pick('assignedPrinter', src.assignedPrinter),
         isUrgent: pick('isUrgent', src.isUrgent),
         quantity: pick('quantity', src.quantity),
+        // v170g（曼波实案「复刻特种件被分发为普通耗材」）：特种槽位指定随复刻携带——
+        // 提单「特种耗材开关」指定的 prefTray/prefTrays 不带，复刻单退回自动映射=
+        // 特种件按普通槽打（R20261206-011→R20261207-001 实案：AMS 0 特种指定丢失）
+        prefTray: pick('prefTray', src.prefTray),
+        prefTrays: pick('prefTrays', src.prefTrays),
         estMinutes: src.estMinutes,
         selection: src.selection || {},
         spatial: src.spatial || null, // 3D 标注随复刻单携带（同几何同工况）

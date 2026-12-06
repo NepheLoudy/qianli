@@ -172,6 +172,10 @@ const reservationStore = {
       // v124 特种槽手动指定（提单侧）：申请人开「特种耗材开关」随单指定的 AMS 槽——
       // {slot: 'AMS 0·槽N'} 形态（approvet 链 resolveTray 校验存在性；审批显式指定可覆盖）
       prefTray: input.prefTray || null,
+      // v170g（曼波实案「复刻特种件被分发为普通耗材」）：多耗材逐条指定随单持久化——
+      // 此前 create 白名单只有 prefTray，prefTrays（[{slot}|null,...]，null=该条自动）
+      // 提单侧带进来也被丢弃，审批/分发链拿不到逐条指定
+      prefTrays: Array.isArray(input.prefTrays) ? input.prefTrays : null,
       materialType: String(input.materialType || '').trim(),
       color: String(input.color || '').trim(),
       assignedPrinter: String(input.assignedPrinter || '').trim(),

@@ -175,6 +175,29 @@ check('reprint 血缘:分字段隔离——源单自身不带 sourceRecordId', a
   try { fs.unlinkSync(srcFile); } catch { /* 收尾 */ }
 });
 
+check('reprint 血缘:v170g 特种槽位随复刻携带（prefTray/prefTrays 不丢——曼波实案 011→007-001 AMS 0 特种指定丢失被普通槽打）', async () => {
+  const srcFile = path.join(os.tmpdir(), `bambu-lineage-special-${process.pid}.3mf`);
+  fs.writeFileSync(srcFile, 'fake-content');
+  const rec = submit({
+    fileName: 'special.3mf',
+    filePath: srcFile,
+    prefTray: { slot: 'AMS 0' },
+    prefTrays: [{ slot: 'AMS 0' }, null],
+  });
+  for (const s of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, s, 't');
+  const copy = await reservationService.reprintReservation(rec.id, { id: 'u-x', displayName: '复刻人' }, {});
+  // 持久化层断言（同血缘 P1-3 口径）：返回值兜底不能掩盖 create 白名单缺失
+  const persisted = store.get(copy.id);
+  assert.deepStrictEqual(persisted.prefTray, { slot: 'AMS 0' }, '复刻单应持久化源单 prefTray（特种槽指定）');
+  assert.deepStrictEqual(persisted.prefTrays, [{ slot: 'AMS 0' }, null], '复刻单应持久化源单 prefTrays（多耗材逐条指定，null=该条自动）');
+  // overrides 显式覆盖仍优先（pick 语义）
+  const copy2 = await reservationService.reprintReservation(rec.id, { id: 'u-x', displayName: '复刻人' }, { prefTray: { slot: 'AMS 1' } });
+  assert.deepStrictEqual(store.get(copy2.id).prefTray, { slot: 'AMS 1' }, 'overrides 显式指定优先于源单携带');
+  for (const f of [copy.filePath, copy2.filePath, srcFile]) {
+    try { fs.unlinkSync(f); } catch { /* 收尾 */ }
+  }
+});
+
 // ---------- 收尾：异步用例全部落定后清理与总结 ----------
 // appendHistory 契约预演必须串行在全部用例落定之后跑：它 monkey-patch 共享 store
 // 单例，与并发在飞的其它 async 用例互踩（其它用例的 reprint 恢复执行时也会调到
