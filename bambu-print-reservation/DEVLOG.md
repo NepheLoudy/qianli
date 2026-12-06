@@ -2237,3 +2237,22 @@
 - **防线**：dispatcher-test 新增 v170a 静态锚（https 分流判据在位+恒等三元残骸绝迹+非 200 如实日志锚）。
 - 与 v170 主批同属「绝不静默」主题：v160 复活 announce 时的审查只查了「调用点有没有接」，没实测「发出去的报文长什么样」——webhook 域名是 https 而代码模板抄自旧 http 时代，测试断言又只锚「代码在位」不锚「发送成功」。教训：复活假发送通道时必须有一次真实发送验证。
 - 部署随 v170 第二次 push（同版热修）。生产验证：https 分流代码串在位（grep=1）、errlog 零 ReferenceError/TypeError/SyntaxError、health 双 200（printers=6）、v170 主批三代码串（softVerdict×11/wideBlock×13/滞留升级×11）在位、guide/status「24h 自动放行」文案绝迹（grep=0）。
+
+### v170b · 2026-12-06 · fix（曼波贴图实锤「播报不明不白」）
+
+**announce 简报 text 消息双毛病——详情截断+markdown 裸露，改卡片通道**
+
+- **实锤**：群里缺料提醒只有「** ⚠ 有 1 个打印任务因缺料等待**」一行——①旧实现把卡片文本化只取 `elements[0].content`（标题行），缺什么料/哪台机/处理指引（elements[1+]）全截掉；②`msg_type:'text'` 不渲染 markdown，`**` 裸露。
+- **修复**：announce 改走 `bot.sendMessage` 卡片通道（fetch 原生 https+markdown 渲染+全 elements 保留），字符串 card 包 `buildTextCard(name, card)`（name 当标题）；v170a 的手工 http/https 分流随之退役（sendMessage 内 fetch 处理+非 0 code 如实抛错）；onError 回调/30min 同名节流保留，`targetUrl` 第 4 参改为真实消费。
+- **验证**：测试闸 75 套全过；部署后生产侧走等价路径（buildTextCard+sendMessage+同 webhook）真实自检一条成功——v170a「复活通道必须真实发送验证」教训二次执行。
+- 附：A5P 复刻件 R20261206-003 当天全链零人工打完（395 层）+004 自动接棒——完成弹窗挡控制链被 cleanupMachineAfterJob 自动清屏打断（热修51 机制首次实战生效实锤），002 同型失败未复现。
+- 锚点 e759eda。
+
+### v170c · 2026-12-06 · feat（曼波问「机器在卡这种提醒为什么没有私信」）
+
+**机器级异常 DM 叫人链——挂态命中原只有日志+广场，A1mini/P1S 双挂实案**
+
+- **实锤**：A1mini/P1S 双双 FAILED 挂态（0x05004003/0x0500C011），挂态空转探测命中只打日志+广场事件流（plaza.append），群和 DM 都没到——没人盯页面就没人知道，卡了半天零私信。
+- **补链三处**：①dispatcher 新增 `notifyReviewersDm(text, label)` 模块级函数（reviewer/admin 最多 3 人，复用 notifyUserDm 静默期闸，空名单如实警告）+导出；②external 挂态空转探测命中 → DM reviewer/admin（「假故障卡住请现场查看/重启」，externalBusy 防重复=同次挂态只叫一轮）；③matching FAILED 挂态等待分支 → 申请人 DM+群播卡片各 1h 节流（打印中等待是正常排队不打扰，只叫 FAILED），口径对齐 v159d 失联 DM。
+- **同批诊断**：两机远程清错 `cleared:false`——A1mini printError 位清掉但 FAILED 粘滞（固件挂态家族，需重启）；P1S 0x0500C011 物理性错误需屏幕确认。相机也被碰歪（帧里全是桌面无板面，像素差 80%，视觉二连确认空转兜圈）——三件现场事：扶正相机+重启 A1mini、P1S 屏幕清错。恢复后 008/010 自动开打，零额外操作。
+- dispatcher-test v170c 静态锚（函数存在/导出/挂载注入/两处接线锚）。测试闸 75 套全过，已部署（health 200，notifyReviewersDm 代码串 grep 在位）。锚点 8312365。
