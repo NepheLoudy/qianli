@@ -2266,3 +2266,13 @@
 - **护栏三重**：①仅床动式拓竹机（model 含 A1 且非 X1/P1）；②仅 canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不动轴）；③每机 30min 一次（_bedRecenterAt 防循环——回中不解决根因不会无限 home）。
 - **接线四处**：复查链 cautious/gray + accept 链 cautious/gray 兜圈分支（fire-and-forget，失败只记日志不阻塞判定链）。广场播报「床回中」事件。
 - visual-pose-test ⑥ 节 2 锚（护栏三重+四处接线精确计数）。测试闸 75 套全过。锚点 a689875。
+
+### v170e · 2026-12-06 · fix（曼波「群内播报出问题了怎么一直播报」）
+
+**群播复活后的频率暴露——刷屏三层收敛**
+
+- **实锤**：v170b 群播救活后，原有频率设计全暴露——缺料提醒按 30min 节流**每半小时一张**（008 缺 TPU 卡住期间没停过）+ v170c 挂态等待 1h 一张叠加。以前 announce 假发送半个月，频率设计从未被真实检验。
+- **收敛三层**：①`materialRemindMinutes` 默认 30→120；②`notifyMaterialMissing` **缺料集合不变不重发**（needs 相同且 <2h 直接跳过——集合变化如新任务缺料才立即提醒）；③挂态等待节流 1h→3h。
+- 失败卡循环不动：有天然上限（DISPATCH_MAX_RETRIES=3 次后进放弃池停住）+ announce 30min 同名节流。
+- 同批 008 诊断：FTPS 上传成功 → project_file 下发被机端拒（A1mini 床位问题锁机端——床回中 G28 已发但 FAILED 粘滞态吃不下，需要现场确认床位后清错）。
+- 测试闸 75 套全过，health 200。锚点 c5f22ed。
