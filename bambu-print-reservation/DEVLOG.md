@@ -2287,3 +2287,12 @@
 - **附带 v170e 漏提交件收编**：`canDispatchResidueFailed` 温度证据补判（FINISH→FAILED 粘滞后 progress 残留 100 不再误判「在打」——喷嘴已冷却+无加热目标=静止残留放行；真在打/散热期仍排队等恢复；A1mini 008 实案闭环）。ops-test 断言反转+五态覆盖。
 - dispatcher-test v170c 锚反转（挂态等待群播绝迹）+v170f 锚新增（完成卡/排队卡绝迹+缺料 DM 锚+报错类保持锚）。
 - 测试闸 75 套 exit=0，部署 health 200。锚点 8a028f3。
+
+### v170g · 2026-12-07 · fix（曼波实案「复刻特种件被分发为普通耗材」）
+
+**复刻链丢特种槽位指定——双层白名单补齐**
+
+- **实案**：R20261206-011（舵面_PLA，提单特种开关指定 `prefTray {slot:"AMS 0"}`）成功按特种槽打完；曼波复刻为 R20261207-001 → **prefTray 变 null** → 审批无沿用 → 自动映射普通槽打完。特种件被普通耗材打了。
+- **双层修复**：①`reprintReservation` 的 store.create 白名单补 `prefTray`/`prefTrays` 随复刻携带（overrides 显式覆盖仍优先——pick 语义不动）；②`reservationStore.create` 补 `prefTrays` 持久化（**原白名单只有 prefTray**——多耗材逐条指定（[{slot}|null]，null=该条自动）提单侧带进来也被丢弃，审批/分发链从来拿不到）。
+- **补分发实战**：部署后复刻 011 → R20261207-002 prefTray 完整携带 → 自动审批入队 → 排队等 H2D 取件闸摘（视觉确认板空）→ 按 AMS 0 特种槽开打（审批沿用逻辑 :330「申请人意图即权威」全链验证）。
+- reprint-lineage-test 新增 v170g 锚（持久化层 deepStrictEqual + overrides 覆盖语义）。全套测试闸 exit=0，health 200。锚点见 git log。
