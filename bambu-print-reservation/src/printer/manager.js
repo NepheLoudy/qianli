@@ -76,11 +76,15 @@ function canJogMachine(gcodeState) {
  * 不放行。失联门由调用方（getAvailablePrinters 的报文新鲜度）把守。
  */
 function canDispatchResidueFailed(p) {
-  return Boolean(p)
-    && p.status === '故障'
-    && String(p.gcodeState || '').toUpperCase() === 'FAILED'
-    && !p.activeTask
-    && !(Number(p.progress) > 0);
+  if (!p || p.status !== '故障' || String(p.gcodeState || '').toUpperCase() !== 'FAILED' || p.activeTask) return false;
+  // v152：progress>0 视为在打痕迹（003 实案：取消后固件不清状态）。
+  // v170e 修正（A1mini 12-06 实案）：FINISH→FAILED 粘滞转换后 progress 残留 100
+  // 不代表在打——温度证据空闲（喷嘴无加热目标+已冷却）=静止残留，与 external.js
+  // 挂态空转探测同口径。真在打（喷嘴有目标/高温）仍排队等恢复。
+  if (!(Number(p.progress) > 0)) return true;
+  const nozzleCool = Number(p.nozzleTemp) < 50;
+  const noTarget = p.nozzleTargetTemp == null || Number(p.nozzleTargetTemp) === 0;
+  return nozzleCool && noTarget;
 }
 
 class PrinterManager {

@@ -16,7 +16,7 @@ const { isUnslicedFileName } = require('../../utils/fileTypes');
 const { brandForFileWithMeta, trayAllowed, trayPreferred, materialMatch, colorDistance, parseTaskColors } = require('./pure');
 
 function installMatching(proto, helpers = {}) {
-  const { announce, storeSafe, rgbToHex } = helpers;
+  const { announce, storeSafe, rgbToHex, notifyReviewersDm } = helpers;
 
   /** 任务是否已过失败重试冷却期 */
   proto.isTaskReady = function (task) {
@@ -258,18 +258,15 @@ function installMatching(proto, helpers = {}) {
           const isFailedWait = namedState.status === '故障';
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${isFailedWait ? 'FAILED 挂态——本单排队等待重启恢复后自动开打' : '打印中——本单排队等待释放后自动开打'}`);
           // v170c（同挂态探测 DM 批）：FAILED 挂态等待原实现只有 console.log（10min 节流）
-          // ——申请人和群都没人知道（A1mini/P1S 双挂实案）。打印中等待是正常排队不打扰；
-          // FAILED=需要人现场处理机器，申请人 DM + 群播各 3h 节流（v170e 收敛：1h→3h，
-          // 008 挂态排队期间 1h 一张叠加缺料卡刷屏实锤；口径对齐 v159d 失联量级）
+          // ——申请人没人知道（A1mini/P1S 双挂实案）。打印中等待是正常排队不打扰；
+          // FAILED=需要人现场处理机器，申请人 DM 3h 节流。
+          // v170f（曼波令「只有报错群播报和私聊双路」）：挂态等待非报错，收群播。
           if (isFailedWait && (!task._failedWaitHintAt || now - task._failedWaitHintAt > 3 * 60 * 60 * 1000)) {
             task._failedWaitHintAt = now;
             const waitMsg = `🔧 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 固件挂故障态（FAILED）——本单排队等它恢复后自动开打（恢复=屏幕清错或重启，队列不用重新提交）。恢复后无需任何操作；如急可联系管理员改派其它机器。`;
             try {
               require('../reservation').notifyApplicantDm(task.recordId, waitMsg);
             } catch { /* 单不在本地 store（external/镜像）跳过 */ }
-            announce(`挂态等待 ${task.recordId}`, require('../../feishu/bot').buildTextCard(
-              `🔧 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 固件挂 FAILED 态——单据排队等恢复后自动开打。请现场查看机器（屏幕报错/重启）；恢复后队列自动继续。`
-            ), (err) => console.error('[分发] 挂态等待播报失败:', err.message));
           }
         }
         return null;
@@ -296,13 +293,12 @@ function installMatching(proto, helpers = {}) {
             const alt = candidates.filter((p) => p.name !== task.assignedPrinter);
             if (alt.length) {
               task._reassignHintAt = Date.now();
-              announce(
-                `改派建议 ${task.recordId}`,
-                require('../../feishu/bot').buildTextCard(
-                  `📋 ${task.applicationNo} 指定的 ${task.assignedPrinter} 暂不可用（忙/失联）。该单是模型直投（分发时现场切片，机型可换）：${alt.map((p) => p.name).join('、')} 空闲且兼容——可在主页该单上点「改派」一键换机。3mf 直通件无此选项，仍滞留等待。`
-                ),
-                (err) => console.error('[分发] 改派建议播报失败:', err.message)
-              );
+              // v170f（曼波令「只有报错群播报和私聊双路」）：改派建议收群播——改派动作
+              // 由申请人做，DM 申请人（30min 节流键 _reassignHintAt 保留）
+              try {
+                require('../reservation').notifyApplicantDm(task.recordId,
+                  `📋 你的打印单 ${task.applicationNo} 指定的 ${task.assignedPrinter} 暂不可用（忙/失联）。该单是模型直投（分发时现场切片，机型可换）：${alt.map((p) => p.name).join('、')} 空闲且兼容——可在主页该单上点「改派」一键换机。`);
+              } catch { /* 单不在本地 store 跳过 */ }
             }
           }
           // v159d（X1C 2026-12-02 实案：FAILED 后整机失联，重排单卡 26h 无人知晓需重启）：
@@ -463,9 +459,15 @@ function installMatching(proto, helpers = {}) {
     if (needs === this._lastMaterialNeeds && now - this.lastMaterialRemind < 2 * 60 * 60 * 1000) return;
     this.lastMaterialRemind = now;
     this._lastMaterialNeeds = needs;
-    announce('缺料提醒', require('../../feishu/bot').buildMaterialMissingCard(this.queue.length, needs), (err) =>
-      console.error('[分发] 缺料提醒播报失败:', err.message)
-    );
+    // v170f（曼波令「只有报错群播报和私聊双路」）：缺料提醒收群播——补料要人到场，
+    // 改 DM reviewer/admin（频率节流 v170e 保留：集合不变 <2h 跳过）
+    if (typeof notifyReviewersDm === 'function') {
+      notifyReviewersDm(`⚠️ 缺料提醒：${this.queue.length} 个打印任务因缺料等待——${needs}。请为对应打印机补料，装好后自动开始打印。`);
+    } else {
+      announce('缺料提醒', require('../../feishu/bot').buildMaterialMissingCard(this.queue.length, needs), (err) =>
+        console.error('[分发] 缺料提醒播报失败:', err.message)
+      );
+    }
     console.log(`[分发] ${this.queue.length} 个任务缺料等待: ${needs}`);
   };
 }

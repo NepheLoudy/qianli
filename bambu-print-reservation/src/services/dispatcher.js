@@ -795,9 +795,9 @@ class Dispatcher {
 
     if (!silent) {
       plaza.append({ event: '打印排队', title: `${task.applicationNo || task.recordId} ${task.materialType || ''}${task.color ? '×' + task.color : ''}${task.isUrgent ? '（加急）' : ''}` });
-      announce(`排队卡 ${task.recordId}`, require('../feishu/bot').buildQueueCard(task, position), (err) =>
-        console.error('[分发] 入队播报失败:', err.message)
-      );
+      // v170f（曼波令「打印完成这类不要群播，私信播报即可，只有报错群播报和私聊双路」）：
+      // 排队卡收群播——入队是正常流程，页面/单据轨迹已覆盖
+      // announce(`排队卡 ${task.recordId}`, buildQueueCard(task, position), ...);
     }
     this.trigger('enqueue');
     return true;
@@ -1255,6 +1255,14 @@ class Dispatcher {
       task.nextMatchAt = Date.now() + config.dispatch.retryCooldownMs;
       task.enqueuedAt = Date.now();
       this.queue.push(task);
+      // v170f（报错双路）：分发重试中也补申请人 DM（30min 节流；终局放弃分支 DM 上方已有）
+      if (!task._failDmAt || Date.now() - task._failDmAt > 30 * 60 * 1000) {
+        task._failDmAt = Date.now();
+        try {
+          require('./reservation').notifyApplicantDm(task.recordId,
+            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败（${String(err.message || '').slice(0, 60)}），已自动重新排队（第 ${task.dispatchRetries}/${config.dispatch.maxRetries} 次重试）——重试仍失败会通知你；如急可联系管理员。`);
+        } catch { /* 单不在本地 store 跳过 */ }
+      }
       announce(
         `分发重试卡 ${task.recordId}`,
         require('../feishu/bot').buildJobFailedCard(
@@ -1307,6 +1315,7 @@ require('./dispatch/matching').installMatching(Dispatcher.prototype, {
   announce,
   storeSafe,
   rgbToHex,
+  notifyReviewersDm, // v170f：缺料提醒收群播改 DM 管理员
 });
 
 const dispatcher = new Dispatcher();

@@ -309,11 +309,15 @@ check('isHumanCancelFailReason:机器端人工取消码识别（取消不重发�
   assert.equal(isHumanCancelFailReason(12345), false, '未知码当普通失败走重排');
 });
 
-check('canDispatchResidueFailed:静止残留放行,有在打痕迹/未知不放行', () => {
+check('canDispatchResidueFailed:静止残留放行,在打痕迹/未知不放行（v170e 温度证据补判）', () => {
   const { canDispatchResidueFailed } = require('../src/printer/manager');
   const base = { status: '故障', gcodeState: 'FAILED', activeTask: null, progress: 0 };
   assert.equal(canDispatchResidueFailed(base), true, '静止残留放行（方案B：新任务顶掉）');
-  assert.equal(canDispatchResidueFailed({ ...base, progress: 47 }), false, '进度>0（中途失败）不放行');
+  // v170e（A1mini 12-06 实案）：FINISH→FAILED 粘滞后 progress 残留 100 不是在打痕迹——
+  // 温度证据空闲（已冷却+无加热目标）=静止残留放行；失败收尾的残板由发单验收视觉把守
+  assert.equal(canDispatchResidueFailed({ ...base, progress: 100, nozzleTemp: 24, nozzleTargetTemp: 0 }), true, 'progress 残留 100+已冷却+无目标=放行（A1mini 实案）');
+  assert.equal(canDispatchResidueFailed({ ...base, progress: 47, nozzleTemp: 220, nozzleTargetTemp: 220 }), false, '进度>0+喷嘴热有目标（真在打）不放行');
+  assert.equal(canDispatchResidueFailed({ ...base, progress: 47, nozzleTemp: 180, nozzleTargetTemp: 0 }), false, '进度>0+喷嘴仍热（散热期）不放行');
   assert.equal(canDispatchResidueFailed({ ...base, activeTask: { id: 1 } }), false, '有在册任务不放行');
   assert.equal(canDispatchResidueFailed({ status: '空闲', gcodeState: 'IDLE' }), false, '非故障态不归此判');
   assert.equal(canDispatchResidueFailed(null), false);

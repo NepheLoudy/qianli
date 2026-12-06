@@ -226,7 +226,29 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
   assert.ok(mch.includes('task._failedWaitHintAt'), 'FAILED 等待节流键在位');
   assert.ok(mch.includes('notifyApplicantDm(task.recordId, waitMsg)'), 'FAILED 等待必须 DM 申请人');
-  assert.ok(mch.includes('挂态等待'), 'FAILED 等待必须群播卡片');
+  // v170f（曼波令「只有报错群播报和私聊双路」）：挂态等待非报错——收群播只 DM
+  assert.ok(!mch.includes('`挂态等待 ${task.recordId}`'), 'v170f：挂态等待群播卡绝迹（只 DM 申请人）');
+});
+
+check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const settle = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/settle.js'), 'utf8');
+  const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
+  const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  // 完成类/排队类收群播（注释残骸保留防回魂不误触）
+  assert.ok(!/^    announce\(`完成卡/.test(settle), '完成卡群播绝迹');
+  assert.ok(!/^    announce\(`排队卡/.test(disp), '排队卡群播绝迹');
+  assert.ok(settle.includes('v170f（曼波令「打印完成这类不要群播'), '完成卡收群播注释在位');
+  assert.ok(disp.includes('v170f（曼波令「打印完成这类不要群播'), '排队卡收群播注释在位');
+  // 缺料提醒改 DM 管理员（notifyReviewersDm 注入 matching）
+  assert.ok(mch.includes('notifyReviewersDm(`⚠️ 缺料提醒'), '缺料提醒必须 DM reviewer/admin');
+  assert.ok(disp.includes('notifyReviewersDm, // v170f'), '挂载点注入 matching 域');
+  // 报错类保持群播（失败卡/放弃卡/滞留升级/失联/停机失败）
+  assert.ok(/^      announce\(\n        `失败卡/.test(settle) || settle.includes('`失败卡 ${task.recordId}`'), '失败卡（报错类）保持群播');
+  assert.ok(disp.includes('`分发放弃卡 ${task.recordId}`'), '分发放弃卡（报错类）保持群播');
+  assert.ok(settle.includes('`滞留升级 ${task.recordId}`'), '滞留升级（报错类）保持群播');
+  assert.ok(mch.includes('`机器失联提醒 ${task.recordId}`'), '机器失联（报错类）保持群播');
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);

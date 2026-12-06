@@ -166,9 +166,9 @@ function installSettle(proto, helpers = {}) {
         .catch((err) => console.error('[分发] 完成写表失败:', err.message));
     }
 
-    announce(`完成卡 ${task.recordId}`, require('../../feishu/bot').buildJobFinishCard(task, printer), (err) =>
-      console.error('[分发] 完成播报失败:', err.message)
-    );
+    // v170f（曼波令「打印完成这类不要群播，私信播报即可，只有报错群播报和私聊双路」）：
+    // 完成卡收群播——申请人私信（取件码 DM）+plaza 事件流已覆盖
+    // announce(`完成卡 ${task.recordId}`, buildJobFinishCard(task, printer), ...);
     // v89 分发学习信号落盘：机×料×几何 → 实际时长的原始数据（distributionPolicy 学习
     // 素材）——历史里能算时间差但 estMinutes 全空（老单未采集），从现在起每单回填
     try {
@@ -212,10 +212,7 @@ function installSettle(proto, helpers = {}) {
       task.startedAt = undefined;
       this.queue.push(task);
       console.log(`[分发] 份数续打: ${task.applicationNo} 完成 1 件，剩余 ${task.remaining} 件重新入队`);
-      announce(`续件排队卡 ${task.recordId}`,
-        require('../../feishu/bot').buildQueueCard(task, Math.max(0, this.queue.length - 1)),
-        (err) => console.error('[分发] 续件播报失败:', err.message)
-      );
+      // v170f：续件排队卡收群播（续件入队走 plaza+单据轨迹，私信域不打扰）
     }
     console.log(`[分发] 完成: ${task.applicationNo || task.recordId} @ ${printer.name}`);
     this.trigger('task-finish');
@@ -276,15 +273,8 @@ function installSettle(proto, helpers = {}) {
         .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
     }
 
-    announce(
-      `终止卡 ${task.recordId}`,
-      require('../../feishu/bot').buildJobCancelledCard(
-        task,
-        printer,
-        '任务已被人工取消（打印机屏幕或控制台均可）——系统不会自动重发；如需继续打印，请在预约页面使用「复刻」重新提交'
-      ),
-      (err) => console.error('[分发] 终止播报失败:', err.message)
-    );
+    // v170f：终止卡（人工取消，非报错）收群播——申请人 DM（上方 dmText）+plaza 已覆盖
+    // announce(`终止卡 ${task.recordId}`, buildJobCancelledCard, ...);
     plaza.append({ event: '人工终止', title: `${task.applicationNo || task.recordId} @ ${printer.name}：人工取消` });
     console.log(`[分发] 人工终止: ${task.applicationNo || task.recordId} @ ${printer.name}（人工取消，不重发）`);
     this.trigger('task-human-terminated');
@@ -384,6 +374,15 @@ function installSettle(proto, helpers = {}) {
       task.nextMatchAt = Date.now() + config.dispatch.retryCooldownMs;
       task.enqueuedAt = Date.now();
       this.queue.push(task);
+      // v170f（曼波令「报错群播报和私聊双路」）：重试中也是报错——补申请人 DM（30min
+      // 节流防冷却循环刷屏；终局（上限/连续失败）分支的 DM 上方已有）
+      if (!task._failDmAt || Date.now() - task._failDmAt > 30 * 60 * 1000) {
+        task._failDmAt = Date.now();
+        try {
+          require('../reservation').notifyApplicantDm(task.recordId,
+            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）打印失败（${String(reason || '').slice(0, 60)}），已自动重新排队（第 ${task.dispatchRetries}/${config.dispatch.maxRetries} 次重试）——重试仍失败会通知你；如急可联系管理员。`);
+        } catch { /* 单不在本地 store 跳过 */ }
+      }
       announce(
         `失败卡 ${task.recordId}`,
         require('../../feishu/bot').buildJobFailedCard(
@@ -480,9 +479,7 @@ function installSettle(proto, helpers = {}) {
             .updateRecord(config.bitable.reservationTableId, task.recordId, { '申请状态': config.status.COMPLETED })
             .catch((err) => console.error('[分发] 巡检补完成写表失败:', err.message));
         }
-        announce(`完成卡 ${task.recordId}`, require('../../feishu/bot').buildJobFinishCard(task, state), (err) =>
-          console.error('[分发] 巡检完成播报失败:', err.message)
-        );
+        // v170f：巡检补完成卡收群播（申请人 DM 已在同段上方）
         cleanupMachineAfterJob(printerId, state.name);
         plaza.append({ event: '打印完成', title: `${task.applicationNo || task.recordId} @ ${state.name || printerId}（巡检补记）` });
         released = true;
