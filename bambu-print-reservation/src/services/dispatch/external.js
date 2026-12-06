@@ -14,7 +14,8 @@ const path = require('path');
 const printerManager = require('../../printer/manager');
 const plaza = require('../plaza');
 
-function installExternal(proto) {
+function installExternal(proto, helpers = {}) {
+  const { notifyReviewersDm } = helpers;
   /**
    * v131：机端直打收尾（完成/异常/中断统一入口）——置取件闸（板上件没走系统流程，
    * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸由视觉链收尾
@@ -163,6 +164,13 @@ function installExternal(proto) {
         this.trigger('receipt-ack');
         console.warn(`[分发] ⚠️ ${st.name} FAILED 挂态空转探测命中（喷嘴 ${nozzle}°C 无目标/进度 ${percent}%）——机端实际空闲，板面保险闸已挂（确认取件/视觉判定收尾），队列恢复流动`);
         plaza.append({ event: '挂态自愈', title: `${st.name} FAILED 挂态与机端实际不符（温度证据=空闲）——板面保险闸已挂，确认板面后队列继续` });
+        // v170c（曼波问「机器在卡这种提醒为什么没有私信」实锤补链）：挂态命中原实现只有
+        // 日志+广场事件流（页面可见），群和 DM 都没到——没人盯页面就没人知道
+        // （A1mini/P1S 双挂实案）。DM reviewer/admin：机器卡了要人现场看/重启，
+        // 不说没人知道（口径对齐 v159d 失联 DM）。externalBusy 防重复=同次挂态只叫一轮。
+        if (typeof notifyReviewersDm === 'function') {
+          notifyReviewersDm(`⚠️ ${st.name} 疑似假故障卡住：固件状态冻结在 FAILED 但机端实际空闲（喷嘴 ${nozzle}°C 无加热目标、进度 0）——已自动挂板面保险闸防止误开打。请现场查看机器屏幕报错/断电重启；恢复后队列单自动继续，无需其他操作。`);
+        }
       }
     }
   };

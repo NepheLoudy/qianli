@@ -255,7 +255,21 @@ function installMatching(proto, helpers = {}) {
         const now = Date.now();
         if (!task._busyWaitLoggedAt || now - task._busyWaitLoggedAt > 10 * 60 * 1000) {
           task._busyWaitLoggedAt = now;
-          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${namedState.status === '打印中' ? '打印中——本单排队等待释放后自动开打' : 'FAILED 挂态——本单排队等待重启恢复后自动开打'}`);
+          const isFailedWait = namedState.status === '故障';
+          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${isFailedWait ? 'FAILED 挂态——本单排队等待重启恢复后自动开打' : '打印中——本单排队等待释放后自动开打'}`);
+          // v170c（同挂态探测 DM 批）：FAILED 挂态等待原实现只有 console.log（10min 节流）
+          // ——申请人和群都没人知道（A1mini/P1S 双挂实案）。打印中等待是正常排队不打扰；
+          // FAILED=需要人现场处理机器，申请人 DM + 群播各 1h 节流（对齐 v159d 失联口径）
+          if (isFailedWait && (!task._failedWaitHintAt || now - task._failedWaitHintAt > 60 * 60 * 1000)) {
+            task._failedWaitHintAt = now;
+            const waitMsg = `🔧 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 固件挂故障态（FAILED）——本单排队等它恢复后自动开打（恢复=屏幕清错或重启，队列不用重新提交）。恢复后无需任何操作；如急可联系管理员改派其它机器。`;
+            try {
+              require('../reservation').notifyApplicantDm(task.recordId, waitMsg);
+            } catch { /* 单不在本地 store（external/镜像）跳过 */ }
+            announce(`挂态等待 ${task.recordId}`, require('../../feishu/bot').buildTextCard(
+              `🔧 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 固件挂 FAILED 态——单据排队等恢复后自动开打。请现场查看机器（屏幕报错/重启）；恢复后队列自动继续。`
+            ), (err) => console.error('[分发] 挂态等待播报失败:', err.message));
+          }
         }
         return null;
       }

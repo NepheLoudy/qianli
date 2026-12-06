@@ -89,6 +89,30 @@ function notifyUserDm(userId, text, label = 'dm-user') {
   });
 }
 
+/**
+ * reviewer/admin 群体 DM（v170c 曼波问「机器在卡这种提醒为什么没有私信」）：
+ * 机器级异常（FAILED 挂态空转/排队单等待恢复）只有日志+广场事件流——群和 DM 都没到，
+ * 没人盯着页面就没人知道（A1mini/P1S 双挂实案：卡了半天无人收到任何私信）。
+ * 对齐 v161a 灰区升级链口径「人工链断了必须有人被叫醒」。最多 3 人防刷屏；
+ * 节流由调用方负责（本函数只管触达）。
+ */
+function notifyReviewersDm(text, label = 'dm-reviewers') {
+  setImmediate(() => {
+    try {
+      const reviewerIds = (require('./authStore').listUsers() || [])
+        .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+        .map((u) => u.feishuOpenId);
+      if (!reviewerIds.length) {
+        console.warn(`[DM] ${label} 无可通知的 reviewer/admin（未绑飞书）——仅日志/广场可见`);
+        return;
+      }
+      for (const rid of reviewerIds.slice(0, 3)) notifyUserDm(rid, text, label);
+    } catch (err) {
+      console.warn(`[DM] ${label} 名单组装失败:`, err.message);
+    }
+  });
+}
+
 // ============================================================
 // 队列/打印中状态持久化（2026-09-13 口径：重启不丢队列）
 // 文件放项目外数据目录（DISPATCH_STATE_FILE，默认项目根 .dispatch-state.json），
@@ -1271,7 +1295,7 @@ require('./dispatch/acceptance').installAcceptance(Dispatcher.prototype, {
 // installXxx 原型挂载同 acceptance.js 模式（方法体逐字迁移、this 语义不变、模块级
 // 函数经 helpers 注入、内联 require 相对路径 +1 层）。constructor/_gate 三原子/
 // start 定时器接线/dispatch/dispatchLocked/持久化状态机与全部模块级函数留主文件。
-require('./dispatch/external').installExternal(Dispatcher.prototype);
+require('./dispatch/external').installExternal(Dispatcher.prototype, { notifyReviewersDm });
 require('./dispatch/settle').installSettle(Dispatcher.prototype, {
   announce,
   storeSafe,
@@ -1290,6 +1314,7 @@ const dispatcher = new Dispatcher();
 module.exports = dispatcher;
 module.exports.sendFailureReport = sendFailureReport; // v116 单测/人工触发口
 module.exports.notifyUserDm = notifyUserDm; // v134 取件人警告 DM
+module.exports.notifyReviewersDm = notifyReviewersDm; // v170c 机器级异常叫人 DM
 module.exports.setQueueUrgent = dispatcher.setQueueUrgent.bind(dispatcher); // v125 排队池置顶
 module.exports.colorDistance = colorDistance;
 module.exports.materialMatch = materialMatch;
