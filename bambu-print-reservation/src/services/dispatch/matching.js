@@ -259,8 +259,9 @@ function installMatching(proto, helpers = {}) {
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${isFailedWait ? 'FAILED 挂态——本单排队等待重启恢复后自动开打' : '打印中——本单排队等待释放后自动开打'}`);
           // v170c（同挂态探测 DM 批）：FAILED 挂态等待原实现只有 console.log（10min 节流）
           // ——申请人和群都没人知道（A1mini/P1S 双挂实案）。打印中等待是正常排队不打扰；
-          // FAILED=需要人现场处理机器，申请人 DM + 群播各 1h 节流（对齐 v159d 失联口径）
-          if (isFailedWait && (!task._failedWaitHintAt || now - task._failedWaitHintAt > 60 * 60 * 1000)) {
+          // FAILED=需要人现场处理机器，申请人 DM + 群播各 3h 节流（v170e 收敛：1h→3h，
+          // 008 挂态排队期间 1h 一张叠加缺料卡刷屏实锤；口径对齐 v159d 失联量级）
+          if (isFailedWait && (!task._failedWaitHintAt || now - task._failedWaitHintAt > 3 * 60 * 60 * 1000)) {
             task._failedWaitHintAt = now;
             const waitMsg = `🔧 ${task.applicationNo || task.recordId} 指定的 ${task.assignedPrinter} 固件挂故障态（FAILED）——本单排队等它恢复后自动开打（恢复=屏幕清错或重启，队列不用重新提交）。恢复后无需任何操作；如急可联系管理员改派其它机器。`;
             try {
@@ -452,12 +453,16 @@ function installMatching(proto, helpers = {}) {
   proto.notifyMaterialMissing = function () {
     const now = Date.now();
     if (now - this.lastMaterialRemind < config.dispatch.materialRemindMinutes * 60 * 1000) return;
-    this.lastMaterialRemind = now;
-
     const needs = this.queue
       .slice(0, 5)
       .map((t) => `${t.materialType || '任意材料'}×${t.color || '任意颜色'}（${t.applicationNo || t.fileName || t.recordId}）`)
       .join('；');
+    // v170e（曼波「群一直播报」实锤）：缺料集合不变不重发——008 缺 TPU 卡住期间每
+    // 30min 一张同文卡刷屏（v170b 群播复活后原频率设计全暴露）。集合变化（新任务缺料/
+    // 换任务）才立即发；不变则重发间隔翻倍到 2h 防遗忘。
+    if (needs === this._lastMaterialNeeds && now - this.lastMaterialRemind < 2 * 60 * 60 * 1000) return;
+    this.lastMaterialRemind = now;
+    this._lastMaterialNeeds = needs;
     announce('缺料提醒', require('../../feishu/bot').buildMaterialMissingCard(this.queue.length, needs), (err) =>
       console.error('[分发] 缺料提醒播报失败:', err.message)
     );

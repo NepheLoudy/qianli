@@ -127,8 +127,10 @@ module.exports = {
     // 播报（4h 节流重催），闸保持等视觉确认板空后放行，绝不静默放行。
     // 键名保留 receiptTtlHours（receipt-pool-test 静态锚引用；env 改名不值当）。默认降为 2h。
     receiptTtlHours: Number(process.env.DISPATCH_RECEIPT_TTL_HOURS || 2),
-    // 缺料提醒重发间隔（分钟）
-    materialRemindMinutes: Number(process.env.DISPATCH_MATERIAL_REMIND_MINUTES || 30),
+    // 缺料提醒重发间隔（分钟）——v170e（曼波「群一直播报」实锤）30→120：v170b 群播
+    // 复活后原 30min 频率全暴露（缺料集合不变也每半小时一张刷屏）；配合 needs 集合
+    // 不变不重发（matching.notifyMaterialMissing），变化才立即提醒
+    materialRemindMinutes: Number(process.env.DISPATCH_MATERIAL_REMIND_MINUTES || 120),
     // 打印下发是否使用 AMS（多色/单色均由 AMS 供料）
     useAms: process.env.DISPATCH_USE_AMS !== 'false',
     // 分发失败重试上限（超过后退出队列转人工，防确定性失败无限重试）
