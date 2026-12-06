@@ -331,6 +331,10 @@ function installAcceptance(proto, helpers = {}) {
             } catch { /* 差分失败退回像素判定 */ }
           }
           if (verdict.empty === true && verdict.cautious) {
+            // v170d：床动机构图剧变先试自动回中（A1mini 床板被推离中位实案——回中后
+            // 下轮复查重判，能摘闸就不兜圈；30min 一次防循环）
+            this._bedRecenterIfEligible(p.printerId, p.printerName,
+              verdict.features && verdict.features.pixelDiff).catch(() => {});
             // cautious（判空但像素大变）：v134 二连确认。v155h 补出口——原实现永远「保留
             // 待核」无限等（R20261129-003 实案：取件人关门后门位与基准帧不同 → 像素差恒
             // 56% → 每轮 cautious → 闸死锁）。连续 ≥2 轮 cautious 且差分主判据一致判空
@@ -394,6 +398,9 @@ function installAcceptance(proto, helpers = {}) {
             // 24h TTL，卢的 007 白等 2h——「一定不要人工」= 人工链断了必须有人被叫醒）。
             // 灰区轮次计数（p.grayStreak 复用 cautiousStreak 同款 pending 态），≥3 轮
             // DM reviewer（12h 节流）——判定器修不了的兜底防线，正常被 V1 光照降级吸收。
+            // v170d：床动机构图剧变先试自动回中（同 cautious 分支）
+            this._bedRecenterIfEligible(p.printerId, p.printerName,
+              verdict.features && verdict.features.pixelDiff).catch(() => {});
             p.grayCount = (p.grayCount || 0) + 1;
             const GRAY_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
             const GRAY_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
@@ -668,6 +675,9 @@ function installAcceptance(proto, helpers = {}) {
       // C 线审查 R6（验收永久去重）就此根治：只有 empty===true 才计入 lastAcceptFor 去重
       // 之前已经被记录的，cautious 轮重置 lastAcceptFor 让下轮同单可再试。
       if (verdict.empty === true && verdict.cautious) {
+        // v170d：床动机构图剧变先试自动回中（同复查链——A1mini 床板被推离实案）
+        this._bedRecenterIfEligible(pid, printerName,
+          verdict.features && verdict.features.pixelDiff).catch(() => {});
         st.lastAcceptFor = null; // v160f：cautious 判空不算「已验收」——允许同单重试
         st.grayStreak = (st.grayStreak || 0) + 1;
         const dEdgeC = verdict.features ? verdict.features.dEdge : null;
@@ -783,6 +793,9 @@ function installAcceptance(proto, helpers = {}) {
           // v161a 灰区升级链（同 sweep 链口径）：连判不达标（特征漂移超空板侧）持续
           // ≥GRAY_ESCALATE 轮 → DM reviewer（12h 节流）——发单验收链的灰区若一直
           // 「漂移超空板侧」也绝不静默（005 实案路径：每分钟验收全灰区 → 死等兜底）。
+          // v170d：床动机构图剧变先试自动回中（同复查链）
+          this._bedRecenterIfEligible(pid, printerName,
+            verdict.features && verdict.features.pixelDiff).catch(() => {});
           st.grayCount = st.grayStreak >= 2 ? (st.grayCount || 0) + 1 : 0;
           const GRAY_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
           const GRAY_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
@@ -940,10 +953,50 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
+   * v170d 床回中自动复审（曼波令「回中应该是自动视觉识别里头就要自己有」——A1mini
+   * Y 轴滑动床被推到最前端时板面完全滑出相机视野（像素 diff 80% 实案 12-06），判定器
+   * 再强也判不了「拍不到的板面」，闸干等人工推床。拓竹抬 Z 复审协议（v137/v153）的
+   * **床动版**：识别「构图剧变型不可判」（pixelDiff 巨大）→ 远程 G28 home（A1mini
+   * 空闲态 homing 完全安全=床回中+喷头归位）→ 下轮复查自然重拍重判，闭环零人工。
+   * 触发护栏三重：
+   *   ①仅床动式拓竹机（model 含 A1 且非 X1/P1——A1/A1 mini 是滑动床，P1/X1 是固定舱）
+   *   ②仅 canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不动轴）
+   *   ③每机 30min 一次（_bedRecenterAt 防循环——回中不解决根因时不会无限 home）
+   * pixelDiff 门槛 40%（板位漂移实测 ~23%（v133c），床位滑出是 80%——中间值不动床）。
+   * fire-and-forget：失败只记日志，绝不阻塞判定链。
+   * @returns {Promise<boolean>} 是否实际执行了回中（调用方仅日志消费）
+   */
+  proto._bedRecenterIfEligible = async function (printerId, printerName, pixelDiff) {
+    try {
+      const diff = Number(pixelDiff) || 0;
+      if (diff < Number(process.env.VISUAL_BED_RECENTER_DIFF || 40)) return false;
+      const st = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+      const model = String(st.model || '');
+      const isBedMover = st.brand === 'bambu' && /a1/i.test(model) && !/(x1|p1)/i.test(model);
+      if (!isBedMover) return false;
+      if (!printerManager.canJogMachine(st.gcodeState)) return false;
+      const now = Date.now();
+      if (!this._bedRecenterAt) this._bedRecenterAt = new Map();
+      const last = this._bedRecenterAt.get(String(printerId)) || 0;
+      if (now - last < 30 * 60 * 1000) return false;
+      this._bedRecenterAt.set(String(printerId), now);
+      console.warn(`[视觉] ${printerName} 构图剧变（pixelDiff ${diff}%≥40，疑似床板被推离中位）——空闲态自动床回中（G28 home），下轮复查重判`);
+      plaza.append({ event: '床回中', title: `${printerName} 视觉识别到床板疑似被推离中位（构图剧变 ${diff}%）——已自动床回中（G28），下轮复查重判` });
+      await printerManager.homeOnPrinter(printerId);
+      await new Promise((r) => setTimeout(r, 25000)); // homing 动作+报文稳定
+      console.log(`[视觉] ${printerName} 床回中完成——下轮复查以新构图重判`);
+      return true;
+    } catch (err) {
+      console.warn(`[视觉] ${printerName} 床回中失败（复查链继续原路）：${err.message}`);
+      return false;
+    }
+  };
+
+  /**
    * v170 姿态上下文（曼波令「板子姿态等问题继续迭代解决」）：闪铸系 lowBed 无 Z 抬升
    * 通道（G1 Z 移动 12-03 A5P/C5P 双机实测被吞，动机械不可行）——但 8899 M114 可查
    * 当前 Z 高度。Z 很低（<10mm）= 板位在底部，板面沉出视野是**姿态正常**而非异常，
-   * note 带上 Z 证据让升级 DM 有上下文（「板位 Z=2mm 偏低，板面只露底边」）；
+   * note 带上 Z 证据让升级 DM 有上下文（「板位 Z=2mm 偏低，板面沉出视野属姿态正常」）；
    * Z 不低仍 lowBed = 真构图异常（相机偏移/板未落轨），上下文同样帮人定位问题。
    * 查询失败静默（8899 半死不阻塞判定链）。
    */

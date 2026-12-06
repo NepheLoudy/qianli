@@ -153,12 +153,33 @@ t('_recheckWithLift 软复审帧路径：只采信自拍帧（不猜 preVerdict 
 
 console.log('— ⑤ 基准采集不采信软复审（lowBed 基准必须同拒） —');
 
-t('empty-baseline 端点消费 .ok/.path（软复审帧自然被防呆判定拦下，无需特判）', () => {
+t('基准采集不采信软复审（lowBed 基准必须同拒）——empty-baseline 端点消费 .ok/.path', () => {
   const routes = fs.readFileSync(path.join(__dirname, '../src/routes/printers.js'), 'utf8');
   const at = routes.indexOf("dispatcher._snapBestView(fleet.id, fleet.name, 'standard-empty-capture')");
   assert.ok(at > 0, '基准采集调用锚');
   const seg = routes.slice(at, at + 300);
   assert.ok(seg.includes('if (!r.ok)'), '基准采集按 snap 形状消费（形状契约回归保护）');
+});
+
+console.log('— ⑥ v170d 床回中自动复审（曼波令「回中应该是自动视觉识别里头就要自己有」） —');
+
+t('_bedRecenterIfEligible 存在且护栏三重（床动机/合法态/30min 一次）', () => {
+  const at = accSrc.indexOf('proto._bedRecenterIfEligible');
+  assert.ok(at > 0, '_bedRecenterIfEligible 方法必须存在');
+  const seg = accSrc.slice(at, accSrc.indexOf('proto._poseContext'));
+  assert.ok(seg.includes('/a1/i.test(model)'), '床动式判定（model 含 A1）');
+  assert.ok(seg.includes('!/(x1|p1)/i.test(model)'), 'X1/P1 固定舱排除');
+  assert.ok(seg.includes('canJogMachine'), '打印中绝不动轴（canJogMachine 守卫）');
+  assert.ok(seg.includes('_bedRecenterAt'), '30min 防循环 Map 在位');
+  assert.ok(seg.includes('homeOnPrinter'), '回中动作走 G28 home');
+  assert.ok(seg.includes('VISUAL_BED_RECENTER_DIFF || 40'), 'pixelDiff 40% 门槛（板位漂移 23% 不触发）');
+});
+
+t('四个兜圈分支都接入回中（复查 cautious/gray + accept cautious/gray）', () => {
+  const count = (accSrc.match(/_bedRecenterIfEligible\(/g) || []).length;
+  assert.strictEqual(count, 4, `接线必须恰好四处：复查 cautious/gray + accept cautious/gray（实际 ${count} 处）`);
+  assert.ok(accSrc.includes('proto._bedRecenterIfEligible ='), '方法定义在位');
+  assert.ok(accSrc.includes('床动机构图剧变先试自动回中'), '接线注释在位');
 });
 
 console.log(`\nv170 visual-pose-test：${passed} 过 / ${failed} 败`);
