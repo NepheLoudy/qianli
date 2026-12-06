@@ -122,34 +122,33 @@ function announce(name, card, onError, targetUrl) {
   // 改派建议/缺料/放弃池/失联播报全部假发送，注释声称已播报实际零触达）：转投
   // sendFailureReport 同款 webhook（PRINTER_ALERT_WEBHOOK_URL，绕静默期直发），30min 同名节流。
   // 管理员简报≠用户通知：用户触达仍走 notifyApplicantDm 各事件钩子。
+  // v170b（曼波贴图实锤「播报不明不白」双重毛病）：①旧实现把卡片文本化只取
+  // elements[0]——缺料提醒只剩标题行，缺什么料/哪台机/处理指引全截掉；②msg_type:text
+  // 不渲染 markdown，`**` 裸露。改走 bot.sendMessage 卡片通道（fetch 原生 https+
+  // markdown 渲染+全 elements 保留），字符串 card 包 buildTextCard（name 当标题）。
+  // v170a 的 http/https 手工分流随之退役（sendMessage 内 fetch 处理+非0码如实抛错）。
   try {
-    const text = typeof card === 'string' ? card
-      : (card && card.elements && card.elements[0] && card.elements[0].content) || JSON.stringify(card).slice(0, 200);
-    if (!text) return;
+    const hasContent = typeof card === 'string'
+      ? Boolean(String(card).trim())
+      : Boolean(card && Array.isArray(card.elements) && card.elements.length);
+    if (!hasContent) return;
     const now = Date.now();
     if (!announce._throttle) announce._throttle = new Map();
     const last = announce._throttle.get(name);
     if (last && now - last < 30 * 60 * 1000) return; // 同名 30min 节流
     announce._throttle.set(name, now);
     if (announce._throttle.size > 200) announce._throttle.clear();
-    const webhook = process.env.PRINTER_ALERT_WEBHOOK_URL || process.env.BOT_WEBHOOK_URL;
+    const webhook = targetUrl || process.env.PRINTER_ALERT_WEBHOOK_URL || process.env.BOT_WEBHOOK_URL;
     if (!webhook) return;
-    const payload = { msg_type: 'text', content: { text: `【${name}】${text}` } };
-    // v170a P0（生产 errlog 实锤）：webhook 是 https://（PRINTER_ALERT_WEBHOOK_URL 实配），
-    // 旧实现裸 require('http').request 直接抛 Protocol "https:" not supported——
-    // v160 复活 announce 以来简报**从未真正发出过**（每次「组装失败」warn，改派建议/
-    // 缺料/放弃池播报全部假发送）。按 scheme 分流 https/http 模块修复。
-    const transport = webhook.startsWith('https') ? require('https') : require('http');
-    transport.request(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, timeout: 8000 }, (res) => {
-      let body = '';
-      res.on('data', (d) => { body += d.toString(); });
-      res.on('end', () => {
-        if (res.statusCode !== 200) console.warn(`[简报] ${name} 发送失败: HTTP ${res.statusCode} ${body.slice(0, 120)}`);
+    const cardObj = typeof card === 'string'
+      ? require('../feishu/bot').buildTextCard(name, String(card))
+      : card;
+    require('../feishu/bot').sendMessage(cardObj, webhook)
+      .then(() => console.log(`[简报] 已发：${name}`))
+      .catch((err) => {
+        console.warn(`[简报] ${name} 发送失败:`, err.message);
+        if (typeof onError === 'function') { try { onError(err); } catch { /* 回调自身不炸通道 */ } }
       });
-      res.resume();
-    }).on('timeout', function () { this.destroy(new Error('webhook 超时')); })
-      .on('error', (err) => console.warn(`[简报] ${name} 发送失败:`, err.message))
-      .end(JSON.stringify(payload));
   } catch (err) {
     console.warn(`[简报] ${name} 组装失败:`, err.message);
   }
