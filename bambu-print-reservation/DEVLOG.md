@@ -2256,3 +2256,13 @@
 - **补链三处**：①dispatcher 新增 `notifyReviewersDm(text, label)` 模块级函数（reviewer/admin 最多 3 人，复用 notifyUserDm 静默期闸，空名单如实警告）+导出；②external 挂态空转探测命中 → DM reviewer/admin（「假故障卡住请现场查看/重启」，externalBusy 防重复=同次挂态只叫一轮）；③matching FAILED 挂态等待分支 → 申请人 DM+群播卡片各 1h 节流（打印中等待是正常排队不打扰，只叫 FAILED），口径对齐 v159d 失联 DM。
 - **同批诊断**：两机远程清错 `cleared:false`——A1mini printError 位清掉但 FAILED 粘滞（固件挂态家族，需重启）；P1S 0x0500C011 物理性错误需屏幕确认。相机也被碰歪（帧里全是桌面无板面，像素差 80%，视觉二连确认空转兜圈）——三件现场事：扶正相机+重启 A1mini、P1S 屏幕清错。恢复后 008/010 自动开打，零额外操作。
 - dispatcher-test v170c 静态锚（函数存在/导出/挂载注入/两处接线锚）。测试闸 75 套全过，已部署（health 200，notifyReviewersDm 代码串 grep 在位）。锚点 8312365。
+
+### v170d · 2026-12-06 · feat（曼波令「回中应该是自动视觉识别里头就要自己有」）
+
+**床回中自动复审——拓竹抬 Z 协议的床动版（A1mini 床板被推离前端实案）**
+
+- **实案**：A1mini Y 轴滑动床被人推到最前端，板面完全滑出相机视野（像素 diff 80% 实锤帧：床板立在前端占画面大块）——判定器再强也判不了「拍不到的板面」，闸干等人工推床（12-06 曼波现场裁决「板子放置位置太靠前，需要把板子回中」）。
+- **实现**：`_bedRecenterIfEligible`——识别「构图剧变型不可判」（pixelDiff≥40%，板位漂移实测 ~23% 不触发，VISUAL_BED_RECENTER_DIFF 可调）→ 远程 G28 home（A1mini 空闲态 homing 完全安全=床回中+喷头归位）→ 下轮复查自然重拍重判，闭环零人工。
+- **护栏三重**：①仅床动式拓竹机（model 含 A1 且非 X1/P1）；②仅 canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不动轴）；③每机 30min 一次（_bedRecenterAt 防循环——回中不解决根因不会无限 home）。
+- **接线四处**：复查链 cautious/gray + accept 链 cautious/gray 兜圈分支（fire-and-forget，失败只记日志不阻塞判定链）。广场播报「床回中」事件。
+- visual-pose-test ⑥ 节 2 锚（护栏三重+四处接线精确计数）。测试闸 75 套全过。锚点 a689875。
