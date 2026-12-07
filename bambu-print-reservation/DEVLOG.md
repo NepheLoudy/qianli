@@ -2304,3 +2304,12 @@
 - **实案**：X1C 打 R20261207-006 时 HMS 196616（0x0300-0008 运动控制段，码表无精确条目走段级描述）触发机端自动暂停（进度 8%）→ v125 如实群播「挂起等人工」→ 机器恢复继续打（RUNNING）——恢复环节零通知，群里孤零零一条异常播报=「正常工作却报异常」观感。
 - **修复**：resolveJobEvent 新增 **PAUSE→RUNNING/PRINTING → 'resumed'**（原并入 start；恢复判定优先于 start）；dispatcher resumed 分支——申请人 DM「已恢复继续打」+plaza（非报错不进群播，30min 同单节流防抖动）；无 task→plaza。
 - ops-test 两态恢复锚。全套 exit=0，部署 health 200。
+
+### v170i · 2026-12-07 · fix（曼波 A5P 弹窗实验实锤）
+
+**setClearPlatform 对完成弹窗 ACK 空转——撤回错误结论+点名 DM 管理员**
+
+- **实验设计（曼波）**：上次 A5P 打完**故意不点掉弹窗**，验证自动清屏。结果：R20261207-008 分发撞 /uploadGcode RST → 熔断放弃池；远程 setClearPlatform 回 Success 但**弹窗不动**（曼波肉眼确认）——**ACK 空转实锤，撤回 12-06「自动清屏实战生效」错误结论**（003/004 连打时弹窗恰好未挡）。
+- **机理闭环**：完成弹窗页 → 固件对 /uploadGcode 上传请求直接 RST（小 control 请求照常应答）→ v129b 熔断 → 放弃池。清弹窗只能人工：**点「确认」**（勿点「再次打印」=重打上一单）。
+- **系统侧（v170i）**：dispatchLocked 放弃分支 terminated RST+闪铸机 → notifyReviewersDm 点名管理员「屏幕弹窗请点确认（勿点再次打印）→ 运维台恢复放弃池任务」。放弃卡此前只有申请人 DM+群播，管理员不被点名。
+- dispatcher-test v170i 锚。测试闸通过，health 200。
