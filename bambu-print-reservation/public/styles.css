@@ -237,6 +237,8 @@ button.btn-loading::after {
 .badge.s-待审批 { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .badge.s-已通过 { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
 .badge.s-排队中 { border-color: var(--info); color: var(--info); background: var(--info-soft); }
+/* v170p：识别中（排队单被视觉模块验收板面时的派生显示态）——进行时态，warn 色+脉冲 */
+.badge.s-识别中 { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); animation: pulse-b 2.4s ease-in-out infinite; }
 .badge.s-打印中 { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); animation: pulse-b 2.4s ease-in-out infinite; }
 .badge.s-已完成 { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
 .badge.s-已取消, .badge.s-已驳回 { border-color: var(--line); color: var(--subtle); background: var(--surface); }

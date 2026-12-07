@@ -1746,9 +1746,15 @@ async function loadList() {
     // 物理上可在同品牌空闲机间改派——reviewer 一键入口；3mf 直通件机型锁定不显示
     const reassignBtn = r.status === '排队中' && isReviewer() && /\.(step|stp|stl|obj)$/i.test(r.fileName || '')
       ? `<button class="mini" onclick="recoverGivenUp('${r.id}')" title="指定打印机立即分发（同品牌机）">改派</button>` : '';
+    // v170p（曼波令「加一个新的状态叫识别中」）：排队单末条轨迹含「视觉模块工作中」=
+    // 摄像头正在确认板面——状态徽标显示「识别中」而非「排队中」（视觉判定是独立阶段，
+    // 用户一眼区分「在等机」与「在识别」；底层数据仍是排队中，纯展示层派生）
+    const visuallyChecking = r.status === '排队中'
+      && (r.history || []).slice(-1).some((h) => (h.note || '').includes('视觉模块工作中'));
+    const statusLabel = visuallyChecking ? '识别中' : r.status;
     return `<tr>
       <td data-label="单号"><b>${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td>
-      <td data-label="状态"><span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}${queueLive}</td>
+      <td data-label="状态"><span class="badge s-${esc(r.status)}${visuallyChecking ? ' s-识别中' : ''}">${esc(statusLabel)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}${queueLive}</td>
       <td data-label="发起人">${esc(r.applicant || '?')}${mine ? '<br><span class="detail">(我)</span>' : ''}<br><span class="detail">${esc(r.fileName || '')}</span></td>
       <td data-label="需求">${esc(r.materialType || '?')}${r.color ? '×' + esc(r.color) : ''}${r.isUrgent ? ' ⚡' : ''}${r.quantity > 1 ? ' ×' + r.quantity + '件' : ''}</td>
       <td data-label="参数与轨迹" class="detail">${srcTag}${params ? '<b>参数</b> ' + params + '<br>' : ''}${rules ? '<b>依据</b> ' + rules + '<br>' : ''}${hist}</td>
