@@ -1050,7 +1050,16 @@ function updateAssignedPrinterHint() {
     }
     const warns = Array.isArray(SLICED_PROBE.sliceWarnings) ? SLICED_PROBE.sliceWarnings : [];
     if (warns.length) {
-      extra += `<div style="color:#e5484d">⚠ 切片器告警：${warns.map((w) => esc(w.msg) + (w.errorCode ? `（${esc(w.errorCode)}）` : '')).join('；')}</div>`;
+      // v170l（曼波裁决「切片警告提交时就弹警报」）：致命级（1000C001 热床超限——H2D
+      // 实测必拒打）大字置顶；其余建议级保留原样
+      const fatal = warns.filter((w) => w.errorCode === '1000C001' || w.msg === 'bed_temperature_too_high_than_filament');
+      const rest = warns.filter((w) => !(w.errorCode === '1000C001' || w.msg === 'bed_temperature_too_high_than_filament'));
+      if (fatal.length) {
+        extra += `<div style="color:#e5484d;font-weight:bold;background:rgba(229,72,77,.12);padding:6px 8px;border-radius:6px;margin:4px 0">⛔ 该切片热床温度超耗材上限（1000C001）——<b>H2D 实测必拒打</b>（下发即报错熔断）。请用与耗材匹配的正确 profile 重切片后再提交；向 H2D 提交会被拒收。</div>`;
+      }
+      if (rest.length) {
+        extra += `<div style="color:#e5484d">⚠ 切片器告警：${rest.map((w) => esc(w.msg) + (w.errorCode ? `（${esc(w.errorCode)}）` : '')).join('；')}</div>`;
+      }
     }
     label.innerHTML = `已识别切片机型：<b>${esc(SLICED_PROBE.modelDisplay || SLICED_PROBE.machineModel)}</b>——可选：${esc(names)}。机型已锁定，跨机型提交会被拒${extra}`;
   } else if (isSlicedFile()) {

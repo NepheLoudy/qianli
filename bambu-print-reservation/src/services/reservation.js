@@ -913,6 +913,20 @@ function precheckSlicedSubmission(input = {}) {
   // 切片器告警随单红标（v97：建议级不拦提交——1000C001 热床/1000C002 喷嘴硬度昨晚
   // 成功件同样携带照打成功；这里只透出给前端 toast 与单据徽标，审批人心里有数。
   // 放在喷嘴硬拦之前——blocked 路径的响应也要带上告警）
+  // v170l（曼波裁决「切片有问题提交时就弹出警报，怎么不明不白的没了」——R20261207-009
+  // 实案：嵌合件带 1000C001 热床超限警告小字展示，H2D 上报 HMS 0x0500-1071 拒打熔断）：
+  // **1000C001（bed_temperature_too_high_than_filament）在 H2D 上实锤必拒打 → 目标机含
+  // H2D 时硬拦**（不出单不占机不熔断）；其它机型保留建议级（成功案例在别机型）。
+  const hasBedOverheat = Array.isArray(input.sliceWarnings)
+    && input.sliceWarnings.some((w) => w && (w.errorCode === '1000C001' || w.msg === 'bed_temperature_too_high_than_filament'));
+  if (hasBedOverheat) {
+    const h2dTargets = targets.filter((p) => /h2d/i.test(p.model || ''));
+    if (h2dTargets.length) {
+      errors.push(`切片热床温度超耗材上限（1000C001 bed_temperature_too_high_than_filament）——H2D 实测必拒打（R20261207-009 实案：下发后机端 HMS 0x0500-1071 秒暂停熔断）。请用与耗材匹配的正确 profile 重切片后再提交`);
+      return { blocked: true, errors, warnings, targets: targetNames };
+    }
+    warnings.push(`⚠ 切片热床温度超耗材上限（1000C001）——注意：H2D 实测拒打此文件（当前目标机非 H2D，暂放行）；打印异常请先核对切片 profile`);
+  }
   if (Array.isArray(input.sliceWarnings)) {
     for (const w of input.sliceWarnings.slice(0, 5)) {
       warnings.push(`切片器告警（建议级）：${w.msg}${w.errorCode ? `（${w.errorCode}）` : ''}`);

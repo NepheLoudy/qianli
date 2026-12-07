@@ -140,14 +140,38 @@ check('precheckSlicedSubmission：0.2 件对 0.4 实装 H2D → blocked + 可操
     machineModel: 'Bambu Lab H2D',
     filaments: [{ type: 'PETG' }],
     nozzleDiameters: [0.2, 0.2],
-    sliceWarnings: [{ msg: 'bed_temperature_too_high_than_filament', level: 3, errorCode: '1000C001' }],
     printers: [{ id: 'p1', name: 'H2D', model: 'H2D' }],
     apiStates: [{ id: 'p1', stateStale: false, nozzleDiameters: [0.4], ams: [{ type: 'PETG' }] }],
     queueInfo: {},
   });
   assert.strictEqual(verdict.blocked, true, `0.2 vs 0.4 必须拦：${JSON.stringify(verdict)}`);
   assert.ok(/喷嘴/.test(verdict.errors[0]) && /0\.4/.test(verdict.errors[0]));
-  assert.ok(verdict.warnings.some((w) => /切片器告警/.test(w)), '告警应透出为建议级 warnings');
+});
+
+check('precheckSlicedSubmission：v170l 1000C001 热床超限 + H2D → 硬拦（R20261207-009 实案：HMS 0x0500-1071 拒打熔断）', () => {
+  const verdict = reservationService.precheckSlicedSubmission({
+    machineModel: 'Bambu Lab H2D',
+    filaments: [{ type: 'PETG' }],
+    nozzleDiameters: [0.4, 0.4],
+    sliceWarnings: [{ msg: 'bed_temperature_too_high_than_filament', level: 3, errorCode: '1000C001' }],
+    printers: [{ id: 'p1', name: 'H2D', model: 'H2D' }],
+    apiStates: [{ id: 'p1', stateStale: false, nozzleDiameters: [0.4], ams: [{ type: 'PETG' }] }],
+    queueInfo: {},
+  });
+  assert.strictEqual(verdict.blocked, true, '1000C001+H2D 必须硬拦（实测必拒打）');
+  assert.ok(/1000C001/.test(verdict.errors[0]) && /重切片/.test(verdict.errors[0]), `文案须可操作：${verdict.errors[0]}`);
+  // 非 H2D 目标机：保留建议级放行（成功案例在别机型）
+  const soft = reservationService.precheckSlicedSubmission({
+    machineModel: 'Bambu Lab X1C',
+    filaments: [{ type: 'PETG' }],
+    nozzleDiameters: [0.4, 0.4],
+    sliceWarnings: [{ msg: 'bed_temperature_too_high_than_filament', level: 3, errorCode: '1000C001' }],
+    printers: [{ id: 'p2', name: 'X1C', model: 'X1C' }],
+    apiStates: [{ id: 'p2', stateStale: false, nozzleDiameters: [0.4], ams: [{ type: 'PETG' }] }],
+    queueInfo: {},
+  });
+  assert.strictEqual(soft.blocked, false, '非 H2D 目标机不硬拦（建议级保留）');
+  assert.ok(soft.warnings.some((w) => /1000C001/.test(w) && /H2D 实测拒打/.test(w)), '非 H2D 也要带强警告文案');
 });
 
 check('precheckSlicedSubmission：口径匹配/实装未知 → 放行', () => {
