@@ -2375,3 +2375,13 @@
 - **码表入档**：errorCodes.js HMS_HEX 加 `0500-8051`（before/板型不符/改切片器板型重切）+ DEC_CODES 加 `83918929`（分发失败路径 describe(fr) 位图查询命中——打印前自拒不重排，desc 含「文件」命中 reject-material 分族）。未收录前群播只有段级 fallback「文件/口径/存储段错误」。
 - **提交联动（建议级）**：precheckSlicedSubmission 加 bedType 提示——「切片打印板类型：X——请确认与目标机实装板一致（板型错配会触发机端拒打 0x05008051）」。机端遥测无实装板型字段（MQTT 不公开）做不了硬校验，只能把机端拒打提前到提交时刻人工自查。routes 透传 bedType。
 - 测试锚：error-codes-hms（0500-8051 双路径+分族正则）/precheck（板型透出+无板型零打扰）。全套 exit=0，health 200。
+
+### v170p 续2 · 2026-12-08 · feat（门态护栏——视觉判定的门传感器探针）
+
+**X1C 门关反光/H2D 门开透入两例视觉误判的系统级防线**
+
+- **实案**：007（X1C 门关玻璃反光+贴纸判「有件」闸住干净板）、003（H2D 门开背景透入判「有件」）——都是人工清闸救出。门态是判定器的物理盲区：画面里除了板面还有舱外景物/玻璃反光，差分特征全部不可信。
+- **探针（client.js）**：拓竹 MQTT 无 door_open 字段——门传感器编码在 home_flag **bit23**（0x00800000，官方员工论坛实锤+homebridge 真机捕获验证：open=-1058677313/closed=-1067065921）；新固件/H2D 可能移到 stat bit23（论坛 7 楼 46A58000/46258000）。**双通道都探**，命中即真；无字段/无传感器（P1/A1 无门传感器）返 null 不参与判定。manager 透出 doorOpen。
+- **护栏挂点×2**：①复查链（sweepVisualPending 重判回调）门开→跳过本轮判定（不清计数不升级不 DM，等门关下轮重判）；②发单验收链（_acceptanceOnDispatch）门开→跳过并清 lastAcceptFor/running（v170m 死锁修复同口径，门关后下轮 queue-sweep 自动续）。
+- **生产探针实证**：X1C/P1S/A1mini/H2D 四机 home_flag 通道全部有值（false=门关）；闪铸双机 null（协议不同，探针留待实机抓包）。bit23 掩码对四组真实捕获值单测验证。
+- visual-pose-test 20 项（+2 门态锚），全套 exit=0，health 200。

@@ -182,5 +182,38 @@ t('四个兜圈分支都接入回中（复查 cautious/gray + accept cautious/gr
   assert.ok(accSrc.includes('床动机构图剧变先试自动回中'), '接线注释在位');
 });
 
+console.log('— ⑦ v170p 门态护栏（X1C 反光/H2D 透入两例误判实案） —');
+
+t('client doorOpen 探针：home_flag/stat bit23 双通道（真实捕获值验证）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/printer/client.js'), 'utf8');
+  const at = src.indexOf('doorOpen: (() => {');
+  assert.ok(at > 0, 'client doorOpen 探针必须存在');
+  const seg = src.slice(at, at + 600);
+  assert.ok(seg.includes('0x00800000'), 'bit23 掩码必须在位');
+  assert.ok(seg.includes('home_flag') && seg.includes('stat'), '双通道（home_flag+stat）都要探');
+  assert.ok(seg.includes('return null'), '无传感器/缺字段返 null（P1/A1 不参与判定）');
+  // 真实捕获值：ha-bambulab home_flag open=-1058677313/closed=-1067065921；
+  // 论坛 stat 46A58000(open)/46258000(closed) —— bit23 语义双值验证
+  assert.ok(((-1058677313 >>> 0) & 0x00800000) !== 0, 'home_flag open 实案值 bit23=1');
+  assert.ok(((-1067065921 >>> 0) & 0x00800000) === 0, 'home_flag closed 实案值 bit23=0');
+  assert.ok(((parseInt('46A58000', 16)) & 0x00800000) !== 0, 'stat open 论坛值 bit23=1');
+  assert.ok(((parseInt('46258000', 16)) & 0x00800000) === 0, 'stat closed 论坛值 bit23=0');
+});
+
+t('manager 透出 doorOpen + 两条视觉链挂门态护栏（复查+发单验收）', () => {
+  const mgr = fs.readFileSync(path.join(__dirname, '../src/printer/manager.js'), 'utf8');
+  assert.ok(mgr.includes('doorOpen: status.doorOpen ?? null'), 'manager 必须透出 doorOpen');
+  // 复查链（sweepVisualPending 回调）：门开跳过判定不清计数不升级
+  const at1 = accSrc.indexOf('门态护栏：');
+  assert.ok(at1 > 0, '复查链门态护栏必须存在');
+  const seg1 = accSrc.slice(at1 - 200, at1 + 400);
+  assert.ok(seg1.includes('doorOpen === true') && seg1.includes('跳过本轮重判'), '复查链门开=跳过本轮');
+  // 发单验收链：门开清键允许下轮重试（同 v170m 死锁修复口径）
+  const at2 = accSrc.indexOf('门态护栏（发单验收链同款）');
+  assert.ok(at2 > 0, '发单验收链门态护栏必须存在');
+  const seg2 = accSrc.slice(at2, at2 + 500);
+  assert.ok(seg2.includes('lastAcceptFor = null') && seg2.includes('running = false'), '验收链跳过必须清键清 running（防 v170m 同族死锁）');
+});
+
 console.log(`\nv170 visual-pose-test：${passed} 过 / ${failed} 败`);
 process.exit(failed > 0 ? 1 : 0);

@@ -245,6 +245,7 @@ class PrinterManager {
       sdcard: Boolean(status.sdcard),
       printError: status.printError || 0,
       failReason: status.failReason || 0,
+      doorOpen: status.doorOpen ?? null, // 门传感器（v170p：home_flag/stat bit23 探针，null=无传感器）
       errorCode: status.errorCode || null, // 闪铸故障证据（热修49 失败重排证据门）
       deviceInfo: typeof client.getDeviceInfo === 'function' ? client.getDeviceInfo() : null,
       ams: client.getAmsTrays(),

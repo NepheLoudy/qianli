@@ -309,6 +309,16 @@ function installAcceptance(proto, helpers = {}) {
             return;
           }
           p.camFailCount = 0; // 成功轮清零——偶发一帧失败不累积
+          // v170p 门态护栏（两例实案：X1C 门关玻璃反光+贴纸判「有件」闸 007；H2D 门开
+          // 背景透入判「有件」闸 003——都是人工清闸救出）：doorOpen 探针（home_flag/stat
+          // bit23，client.js）非 null 且为开 → 门被物理打开，画面里除了板面还有舱外景物/
+          // 玻璃反光，差分特征全部不可信——跳过本轮判定（不清计数、不升级、不 DM），
+          // 等门关上后下轮重判。null（无传感器/P1/A1）不参与判定零影响。
+          const fleetNow = printerManager.getApiStates().find((x) => String(x.id) === String(p.printerId));
+          if (fleetNow && fleetNow.doorOpen === true) {
+            console.warn(`[分发] 门态护栏：${p.printerName} 舱门开着（${recordId}）——画面含舱外景物差分不可信，跳过本轮重判等门关`);
+            return;
+          }
           const ve = require('../visualEvidence');
           let verdict = null;
           // v170：软复审判定优先（闪铸 lowBed 放宽窗明确结论随帧透出）——有则不重跑
@@ -667,6 +677,16 @@ function installAcceptance(proto, helpers = {}) {
         return;
       }
       st.camFailCount = 0; // 成功轮清零
+      // v170p 门态护栏（发单验收链同款）：门开着=画面含舱外景物，判「有件/空」都不可信
+      // ——跳过本轮（不清 lastAcceptFor，下轮 queue-sweep 门关后自动续）
+      const fleetOpen = printerManager.getApiStates().find((x) => String(x.id) === String(pid));
+      if (fleetOpen && fleetOpen.doorOpen === true) {
+        console.warn(`[视觉验收] ${printerName} 舱门开着（单 ${recordId}）——画面含舱外景物差分不可信，跳过本轮验收等门关`);
+        st.lastAcceptFor = null; // 允许下轮重试（同状态门死锁修复口径）
+        st.running = false;
+        this._externalWatchState.set(pid, st);
+        return;
+      }
       const ve = require('../visualEvidence');
       let verdict = null;
       // v170：软复审判定优先（同复查链——放宽窗明确结论随帧透出，全窗重跑会洗掉）；

@@ -354,6 +354,19 @@ class PrinterClient {
       // 取的是最旧 6 条，历史超 6 条的机器上新故障证据全被截掉，freshHmsCount 恒 0
       // 把真故障误判成人为终止；改取尾部（最新）6 条
       hms: Array.isArray(state.raw?.print?.hms) ? state.raw.print.hms.slice(-6) : [],
+      // 门传感器（v170p 观察项联动：X1C 门关玻璃反光/H2D 门开背景透入两例视觉误判实案）：
+      // 无门态 JSON 字段——X1/X1C/X1E 编码在 home_flag bit23（0x00800000，官方员工论坛实锤
+      // +homebridge 真机验证）；新固件/H2D 可能移到 stat bit23（0x8051 前缀形态值 46A58000
+      // open / 46258000 closed，论坛 7 楼）。P1/A1 无门传感器恒 0。两通道都探，命中即真。
+      // null=无传感器/字段缺失（不参与门态判定，不误杀）
+      doorOpen: (() => {
+        const p = state.raw && state.raw.print ? state.raw.print : {};
+        const homeFlag = Number(p.home_flag) || 0;
+        if (homeFlag) return Boolean(homeFlag & 0x00800000);
+        const stat = Number(p.stat) || 0;
+        if (stat) return Boolean(stat & 0x00800000);
+        return null;
+      })(),
       // 多喷头（2026-10-16 曼波令；H2D 双喷头真机形态：device.extruder.info 各喷头温度、
       // device.nozzle.info 规格、device.nozzle.tar_id 活动喷头）——单喷头机型为 null
       nozzles: (() => {
