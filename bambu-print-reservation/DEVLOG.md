@@ -2313,3 +2313,12 @@
 - **机理闭环**：完成弹窗页 → 固件对 /uploadGcode 上传请求直接 RST（小 control 请求照常应答）→ v129b 熔断 → 放弃池。清弹窗只能人工：**点「确认」**（勿点「再次打印」=重打上一单）。
 - **系统侧（v170i）**：dispatchLocked 放弃分支 terminated RST+闪铸机 → notifyReviewersDm 点名管理员「屏幕弹窗请点确认（勿点再次打印）→ 运维台恢复放弃池任务」。放弃卡此前只有申请人 DM+群播，管理员不被点名。
 - dispatcher-test v170i 锚。测试闸通过，health 200。
+
+### v170j/v170k · 2026-12-07 · feat（曼波令「取件提醒额外点一次确认」+「给 a5p 做单独的重试分发轮询」）
+
+**弹窗闭环双保险——从源头消灭+漏点自动续**
+
+- **v170j 源头**：闪铸系完成 DM + 直打收尾 plaza 自动追加「取件后顺手点掉屏幕完成弹窗（点【确认】勿点再次打印）——弹窗不点会挡下一单上传」。取件人在取件环节顺手清弹窗，下一单不再撞 RST。
+- **v170k 轮询**：RST 熔断任务打 `_rstDialogBlock` 标记 → `sweepGivenUpDialogRecovery`（receiptTtlTimer 10 分钟节奏）→ 机端 **FINISH（弹窗页）→IDLE（已清）判定信号**（12-07 实验：曼波点掉弹窗后 A5P gcodeState FINISH→IDLE 实锤）→ 自动 manualDispatch 恢复分发（失败回池下轮再试）。漏点的任务最长 10 分钟自动续，不再等运维台。
+- **本家协议调查（曼波令「看 flash maker 本家怎么连续打印」）**：mirdain_forward 同样 idle 态+printNow:true 一步式、无弹窗处理；ff-5mp-hass busy 即拒发；Facebook 闪铸用户群请愿实锤**完成确认弹窗=固件级已知痛点，官方无跳过**。我方三路实验全堵（setClearPlatform ACK 空转/printNow:true code:2 busy/两步式大文件 RST）——**本家也没有解法，人工点确认是唯一路径**，v170j/v170k 双保险已是社区最优。
+- 008 弹窗清后 manual 一发过（A5P 打印中）。测试闸 exit=0，health 200。
