@@ -541,12 +541,16 @@ class PrinterClient {
       ? frameOpts.amsMapping
       : mapping2.map((m) => (m.ams_id >= 254 ? m.ams_id : m.ams_id * 4 + m.slot_id));
     const sequenceId = ++this.projectSeq;
+    // v170n（R20261207-007/002 实案）：多板切片产物刀轨可能在 plate_2——param 按实际
+    // 板路径下发（extractFrom3mf.plateGcodePath 随 frameOpts 透传），硬编码 plate_1 时
+    // 机端找不到任务数据 0x0500-4003 解析失败熔断
+    const plateParam = String(frameOpts.plateGcodePath || '').trim() || 'Metadata/plate_1.gcode';
     const payload = isNewGen
       ? {
           print: {
             sequence_id: sequenceId,
             command: 'project_file',
-            param: 'Metadata/plate_1.gcode', // 3mf 包内任务数据路径（裸 gcode 无此结构，提交口已拒收）
+            param: plateParam, // 3mf 包内任务数据路径（裸 gcode 无此结构，提交口已拒收）
             url: `ftp:///${fileName}`,
             file: fileName,
             md5: '',

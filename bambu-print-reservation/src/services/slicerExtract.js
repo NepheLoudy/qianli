@@ -229,6 +229,18 @@ function extractFrom3mf(buffer) {
   const files = zip.getEntries();
   const { raw, source, headText } = extractRawParams(files);
   const estMinutes = parseEstimatedMinutes(headText, raw);
+  // v170n（R20261207-007/002 实案）：多板切片产物扫描——切片器里排了两个板时真正的
+  // 刀轨可能在 plate_2 而非 plate_1，下发帧 param 硬编码 plate_1 → 机端找不到任务数据
+  // 0x0500-4003 解析失败熔断。单板记录实际板路径（plate_2 也支持）；多板取最小板号
+  // 兜底并计数（提交口拒收——哪块是用户要的不明）
+  const plateGcodes = files.filter((f) => /metadata\/plate_\d+.*\.gcode$/i.test(f.entryName));
+  const plateGcodeCount = plateGcodes.length;
+  let plateGcodePath = null;
+  if (plateGcodeCount === 1) {
+    plateGcodePath = plateGcodes[0].entryName.replace(/\\/g, '/');
+  } else if (plateGcodeCount > 1) {
+    plateGcodePath = plateGcodes.map((f) => f.entryName.replace(/\\/g, '/')).sort()[0];
+  }
 
   const params = {};
   for (const [bambuKey, def] of Object.entries(BAMBU_PARAM_MAP)) {
@@ -268,6 +280,8 @@ function extractFrom3mf(buffer) {
   return {
     source, params, raw, diff, estMinutes, filaments, bedType, machineModel,
     sliced: hasSlicedGcode(zip),
+    plateGcodePath, // v170n：实际板 gcode 路径（单板 plate_2 也支持；多板=最小板号兜底，提交口拒收）
+    plateGcodeCount, // v170n：板数（>1 = 多板切片产物，提交口拒收+前端提示）
     ...parseSliceInfoExtras(zip),
   };
 }
