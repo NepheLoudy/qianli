@@ -240,7 +240,11 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   const sweepSeg = acc.slice(sweepAt, sweepAt + 1600);
   assert.ok(sweepSeg.includes("_rstDialogBlock"), '巡检只碰 RST 标记任务');
   assert.ok(sweepSeg.includes("st.gcodeState !== 'IDLE'"), '判定信号=FINISH（弹窗页）→IDLE（已清）');
-  assert.ok(sweepSeg.includes('manualDispatch(recordId, printerName)'), '弹窗清后自动恢复分发');
+  // v170r（014 实案）：恢复不再 manualDispatch 直发（板没了/有残留全不看就下发=空底座开打）——
+  // 改挂 recover- 闸+入队，走 _acceptanceOnDispatch 视觉验收（板空才摘闸）
+  assert.ok(!sweepSeg.includes('await this.manualDispatch(recordId, printerName)'), 'v170r：弹窗恢复直发必须绝迹');
+  assert.ok(sweepSeg.includes('_gateSet(pid, `recover-${recordId}`)'), '恢复挂 recover- 闸（验收把守）');
+  assert.ok(sweepSeg.includes('this._acceptanceOnDispatch(pid, recordId)'), '恢复直触视觉验收');
 });
 
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {

@@ -1475,16 +1475,23 @@ function installAcceptance(proto, helpers = {}) {
       if (!printerName) continue;
       const st = printerManager.getApiStates().find((p) => p.name === printerName);
       if (!st || st.gcodeState !== 'IDLE') continue; // FINISH=弹窗页 / 打印中——不动
-      console.log(`[分发] 🔄 ${printerName} 完成弹窗已清（FINISH→IDLE）——放弃池任务 ${recordId} 自动恢复分发`);
-      plaza.append({ event: '弹窗恢复', title: `${printerName} 完成弹窗已清（人工点确认）——放弃池任务 ${recordId} 自动恢复分发` });
+      console.log(`[分发] 🔄 ${printerName} 完成弹窗已清（FINISH→IDLE）——放弃池任务 ${recordId} 走验收恢复`);
+      // v170r（曼波 014 实案：弹窗点掉+热床被拿走 → 直发空底座开打 2 分钟）：IDLE 只证明
+      // 弹窗被点掉，**不证明板面可打**——板被拿走/有残留/光照剧变全都不看就下发=撞底座。
+      // 修复：恢复不再 manualDispatch 直发，改「挂闸+入队」——闸由 _acceptanceOnDispatch
+      // 视觉验收把守（板空才摘闸开打；有件/灰区/无基准走既有 fail-closed 链），
+      // 人工恢复路径（manualDispatch 持闸分支）同语义。基线与直发恢复在 014 上同翻车。
+      const pid = Number(st.id);
+      if (!this.receiptHold.has(pid)) this._gateSet(pid, `recover-${recordId}`);
+      task.dispatchRetries = 0;
+      task.assignedPrinter = printerName; // 指定即权威
       this.givenUp.delete(recordId);
-      try {
-        await this.manualDispatch(recordId, printerName);
-      } catch (err) {
-        // 机端又忙/暂不可用——回池带标记，下轮巡检再试
-        this.givenUp.set(recordId, task);
-        console.warn(`[分发] 弹窗恢复重发失败（回放弃池下轮再试）: ${err.message}`);
-      }
+      if (!this.queue.some((t) => t.recordId === recordId)) this.queue.push(task);
+      this.persistState();
+      plaza.append({ event: '弹窗恢复', title: `${printerName} 完成弹窗已清（人工点确认）——放弃池任务 ${recordId} 恢复：先经视觉确认板面再开打` });
+      this.trigger('queue-sweep');
+      this._acceptanceOnDispatch(pid, recordId).catch((err) =>
+        console.error('[视觉验收] 弹窗恢复触发失败:', err.message));
     }
   };
 

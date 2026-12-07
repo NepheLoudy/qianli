@@ -2394,3 +2394,13 @@
 - **放弃分支三分流（v170q）**：rstDialog 形态→①跳过群播失败卡（plaza「等取件暂停分发」留痕替代，观察台可见不进群）②申请人 DM 定制文案（「上一单没取走，取件后约 10 分钟自动恢复，无需操作」——原「取消该单重新提交」是误导，取消反而丢队位；轮询本就会自动恢复）③reviewer 弹窗点名 DM 保留。真故障形态群播失败卡照旧。
 - **取件私信静默核查（曼波令「私信取件也加上夜间静默」）**：全项目 DM 通道盘点——notifyUserDm 两路径（ou_ 直发/userId 查表）+notifyApplicantDm 全部走 quietHours.gatePayload 积压晨发；acceptance（取件催取/确认警告）/settle（完成取件码）/matching（改派建议/失联）全走这两个帮手，**无裸 send 零漏网**——凌晨取件 DM 本就积压 09:00 补发，静默已生效（曼波看到的轰炸是群播卡，本批收掉的正是它）。
 - dispatcher-test v170f 锚更新（放弃卡群播带 rstDialog 例外）+v170q 两锚。全套 exit=0，health 200。
+
+### v170r · 2026-12-08 · fix（弹窗恢复直发空底座实案——链路+视觉双修）
+
+**曼波实案：取件+点弹窗+拿走热床清理 → 系统自动重发 014 在裸底座上开打 2 分钟**
+
+- **时间线还原**（帧证据齐）：04:55 验收帧板上还有 013 两六角件（弹窗挡分发）→ 曼波取件+点弹窗+热床拿走 → 06:46 sweepGivenUpDialogRecovery 见 FINISH→IDLE → **manualDispatch 直发 014（零视觉预检）** → 06:46:47 空底座开打 → 06:48:34 曼波屏幕抢停。06:48 base-complete 帧实锤：金色纹理热床没了，只剩裸金属底座。
+- **链路病根**：IDLE 只证明「弹窗被点掉」，不证明板面可打——恢复链直发绕过全部视觉防线。修复（acceptance.js）：恢复改「挂 recover- 闸+入队」——任务经 _acceptanceOnDispatch 视觉验收把守（板空才摘闸；有件/灰区/无基准走 fail-closed），matching v150 持闸候补天然覆盖触发。manualDispatch 直发在该链绝迹。
+- **视觉病根（帧回放实锤）**：①「板被拿走」帧 dChroma **+41.2（+80%）** vs 基准——裸金属底座反光杂乱，而 chroma 通道只提取不消费；②「有件」帧 hotBlocks 12 vs occ=3 但块级在 v160 被拿掉 occupy 权（防跨光照误报）+pixelDiff 20.9% 构图大变——两帧全部判空/灰区放行。修复（visualEvidence.js V2 矩阵）：**chroma 接入判定**（occupy 线 25/empty 线 8，env 可调）+**structuralBurst 交叉守卫**（构图不稳+hotBlocks≥2×occ=结构性变化恢复 occupy 权）+光照降级分支加 chromaCleanSide 守卫（板没了≠光照）+note 区分「板面异常（板被拿走/换板）」与「有件」。
+- **实案回放验证**：无热床帧 → empty:false「色域剧变±25：板面本体变了」；有件帧 → empty:false（structuralBurst）。判空不再可能。
+- 测试：visual-pose 22 项（+2）/灰区 21 项（锚公式升五要素）/dispatcher 锚更新（直发绝迹+recover 闸）。全套 exit=0，health 200。

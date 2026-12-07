@@ -182,9 +182,32 @@ t('四个兜圈分支都接入回中（复查 cautious/gray + accept cautious/gr
   assert.ok(accSrc.includes('床动机构图剧变先试自动回中'), '接线注释在位');
 });
 
-console.log('— ⑦ v170p 门态护栏（X1C 反光/H2D 透入两例误判实案） —');
+console.log('— ⑧ v170r 板面本体信号（014 实案：热床被拿走→判空放行→空底座开打） —');
 
-t('client doorOpen 探针：home_flag/stat bit23 双通道（真实捕获值验证）', () => {
+t('chroma 通道接入 V2 判定矩阵（occupy/empty 双线+灰区降级守卫）', () => {
+  const ve = fs.readFileSync(path.join(__dirname, '../src/services/visualEvidence.js'), 'utf8');
+  assert.ok(ve.includes('VISUAL_D_CHROMA_OCC'), 'chroma occupy 线 env 在位');
+  assert.ok(ve.includes('VISUAL_D_CHROMA_EMPTY'), 'chroma empty 线 env 在位');
+  assert.ok(ve.includes('Math.abs(dChroma) >= chromaOcc'), 'occupiedHit 消费色域剧变');
+  assert.ok(ve.includes('Math.abs(dChroma) <= chromaEmp'), 'emptyOk 色域一致性前提');
+  assert.ok(ve.includes('chromaCleanSide'), '光照降级分支色域守卫（板没了≠光照）');
+  assert.ok(ve.includes('structuralBurst'), '构图大变+块级离群爆发交叉守卫在位');
+  assert.ok(ve.includes('板面本体变了'), 'note 区分「板面异常」与「有件」');
+  // 实案回放锚：无热床帧 dChroma+41（occupy 线 25）/有件帧 dChroma+6.6（empty 线 8 内）——
+  // 通道分离度实锤（件=同色系遮挡 +13%，板没了=色域整体换掉 +80%）
+  assert.ok(ve.includes('dChroma'), 'dChroma 随 features 透出（样本/轨迹可观测）');
+});
+
+t('弹窗恢复链不直发——挂闸+入队走视觉验收（014 实案链路修复）', () => {
+  const seg = accSrc.slice(accSrc.indexOf('proto.sweepGivenUpDialogRecovery'), accSrc.indexOf('proto.dismissGivenUp'));
+  assert.ok(seg.includes('IDLE 只证明\n      // 弹窗被点掉') || seg.includes('不证明板面可打'), 'v170r 风险注释在位');
+  assert.ok(!seg.includes('await this.manualDispatch(recordId, printerName)'), 'manualDispatch 直发必须绝迹（板没了/有残留全不看就下发）');
+  assert.ok(seg.includes('_gateSet(pid, `recover-${recordId}`)'), '恢复改挂 recover- 闸（验收把守）');
+  assert.ok(seg.includes('this.queue.push(task)'), '任务入队列（候补触发覆盖）');
+  assert.ok(seg.includes('this._acceptanceOnDispatch(pid, recordId)'), '直触验收（有基准判空才摘闸）');
+});
+
+console.log('— ⑦ v170p 门态护栏（X1C 反光/H2D 透入两例误判实案） —');t('client doorOpen 探针：home_flag/stat bit23 双通道（真实捕获值验证）', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/printer/client.js'), 'utf8');
   const at = src.indexOf('doorOpen: (() => {');
   assert.ok(at > 0, 'client doorOpen 探针必须存在');

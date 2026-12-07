@@ -80,11 +80,11 @@ console.log('— V1 判定器源码锚（公式钉死防漂移） —');
 
 const veSrc = fs.readFileSync('src/services/visualEvidence.js', 'utf8');
 
-t('降级分支四要素在位（edgeCleanSide/darkCleanSide/dBright 超限/driftEvidence）', () => {
+t('降级分支五要素在位（edgeCleanSide/darkCleanSide/chromaCleanSide/dBright 超限/driftEvidence——v170r 加色域守卫）', () => {
   assert.ok(veSrc.includes('光照型灰区降级判空'), '降级 warn 文案');
   assert.ok(veSrc.includes('VISUAL_LIGHT_DRIFT'), '漂移阈值 env');
   assert.ok(veSrc.includes('driftEvidence'), '漂移证据变量');
-  assert.ok(veSrc.includes('edgeCleanSide && darkCleanSide && dBrightEff > empBlobEff && driftEvidence'), '判定公式原样');
+  assert.ok(veSrc.includes('edgeCleanSide && darkCleanSide && chromaCleanSide && dBrightEff > empBlobEff && driftEvidence'), '判定公式原样（v170r：色域剧变帧不得降级——板没了≠光照）');
 });
 
 t('光照降级标记 lightGrayDowngraded 随返回值透出（note/样本 label 可区分）', () => {

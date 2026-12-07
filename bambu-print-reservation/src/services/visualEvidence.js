@@ -488,6 +488,15 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
       }
     : cur; // 比例超 [0.7,1.4] = 不是简单亮度差（灯控/相机异常），不做归一化交给防线
   const dEdge = +(cur.edge - base.feats.edge).toFixed(2);
+  // v170r（曼波 014 实案「热床被拿走去清理，系统却自动放行开打了」）：色域离散通道接入
+  // 判定矩阵——chroma（|R-G|+|R-B| 带内均值）此前只提取不消费。实案回放：无热床帧
+  // 92.7 vs 基准 51.5（dChroma +41.2/+80%，裸金属底座反光杂乱）；有件帧 58.1（+6.6/+13%）；
+  // 空板正常帧 ±2 内。它是「板还在不在」的最强分离信号（件=同色系遮挡，板没了=整个
+  // 板面色域换掉）。occupy 线 25 / empty 线 8（env 可调）：超 occupy 线=板面色域剧变
+  // → 判「板面异常」非「有件」（文案区分，处置都是不放行）；empty 线内=色域一致。
+  const dChroma = +(cur.chroma - base.feats.chroma).toFixed(1);
+  const chromaOcc = Number(process.env.VISUAL_D_CHROMA_OCC || 25);
+  const chromaEmp = Number(process.env.VISUAL_D_CHROMA_EMPTY || 8);
   // 亮暗拆独立通道（v133d 校准）：max(bright,dark) 会让「基准的暗背景」与「当前的亮件」
   // 互相抵消（合成图实证 dBlob +2.52 漏检 24% 白件）——分通道差分互不淹没
   // v159g（曼波令「曝光问题能不能通过迭代视觉方案解决，效果太差了」——H2D 12-03 实案链：
@@ -550,6 +559,12 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   // 件信号（幅度远超光照底噪）仍可命中，光照误报被吸收。
   // 块级 hotBlocks 计数不再直接参与 occupied（跨光照误报源头），仅作 cautious warn。
   const compositionStable = pixelDiff != null && pixelDiff <= 15;
+  // v170r 交叉守卫（014 有件帧回放实锤）：构图不稳（pixelDiff>15%）+ 块级离群爆发
+  // （hotBlocks ≥ 2×blockOcc）= 板面真实结构性变化（回放：两六角件帧 hotBlocks 12 vs
+  // occ=3，2×线也远超；光照帧 hotBlocks 通常 ≤4 且 drift 同源可证）。v160 把块级从
+  // occupy 拿掉是防「跨光照误报」——光照场景有 drift 证据且 hotBlocks 少；构图大变+
+  // 离群爆发是另一种形态，restore 块级的 occupy 权（仅限本交叉场景，光照稳定路径不变）。
+  const structuralBurst = !compositionStable && blockDiff.hotBlocks >= 2 * blockOcc;
   const blockWarn = compositionStable && blockDiff.hotBlocks >= blockOcc; // 仅警示
   const adaptB = 1 + Math.min(2, Math.abs(blockDiff.driftB || 0) / 10);
   const adaptD = 1 + Math.min(2, Math.abs(blockDiff.driftD || 0) / 10);
@@ -557,8 +572,11 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const empBlobEff = empBlob * (medianAligned ? 1 : 1) * adaptB;
   const dDarkBlobEff = occBlob * adaptD;
   const dDarkEmpEff = empBlob * adaptD;
-  const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlobEff || dDarkEff >= dDarkBlobEff;
-  const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff;
+  const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlobEff || dDarkEff >= dDarkBlobEff
+    || Math.abs(dChroma) >= chromaOcc // v170r：色域剧变=板面本体变了（板没了/换板），结构性 occupy
+    || structuralBurst; // v170r：构图大变+块级离群爆发=板面真实结构性变化（014 有件帧实锤）
+  const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff
+    && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
   if (occupiedHit) {
     empty = false;
@@ -581,18 +599,21 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     // drift 语义=v160 漂移修正：件的信号是【离群块】，全部块同向漂移是【光照】——
     // 中位漂移大=光照底噪大，此时 dBright 全帧超限大概率是同源光照而非板面异物。
     // → 判空+cautious，走既有 cautious 二连放行链（自动轮询天然做二连），基准不自校准。
-    // 真有件会被 occupiedHit（edge≥4 或块级离群）拦住，不会进本分支。
+    // 真有件会被 occupiedHit（edge≥4 或块级离群或色域剧变 v170r）拦住，不会进本分支。
     const driftEvidence = Math.max(Math.abs(blockDiff.driftB || 0), Math.abs(blockDiff.driftD || 0)) >= Number(process.env.VISUAL_LIGHT_DRIFT || 3);
     const edgeCleanSide = dEdgeEff <= empEdge; // 空板侧（含负向=光照软化，v160f.1 口径）
     const darkCleanSide = dDarkEff <= empBlobEff;
-    if (edgeCleanSide && darkCleanSide && dBrightEff > empBlobEff && driftEvidence) {
+    // v170r：色域剧变守卫——chroma 是板面本体信号，光照不会改变板面色域（回放：无板帧
+    // +41 vs 光照灰区实案 ±6 内）。超线一律不降级，转人工。
+    const chromaCleanSide = Math.abs(dChroma) <= chromaEmp;
+    if (edgeCleanSide && darkCleanSide && chromaCleanSide && dBrightEff > empBlobEff && driftEvidence) {
       empty = true;
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 光照型灰区降级判空：edge 空板侧（${dEdgeEff}）+ 亮通道抬升（+${dBrightEff}）与块级全局漂移同源（driftB ${blockDiff.driftB}/driftD ${blockDiff.driftD}）——判光照非异物，cautious 二连放行（基准不自校准）`);
     }
   }
-  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, pixelDiff, blockDiff };
-  const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）`;
+  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff };
+  const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）/色域${dChroma >= 0 ? '+' : ''}${dChroma}`;
   // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
   const lightGrayDowngraded = empty === true && cautious && !(emptyOk);
   const note = empty === true
@@ -600,7 +621,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
       ? `板空（光照型灰区降级：${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——edge 空板侧+亮通道与全局漂移同源，判光照非异物）`
       : `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`)
     : empty === false
-      ? `板面有件（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——超出空板基准）`
+      ? `板面异常（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——${Math.abs(dChroma) >= chromaOcc ? `色域剧变±${chromaOcc}：板面本体变了（板被拿走/换板）` : '超出空板基准'}）`
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
