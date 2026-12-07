@@ -262,6 +262,9 @@ check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（�
   assert.ok(disp.includes('`分发放弃卡 ${task.recordId}`'), '分发放弃卡（报错类）保持群播');
   assert.ok(settle.includes('`滞留升级 ${task.recordId}`'), '滞留升级（报错类）保持群播');
   assert.ok(mch.includes('`机器失联提醒 ${task.recordId}`'), '机器失联（报错类）保持群播');
+  // v170q（曼波 014 实案裁决：等取件形态不是故障）——放弃卡群播必须包在 rstDialog else 里
+  assert.ok(disp.includes('if (rstDialog) {\n          // v170q：等取件形态不进群'), '等取件形态必须跳过群播失败卡（plaza 留痕替代）');
+  assert.ok(disp.includes("⏸ 你的打印单"), '等取件形态申请人 DM 定制文案（自动恢复，勿教取消重提）');
 });
 
 check('v170m 静态锚：验收状态门/无基准跳过必须清去重键（007 实案死锁——lastAcceptFor 写入先于状态门，打印态跳过后机空闲永不重验，取件闸+无确认+TTL 退役=永久卡）', () => {

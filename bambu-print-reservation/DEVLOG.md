@@ -2385,3 +2385,12 @@
 - **护栏挂点×2**：①复查链（sweepVisualPending 重判回调）门开→跳过本轮判定（不清计数不升级不 DM，等门关下轮重判）；②发单验收链（_acceptanceOnDispatch）门开→跳过并清 lastAcceptFor/running（v170m 死锁修复同口径，门关后下轮 queue-sweep 自动续）。
 - **生产探针实证**：X1C/P1S/A1mini/H2D 四机 home_flag 通道全部有值（false=门关）；闪铸双机 null（协议不同，探针留待实机抓包）。bit23 掩码对四组真实捕获值单测验证。
 - visual-pose-test 20 项（+2 门态锚），全套 exit=0，health 200。
+
+### v170q · 2026-12-08 · fix（等取件形态不再群播报错——014 实案凌晨群播吓人）
+
+**曼波裁决「板子上还没取件就不要报错」+取件私信静默核查**
+
+- **014 实案定性**：04:55 群里炸「打印异常：分发失败 terminated 已重试 3 次」——闪铸 A5P 的 terminated=上一单件未取走/完成弹窗没点挡住上传（RST 指纹），**是「等取件」不是机器故障**（断网类失败是 timeout 形态不会报 terminated）。「请检查打印机（断料/堵头/平台）」文案对这场景全是误导。
+- **放弃分支三分流（v170q）**：rstDialog 形态→①跳过群播失败卡（plaza「等取件暂停分发」留痕替代，观察台可见不进群）②申请人 DM 定制文案（「上一单没取走，取件后约 10 分钟自动恢复，无需操作」——原「取消该单重新提交」是误导，取消反而丢队位；轮询本就会自动恢复）③reviewer 弹窗点名 DM 保留。真故障形态群播失败卡照旧。
+- **取件私信静默核查（曼波令「私信取件也加上夜间静默」）**：全项目 DM 通道盘点——notifyUserDm 两路径（ou_ 直发/userId 查表）+notifyApplicantDm 全部走 quietHours.gatePayload 积压晨发；acceptance（取件催取/确认警告）/settle（完成取件码）/matching（改派建议/失联）全走这两个帮手，**无裸 send 零漏网**——凌晨取件 DM 本就积压 09:00 补发，静默已生效（曼波看到的轰炸是群播卡，本批收掉的正是它）。
+- dispatcher-test v170f 锚更新（放弃卡群播带 rstDialog 例外）+v170q 两锚。全套 exit=0，health 200。

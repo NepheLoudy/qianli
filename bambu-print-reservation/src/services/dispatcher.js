@@ -1259,11 +1259,14 @@ class Dispatcher {
         this.givenUp.set(task.recordId, task);
         // v160 F4（全量审查 A 线 P0 实案：重试耗尽申请人零触达，末次 DM 还说「已重新排队」
         // 误导——失败终局必须说清楚「没打+为什么+怎么办」）：终局 DM 申请人
+        // v170q：等取件形态申请人 DM 定制——「取消重提」是误导（轮询会自动恢复，取消反而
+        // 丢队位）；说清「没打是因为上一单没取走+会自动恢复」
         if (fromLocal) {
           // v163 轮3（A 线 P1-4）：复刻白名单只收 已完成/已取消，放弃池单状态是「排队中」
           // ——旧文案教用户直接复刻=前端按钮不显示/API 400 死胡同。真实出路先说清。
-          require('./reservation').notifyApplicantDm(task.recordId,
-            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
+          require('./reservation').notifyApplicantDm(task.recordId, rstDialog
+            ? `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)})还没开打：${printer.name} 上一单的件还没取走（机器屏幕停在「打印完成」弹窗页）。取件人取件并点掉弹窗后，系统会**自动恢复打印**（约 10 分钟内），无需任何操作；急可联系管理员。`
+            : `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
         }
         // v170i（曼波 A5P 弹窗实验实案 12-07：完成弹窗「确认/再次打印」页挡 /uploadGcode——
         // 固件对上传请求直接 RST（小 control 请求照常应答），setClearPlatform 对弹窗 ACK
@@ -1272,7 +1275,13 @@ class Dispatcher {
         // 运维台恢复放弃池任务。放弃卡只有申请人 DM+群播，管理员此前不被点名。
         // v170k：打 _rstDialogBlock 标记——sweepGivenUpDialogRecovery 轮询据此在弹窗
         // 被点掉（机端 FINISH→IDLE）后自动恢复分发，不等运维台
-        if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
+        // v170q（曼波 2026-12-08 裁决，014 实案凌晨 04:55 群里炸「打印异常」卡）：闪铸
+        // terminated=上一单件未取走/完成弹窗没点挡住上传——**是「等取件」不是机器故障**
+        // （断网类失败是 timeout 形态，不会报 terminated）：①跳过群播失败卡（「请检查
+        // 打印机（断料/堵头/平台）」文案对等取件场景全是误导）；②plaza 落事件流替代
+        // （观察台可见，不进群）；DM 两路保留（申请人终局 DM+reviewer 弹窗点名）。
+        const rstDialog = /terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge';
+        if (rstDialog) {
           task._rstDialogBlock = true;
           // v170o（体检 P1-2）：自动匹配路径的 task.assignedPrinter 从未被写入——
           // 轮询按 assignedPrinter||printer 反查机端状态，两空则 continue 空转。
@@ -1293,15 +1302,21 @@ class Dispatcher {
             })
             .catch((err) => console.warn('[分发] 镜像表写回失败（路线 A 后镜像单零生产者，遗留兼容分支）:', err.message));
         }
-        announce(
-          `分发放弃卡 ${task.recordId}`,
-          require('../feishu/bot').buildJobFailedCard(
-            task,
-            printer,
-            `分发失败：${err.message}；已自动重试 ${task.dispatchRetries} 次仍失败，已暂停自动分发，请人工介入`
-          ),
-          (err) => console.error('[分发] 放弃播报失败:', err.message)
-        );
+        if (rstDialog) {
+          // v170q：等取件形态不进群——plaza 事件流留痕（观察台可见），队列恢复靠轮询
+          plaza.append({ event: '等取件暂停分发', title: `${printer.name} 上一单件未取走（屏幕停在「打印完成」弹窗页）——任务 ${task.recordId} 暂停分发，取件点确认后约 10 分钟内自动恢复` });
+          console.log(`[分发] ${task.recordId} 等取件形态（弹窗挡上传）——不群播，plaza 留痕，轮询自动恢复`);
+        } else {
+          announce(
+            `分发放弃卡 ${task.recordId}`,
+            require('../feishu/bot').buildJobFailedCard(
+              task,
+              printer,
+              `分发失败：${err.message}；已自动重试 ${task.dispatchRetries} 次仍失败，已暂停自动分发，请人工介入`
+            ),
+            (err) => console.error('[分发] 放弃播报失败:', err.message)
+          );
+        }
         return;
       }
       task.dispatchError = err.message;
