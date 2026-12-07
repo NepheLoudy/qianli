@@ -2296,3 +2296,11 @@
 - **双层修复**：①`reprintReservation` 的 store.create 白名单补 `prefTray`/`prefTrays` 随复刻携带（overrides 显式覆盖仍优先——pick 语义不动）；②`reservationStore.create` 补 `prefTrays` 持久化（**原白名单只有 prefTray**——多耗材逐条指定（[{slot}|null]，null=该条自动）提单侧带进来也被丢弃，审批/分发链从来拿不到）。
 - **补分发实战**：部署后复刻 011 → R20261207-002 prefTray 完整携带 → 自动审批入队 → 排队等 H2D 取件闸摘（视觉确认板空）→ 按 AMS 0 特种槽开打（审批沿用逻辑 :330「申请人意图即权威」全链验证）。
 - reprint-lineage-test 新增 v170g 锚（持久化层 deepStrictEqual + overrides 覆盖语义）。全套测试闸 exit=0，health 200。锚点见 git log。
+
+### v170h · 2026-12-07 · feat（曼波问「X1C 在正常工作为什么播报打印异常」）
+
+**暂停恢复事件——挂起有播报、恢复不再静默**
+
+- **实案**：X1C 打 R20261207-006 时 HMS 196616（0x0300-0008 运动控制段，码表无精确条目走段级描述）触发机端自动暂停（进度 8%）→ v125 如实群播「挂起等人工」→ 机器恢复继续打（RUNNING）——恢复环节零通知，群里孤零零一条异常播报=「正常工作却报异常」观感。
+- **修复**：resolveJobEvent 新增 **PAUSE→RUNNING/PRINTING → 'resumed'**（原并入 start；恢复判定优先于 start）；dispatcher resumed 分支——申请人 DM「已恢复继续打」+plaza（非报错不进群播，30min 同单节流防抖动）；无 task→plaza。
+- ops-test 两态恢复锚。全套 exit=0，部署 health 200。
