@@ -1244,6 +1244,14 @@ class Dispatcher {
           require('./reservation').notifyApplicantDm(task.recordId,
             `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || reason || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
         }
+        // v170i（曼波 A5P 弹窗实验实案 12-07：完成弹窗「确认/再次打印」页挡 /uploadGcode——
+        // 固件对上传请求直接 RST（小 control 请求照常应答），setClearPlatform 对弹窗 ACK
+        // 空转已实锤（回执 Success 弹窗不动）——远程清不掉，必须人工点「确认」。
+        // RST 指纹+闪铸机 → 点名 DM 管理员：弹窗请点确认（勿点再次打印=重打），清了
+        // 运维台恢复放弃池任务。放弃卡只有申请人 DM+群播，管理员此前不被点名。
+        if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
+          notifyReviewersDm(`🔧 ${printer.name} 屏幕疑似停在「打印完成」弹窗页挡住了文件上传（上传请求被机端重置）——请到机器旁点弹窗上的「**确认**」（⚠️ 勿点「再次打印」，会重打上一单）。清掉后请在运维台对放弃池任务 ${task.recordId} 执行恢复，队列自动继续。`);
+        }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复
           storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, '分发重试耗尽，转人工恢复'), 'given-up');

@@ -228,6 +228,9 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   assert.ok(mch.includes('notifyApplicantDm(task.recordId, waitMsg)'), 'FAILED 等待必须 DM 申请人');
   // v170f（曼波令「只有报错群播报和私聊双路」）：挂态等待非报错——收群播只 DM
   assert.ok(!mch.includes('`挂态等待 ${task.recordId}`'), 'v170f：挂态等待群播卡绝迹（只 DM 申请人）');
+  // v170i（曼波 A5P 弹窗实验）：RST 熔断+闪铸机 → 点名 DM 管理员（弹窗点确认勿点再次打印）
+  assert.ok(disp.includes("terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge'"), 'RST+闪铸判定锚在位');
+  assert.ok(disp.includes('勿点「再次打印」'), '弹窗 DM 必须警告再次打印=重打');
 });
 
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
