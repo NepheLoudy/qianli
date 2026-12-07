@@ -58,4 +58,39 @@ check('真件回归（可选）：A面.3mf 若仍在服务器/本地，hasSliced
   assert.strictEqual(hasSlicedGcode(sliced.toBuffer()), true, '切片产物必须判真');
 });
 
+check('v170o 行为断言：plateGcodePath 三态（双板拒收依据/单板 plate_2 实际路径/param 回落）', () => {
+  const { extractFrom3mf } = require('../src/services/slicerExtract');
+  const AdmZip = require('adm-zip');
+  const mk = (files) => {
+    const z = new AdmZip();
+    for (const [n, c] of Object.entries(files)) z.addFile(n, Buffer.from(c));
+    return z.toBuffer();
+  };
+  // ①真双板（两块板都有刀轨）→ count=2（提交口拒收——哪块是用户要的不明）
+  const dual = extractFrom3mf(mk({
+    'Metadata/plate_1.gcode': '; p1\nM104 S0',
+    'Metadata/plate_2.gcode': '; p2\nM104 S0',
+    'Metadata/slice_info.config': '<config/>',
+  }));
+  assert.strictEqual(dual.plateGcodeCount, 2, '真双板 count=2（提交口拒收依据）');
+  assert.strictEqual(dual.plateGcodePath, 'Metadata/plate_1.gcode', '多板兜底按板号自然序取最小');
+  // ②R20261207-007 真实形态：plate_1 只有 json/png（无 gcode）+plate_2 真刀轨 →
+  //   count=1 但 path=plate_2（v170n 动态下发解救——param 按真实板号）
+  const real = extractFrom3mf(mk({
+    'Metadata/plate_1.json': '{}',
+    'Metadata/plate_1.png': Buffer.from('png'),
+    'Metadata/plate_2.gcode': '; p2 real toolpath\nM104 S0',
+    'Metadata/plate_2.gcode.md5': 'x',
+  }));
+  assert.strictEqual(real.plateGcodeCount, 1, '007 形态 count=1（不触发多板拒收）');
+  assert.strictEqual(real.plateGcodePath, 'Metadata/plate_2.gcode', '007 形态 path=plate_2（动态下发解救）');
+  // ③常规单板 plate_1 → path=plate_1（param 回落口径不变）
+  const p1 = extractFrom3mf(mk({ 'Metadata/plate_1.gcode': '; p1\nM104 S0' }));
+  assert.strictEqual(p1.plateGcodePath, 'Metadata/plate_1.gcode', '常规单板 path=plate_1');
+  // ④client 下发帧 param 回落：frameOpts 无 plateGcodePath 时回落 plate_1（行为层需真机连接，回落口径源码锚守住）
+  const disp = fs.readFileSync(path.join(__dirname, '../src/printer/client.js'), 'utf8');
+  assert.ok(disp.includes("String(frameOpts.plateGcodePath || '').trim() || 'Metadata/plate_1.gcode'"), 'param 回落口径锚（plateGcodePath 缺省回落 plate_1）');
+  assert.ok(disp.includes('param: plateParam'), 'new-gen 帧必须消费 plateParam');
+});
+
 process.exit(failures > 0 ? 1 : 0);

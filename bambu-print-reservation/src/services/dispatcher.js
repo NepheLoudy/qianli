@@ -74,6 +74,18 @@ function storeSafe(fn, label) {
 function notifyUserDm(userId, text, label = 'dm-user') {
   setImmediate(() => {
     try {
+      // v170o（全量体检 P0-1 实锤）：feishuOpenId（ou_xxx）形态的入参直接直发——
+      // 此前 notifyReviewersDm 把 openId 当 userId 传进来，getUserById 按 u-<hex> 查表
+      // 永远查不到 → 静默 return：v170c/f/i 及灰区升级链的管理员 DM **全部假触达**
+      //（上线以来真人零收到）。openId 直发跳过查表；userId 路径保持原语义。
+      if (String(userId).startsWith('ou_')) {
+        const { sendTextToUser } = require('../feishu/bot');
+        const dmPayload = { openId: userId, text: `${text}\n—— 打印预约机器人` };
+        if (require('../utils/quietHours').gatePayload('dm-text', dmPayload, label)) return;
+        sendTextToUser(dmPayload.openId, dmPayload.text).catch((err) =>
+          console.warn(`[DM] ${label} 发送失败:`, err.message));
+        return;
+      }
       const user = require('./authStore').getUserById(userId);
       const openId = user && user.feishuOpenId;
       if (!openId) return;
@@ -1022,6 +1034,13 @@ class Dispatcher {
         } catch (err) {
           console.warn(`[分发] ${task.recordId} 切片元数据读取失败，按默认参数下发: ${err.message}`);
         }
+        // v170o（体检 P1-4）：多板 fail-closed——提交口拒收有 50MB 旁路（超限跳过提取），
+        // 大文件多板产物照常收单；分发时刻现读补防线（与 v100 工程件闸同款 fail-closed），
+        // 不静默兜底最小板号（哪块是用户要的不明——007 拒打同族）。⚠ 放 try 外：多板
+        // 抛错不能被「读取失败按默认下发」catch 吃掉
+        if ((fileMeta && (fileMeta.plateGcodeCount || 0) > 1)) {
+          throw new Error(`多板切片产物（含 ${fileMeta.plateGcodeCount} 个板的刀轨）——请只保留一块板重新导出后再提交（R20261207-007 实案：机端 0x0500-4003 拒打）`);
+        }
       }
       // 闪铸目标 + 3mf 工程文件（2026-10-16 曼波真机反馈批）：Orca 工程 .gcode.3mf（拿闪铸机子
       // 切的）内嵌 flashforge gcode——闪铸固件只吃裸 gcode，必须提取后按 .gcode 上传
@@ -1131,6 +1150,7 @@ class Dispatcher {
           bedTypeName: (fileMeta && fileMeta.bedType) || null, // 板型随切片产物（防板检测错配暂停）
           amsMapping2: amsFrame.amsMapping2,
           amsMapping: amsFrame.amsMapping,
+          plateGcodePath: (fileMeta && fileMeta.plateGcodePath) || null, // v170n：实际板 gcode 路径（多板/非 1 号板产物按真实板号下发）
         }
       );
 
@@ -1243,7 +1263,7 @@ class Dispatcher {
           // v163 轮3（A 线 P1-4）：复刻白名单只收 已完成/已取消，放弃池单状态是「排队中」
           // ——旧文案教用户直接复刻=前端按钮不显示/API 400 死胡同。真实出路先说清。
           require('./reservation').notifyApplicantDm(task.recordId,
-            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || reason || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
+            `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
         }
         // v170i（曼波 A5P 弹窗实验实案 12-07：完成弹窗「确认/再次打印」页挡 /uploadGcode——
         // 固件对上传请求直接 RST（小 control 请求照常应答），setClearPlatform 对弹窗 ACK
@@ -1254,6 +1274,10 @@ class Dispatcher {
         // 被点掉（机端 FINISH→IDLE）后自动恢复分发，不等运维台
         if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
           task._rstDialogBlock = true;
+          // v170o（体检 P1-2）：自动匹配路径的 task.assignedPrinter 从未被写入——
+          // 轮询按 assignedPrinter||printer 反查机端状态，两空则 continue 空转。
+          // 写回最后失败机名，轮询恢复路径对自动单同样成立。
+          if (!task.assignedPrinter) task.assignedPrinter = printer.name;
           notifyReviewersDm(`🔧 ${printer.name} 屏幕疑似停在「打印完成」弹窗页挡住了文件上传（上传请求被机端重置）——请到机器旁点弹窗上的「**确认**」（⚠️ 勿点「再次打印」，会重打上一单）。点掉后系统会在下一轮巡检自动恢复任务 ${task.recordId}（约 10 分钟内）；急可在运维台放弃池直接恢复。`);
         }
         if (fromLocal) {

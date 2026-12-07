@@ -390,6 +390,16 @@ router.post('/', requireUser(), upload.fields([
               details: ['工程 3mf 与切片 3mf 的区别：工程件含 3D 模型与设置，切片件含刀轨数据'],
             });
           }
+          // v170n（R20261207-007/002 实案）：多板切片产物拒收——切片器排了多个板时
+          // （plate_1 空着、刀轨在 plate_2），下发帧 param 找不到板 → 机端 0x0500-4003
+          // 解析失败熔断。哪块板是用户要的不明 → 拒收引导单板导出
+          if ((extracted.plateGcodeCount || 0) > 1) {
+            try { removeUploads(file, ...srcFiles); } catch { /* 已不存在 */ }
+            return res.status(400).json({
+              error: '「' + fileName + '」是多板切片产物（含 ' + extracted.plateGcodeCount + ' 个板的刀轨，实际在 ' + (extracted.plateGcodePath || '?') + '）——系统按单板下发，多板件机端找不到任务数据会拒打（R20261207-007 实案）。请在切片器左侧板列表删除多余的板、只保留要打的一块，重新「导出切片文件」后再提交',
+              details: ['切片器左上板列表：右键多余板 → 删除板，只留一个后重新导出'],
+            });
+          }
           // 板型/用料清单随单入档（2026-10-16 真单批）：分发帧 bed_type 与 ams 映射的底料
           embeddedParams = {
             source: extracted.source, params: extracted.params, estMinutes: extracted.estMinutes,

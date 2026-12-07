@@ -239,7 +239,14 @@ function extractFrom3mf(buffer) {
   if (plateGcodeCount === 1) {
     plateGcodePath = plateGcodes[0].entryName.replace(/\\/g, '/');
   } else if (plateGcodeCount > 1) {
-    plateGcodePath = plateGcodes.map((f) => f.entryName.replace(/\\/g, '/')).sort()[0];
+    // v170o（体检 P1-4）：字符串序 sort() 会让 plate_10 排在 plate_2 前——按板号自然序
+    plateGcodePath = plateGcodes
+      .map((f) => f.entryName.replace(/\\/g, '/'))
+      .sort((a, b) => {
+        const na = Number(/plate_(\d+)\./.exec(a)[1]);
+        const nb = Number(/plate_(\d+)\./.exec(b)[1]);
+        return na - nb;
+      })[0];
   }
 
   const params = {};

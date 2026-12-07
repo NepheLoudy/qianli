@@ -605,8 +605,15 @@ function installAcceptance(proto, helpers = {}) {
         if (!require('../visualEvidence').hasBaseline(printerName)) {
           try {
             if (reservationStore.get(recordId)) {
-              storeSafe(() => reservationStore.appendHistory(recordId,
-                `⏸ ${printerName} 未配置视觉基准，自动验收暂不可用——上一单申请人点「确认取件」可立即放行；如急请联系管理员采集空板基准（系统一切以视觉确认为准，无超时自动放行）`), 'no-baseline-hold');
+              // v170o（体检 P1-3）：v170m 清键后本路径每轮 queue-sweep（60s）重入——
+              // 无节流的「未配置视觉基准」轨迹一晚 ≈480 条把 HISTORY_CAP=200 顶穿
+              //（v163 C7 同族）。末条已是本文案则跳过 append（清键语义不变）。
+              const rec0 = reservationStore.get(recordId);
+              const lastNote0 = Array.isArray(rec0 && rec0.history) && rec0.history.length ? String(rec0.history[rec0.history.length - 1].note || '') : '';
+              if (!lastNote0.includes('未配置视觉基准')) {
+                storeSafe(() => reservationStore.appendHistory(recordId,
+                  `⏸ ${printerName} 未配置视觉基准，自动验收暂不可用——上一单申请人点「确认取件」可立即放行；如急请联系管理员采集空板基准（系统一切以视觉确认为准，无超时自动放行）`), 'no-baseline-hold');
+              }
             }
           } catch { /* external 单跳过 */ }
           console.warn(`[视觉验收] ${printerName} 无空板基准——R 系闸验收跳过（交人工/采集基准）`);
