@@ -481,6 +481,23 @@ class Dispatcher {
               console.error('[分发] 早期失败熔断收尾失败:', err.message));
           }
         }
+      } else if (event === 'resumed') {
+        // v170h（曼波问「X1C 正常工作为什么播报打印异常」——暂停播报了但恢复永远静默，
+        // 申请人收到「挂起等人工」后机器早恢复了没人说）→ 恢复即 DM 申请人+plaza 一条
+        // 「已恢复继续打」（v170f 口径：非报错不进群播）。30min 同单节流防抖动。
+        if (task) {
+          if (!task._resumeDmAt || Date.now() - task._resumeDmAt > 30 * 60 * 1000) {
+            task._resumeDmAt = Date.now();
+            storeSafe(() => {
+              require('./reservation').notifyApplicantDm(task.recordId,
+                `▶️ 你的打印单（${(task.fileName || '').slice(0, 30)}）在 ${printer.name} 上已恢复打印——暂停原因已解除，机器继续工作，无需任何操作。`);
+            }, 'resumed-dm');
+            plaza.append({ event: '暂停恢复', title: `${printer.name} 暂停已恢复——${task.applicationNo || task.recordId} 继续打印` });
+          }
+          console.log(`[分发] ${printer.name} 暂停恢复——${task.applicationNo || task.recordId} 继续打印（已通知申请人）`);
+        } else {
+          plaza.append({ event: '暂停恢复', title: `${printer.name} 暂停已恢复——继续工作` });
+        }
       } else if (event === 'failed') {
         const humanStop = this.consumeHumanStop(printer.id);
         if (task) {

@@ -292,6 +292,10 @@ check('resolveJobEvent:首报文补收尾事件(重启间隙),常规变迁口径
   assert.equal(resolveJobEvent('FAILED', 'IDLE', false), 'idle', 'FAILED→IDLE（屏幕消除故障态）触发重匹配');
   assert.equal(resolveJobEvent('FINISH', 'IDLE', true), 'idle', 'FINISH→IDLE 同样发 idle（幂等重试）');
   assert.equal(resolveJobEvent('PAUSE', 'IDLE', true), 'idle', 'PAUSE→IDLE（屏幕取消暂停任务）触发重匹配');
+  // v170h（曼波问「X1C 正常工作为什么播报打印异常」——暂停有播报恢复全静默）：PAUSE→
+  // RUNNING/PRINTING = 恢复事件（优先于 start），挂申请人「已恢复」通知链
+  assert.equal(resolveJobEvent('PAUSE', 'RUNNING', true), 'resumed', 'PAUSE→RUNNING=恢复（不再并入 start）');
+  assert.equal(resolveJobEvent('PAUSE', 'PRINTING', true), 'resumed', 'PAUSE→PRINTING=恢复');
   assert.equal(resolveJobEvent('IDLE', 'IDLE', true), null, '同为空闲不发事件');
   // RUNNING=H2 新固件打印执行态（2026-10-16 实测）——并入 start/收尾口径
   assert.equal(resolveJobEvent('PREPARE', 'RUNNING', true), 'start', 'RUNNING 起点算 start（ETA 捕获通道）');

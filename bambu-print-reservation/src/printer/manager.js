@@ -42,6 +42,10 @@ function resolveJobEvent(prevState, to, hasActiveTask) {
     return null;
   }
   if (prevState === to) return null;
+  // v170h（曼波问「X1C 正常工作为什么播报打印异常」实案）：PAUSE→RUNNING/PRINTING =
+  // 机端恢复——此前并入 start（重复触发幂等无害但语义缺失），暂停→恢复的通知链断裂：
+  // 申请人只收到「挂起等人工」永远等不到「已恢复」。恢复优先于 start 判定。
+  if (prevState === 'PAUSE' && (to === 'PRINTING' || to === 'RUNNING')) return 'resumed';
   // RUNNING = H2 新固件的打印执行态（2026-10-16 实测），与 PRINTING 同义并入 start 判定
   if ((to === 'PRINTING' || to === 'RUNNING') && !['RESUME'].includes(prevState)) return 'start';
   // 注意 FINISH → finish 分支在前，idle 分支不再判 FINISH（否则永不可达）
