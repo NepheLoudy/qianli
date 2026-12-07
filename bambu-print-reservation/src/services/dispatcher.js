@@ -1292,6 +1292,12 @@ class Dispatcher {
             `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败（${String(err.message || '').slice(0, 60)}），已自动重新排队（第 ${task.dispatchRetries}/${config.dispatch.maxRetries} 次重试）——重试仍失败会通知你；如急可联系管理员。`);
         } catch { /* 单不在本地 store 跳过 */ }
       }
+      // v170k 补丁（013/014 实案：标记只打在放弃分支——部署前窗口失败的回队任务
+      // 无标记，最终进放弃池后轮询不认）：**每次 RST 失败都打标**——重试分支与放弃
+      // 分支同引用，进池时标记已带
+      if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
+        task._rstDialogBlock = true;
+      }
       announce(
         `分发重试卡 ${task.recordId}`,
         require('../feishu/bot').buildJobFailedCard(
