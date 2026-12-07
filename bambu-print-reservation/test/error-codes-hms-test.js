@@ -37,6 +37,19 @@ check('原表回归：0300-8015 断料条目不丢', () => {
   assert.ok(ec.describeHms(0x0300, 0x8015).desc.includes('断料'));
 });
 
+check('0500-8051（83918929）→ 打印板类型错配（R20261207-006/-009 H2D 实案，2026-12-08 曼波确认）', () => {
+  // HMS 键直查（机端 HMS 报文路径）
+  const d = ec.describeHms(0x0500, 0x8051);
+  assert.ok(d, 'HMS 表应命中 0500-8051');
+  assert.strictEqual(d.phase, 'before');
+  assert.ok(d.desc.includes('打印板'), 'desc 应含打印板: ' + d.desc);
+  assert.ok(d.action.includes('打印板') || d.action.includes('板型'), 'action 应含板型修正指引: ' + d.action);
+  // DEC 位图路径（fail_reason 83918929 → describe → 打印前自拒分族）
+  const dd = ec.describe(83918929);
+  assert.ok(dd && dd.phase === 'before', 'describe(83918929) 应命中 before——机端自拒不重排');
+  assert.ok(/口径|材料|文件|切片/.test(dd.desc), 'desc 必须命中 reject-material 分族正则（文件侧可自修）: ' + dd.desc);
+});
+
 check('未知码返 null（不编造）', () => {
   assert.strictEqual(ec.describeHmsDecimal(999999999), null);
   assert.strictEqual(ec.describeHmsDecimal(0), null);

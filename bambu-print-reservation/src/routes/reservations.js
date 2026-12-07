@@ -426,6 +426,7 @@ router.post('/', requireUser(), upload.fields([
         filaments: embeddedParams.filaments,
         nozzleDiameters: embeddedParams.nozzleDiameters, // v97 喷嘴口径初审
         sliceWarnings: embeddedParams.sliceWarnings, // v97 切片器告警随单透出（建议级）
+        bedType: embeddedParams.bedType, // v170p 板型提示（0500-8051 错配实案联动）
         printers: config.printers,
         apiStates: printerManager.getApiStates(),
         queueInfo: {

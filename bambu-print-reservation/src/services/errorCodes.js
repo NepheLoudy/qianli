@@ -20,6 +20,9 @@ const DEC_CODES = {
   50348044: { phase: 'human', desc: '打印已取消——有人在机器屏幕或 App 上取消了任务', action: 'human-terminate' },
   50331653: { phase: 'human', desc: '机端人工停止（A1/P1 老世代停止指纹 0x03000005）——非硬件故障', action: 'human-terminate' },
   83902535: { phase: 'before', desc: '喷嘴口径不匹配（0x05004047）——切片文件口径与机器实装喷嘴不符，机端秒拒', action: 'no-retry' },
+  // 83918929 = 0x05008051（R20261207-006/-009 H2D 实案，2026-12-08 曼波确认=打印板设置问题）：
+  // 板型错配自拒——开打帧 bed_type 由切片 curr_bed_type 映射，切片器里板型选错才会到这
+  83918929: { phase: 'before', desc: '打印板类型与切片文件不符（0x05008051——切片用的板型与机器实装板对不上，机端板检测自拒）', action: 'no-retry' },
   70001: { phase: 'during', desc: '打印异常中止（具体原因看机器屏幕）', action: 'retry' },
 };
 
@@ -54,6 +57,12 @@ const HMS_HEX = {
   '0500-C010': { phase: 'before', desc: 'SD 卡读写异常', action: '换卡或格式化 FAT32' },
   '0500-403A': { phase: 'before', desc: '环境温度过低（<10°C）机器拒绝动作', action: '保温/转人工' },
   '0300-8011': { phase: 'before', desc: '热板与切片 G-code 不匹配（没放官方带标记热板/放错板）', action: '换正确热板后重发' },
+  // 0500-8051（fail_reason 位图 83918929 = 0x05008051，R20261207-006/-009 H2D 实案
+  // +2026-12-08 曼波确认「是我打印板设置问题」实锤）：切片文件板型与机器实装板不符，
+  // 机端板检测自拒。此前挂「语义未确证」系 0x0500-1071 换算笔误——真实低 16 位是 8051，
+  // 与 client.js BED_TYPE_TOKENS 注释里 textured_plate 硬编码教训码 [0500-8051] 同源。
+  // 开打帧 bed_type 由切片 curr_bed_type 映射（v46 曼波真单批），提交侧校验走打印板联动
+  '0500-8051': { phase: 'before', desc: '打印板类型与切片文件不符（机端板检测自拒——切片用的板型与机器实装板对不上）', action: '在切片器里把打印板类型改成与机器实装板一致后重新切片重传' },
   '0C00-8009': { phase: 'before', desc: '找不到热板定位标记（没放官方板/板放偏）', action: '摆正带标记热板后重发' },
   '0300-8019': { phase: 'before', desc: '没放热板', action: '放板重发' },
   '12FF-4001': { phase: 'before', desc: '禁用了 AMS 但 AMS 里还挂着料（应从料架走料）', action: '卸 AMS 料改挂料架后重发' },

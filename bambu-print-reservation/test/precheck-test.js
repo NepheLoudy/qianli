@@ -137,6 +137,25 @@ async function main() {
     assert.strictEqual(v.blocked, false);
   }]);
 
+  checks.push(['v170p 板型提示：切片板型随单透出建议级警告（0500-8051 错配实案联动）', async () => {
+    const v = precheckSlicedSubmission({
+      machineModel: 'A1 mini', filaments: [{ type: 'PLA' }], bedType: 'Engineering Plate',
+      printers: [printers[0]], apiStates: [a1Online],
+    });
+    assert.strictEqual(v.blocked, false, '板型提示是建议级不拦提交');
+    const hit = v.warnings.find((w) => /Engineering Plate/.test(w) && /打印板/.test(w));
+    assert.ok(hit, '应透出板型提示: ' + JSON.stringify(v.warnings));
+    assert.ok(/0x05008051|R20261207/.test(hit), '提示应带实案锚引用: ' + hit);
+  }]);
+
+  checks.push(['v170p 无板型字段：不透出板型警告（老文件零打扰）', async () => {
+    const v = precheckSlicedSubmission({
+      machineModel: 'A1 mini', filaments: [{ type: 'PLA' }], bedType: null,
+      printers: [printers[0]], apiStates: [a1Online],
+    });
+    assert.ok(!v.warnings.some((w) => /打印板类型/.test(w)), '无板型不应出现板型警告');
+  }]);
+
   for (const [name, fn] of checks) {
     try { await fn(); console.log(`✓ ${name}`); pass++; }
     catch (err) { console.error(`✗ ${name}\n  ${err.message}`); fail++; }
