@@ -2322,3 +2322,12 @@
 - **v170k 轮询**：RST 熔断任务打 `_rstDialogBlock` 标记 → `sweepGivenUpDialogRecovery`（receiptTtlTimer 10 分钟节奏）→ 机端 **FINISH（弹窗页）→IDLE（已清）判定信号**（12-07 实验：曼波点掉弹窗后 A5P gcodeState FINISH→IDLE 实锤）→ 自动 manualDispatch 恢复分发（失败回池下轮再试）。漏点的任务最长 10 分钟自动续，不再等运维台。
 - **本家协议调查（曼波令「看 flash maker 本家怎么连续打印」）**：mirdain_forward 同样 idle 态+printNow:true 一步式、无弹窗处理；ff-5mp-hass busy 即拒发；Facebook 闪铸用户群请愿实锤**完成确认弹窗=固件级已知痛点，官方无跳过**。我方三路实验全堵（setClearPlatform ACK 空转/printNow:true code:2 busy/两步式大文件 RST）——**本家也没有解法，人工点确认是唯一路径**，v170j/v170k 双保险已是社区最优。
 - 008 弹窗清后 manual 一发过（A5P 打印中）。测试闸 exit=0，health 200。
+
+### v170l · 2026-12-07 · fix（曼波裁决「切片有问题提交时就弹出警报，怎么不明不白的没了」）
+
+**1000C001 热床超限警告按机型分级——H2D 实锤拒打升级硬拦**
+
+- **实案**：R20261207-009（嵌合 PETG）切片警告 `bed_temperature_too_high_than_filament`（1000C001 level 3）小字展示 → H2D 下发后 100s HMS 0x0500-1071 拒打 → v159c 早期失败熔断正确取消。旧口径「建议级不拦（成功案例照打成功）」在 H2D 上失效。
+- **分级修复**：目标机含 H2D → precheckSlicedSubmission **硬拦**（文案带实案+重切片指引）；其它机型建议级放行+强警告（「H2D 实测拒打此文件」）；前端探测阶段 ⛔ 致命警告大字置顶（选完文件即见）。
+- **附带 v170j**（前批同主题）：闪铸系完成 DM+直打收尾带「取件后点掉屏幕弹窗（点确认勿点再次打印）」——从源头消灭弹窗挡上传。
+- nozzle-gate-test 用例拆分（喷嘴闸用例剥离 1000C001 噪音）+v170l 双态锚。全套 exit=0，health 200。
