@@ -1420,6 +1420,35 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
+   * v170k A5P 弹窗恢复轮询（曼波令「给 a5p 做单独的重试分发轮询」——12-07 弹窗实验
+   * 闭环：完成弹窗挡 /uploadGcode（RST/busy code:2），setClearPlatform/printNow 均
+   * 无法远程清（ACK 空转实锤），弹窗只能人点。取件人/管理员随时可能点掉——**机端
+   * FINISH（弹窗页）→IDLE（已清）的信号实锤**——巡检放弃池带 _rstDialogBlock 标记的
+   * 任务，机端回 IDLE 即自动 manualDispatch 恢复，不再等人工到运维台。
+   * 护栏：只碰 RST+闪铸标记任务；恢复失败回池带标记下轮再试；挂 receiptTtlTimer
+   * 10 分钟节奏（弹窗点到自动续，最长延迟一轮巡检）。
+   */
+  proto.sweepGivenUpDialogRecovery = async function () {
+    for (const [recordId, task] of [...this.givenUp.entries()]) {
+      if (!task._rstDialogBlock) continue;
+      const printerName = task.assignedPrinter || task.printer;
+      if (!printerName) continue;
+      const st = printerManager.getApiStates().find((p) => p.name === printerName);
+      if (!st || st.gcodeState !== 'IDLE') continue; // FINISH=弹窗页 / 打印中——不动
+      console.log(`[分发] 🔄 ${printerName} 完成弹窗已清（FINISH→IDLE）——放弃池任务 ${recordId} 自动恢复分发`);
+      plaza.append({ event: '弹窗恢复', title: `${printerName} 完成弹窗已清（人工点确认）——放弃池任务 ${recordId} 自动恢复分发` });
+      this.givenUp.delete(recordId);
+      try {
+        await this.manualDispatch(recordId, printerName);
+      } catch (err) {
+        // 机端又忙/暂不可用——回池带标记，下轮巡检再试
+        this.givenUp.set(recordId, task);
+        console.warn(`[分发] 弹窗恢复重发失败（回放弃池下轮再试）: ${err.message}`);
+      }
+    }
+  };
+
+  /**
    * 放弃池人工丢弃（2026-10-24 曼波令，热修50）：重试耗尽单此前只有「恢复」一条路，
    * 明确不要的单永远躺黄条/列表排队中——新增直接清理：移出放弃池、预约单落「已取消」。
    * 与恢复互斥（同一单只能选一样）；幂等：单不在池时报错由端点回 400。

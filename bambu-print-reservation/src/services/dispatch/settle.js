@@ -113,11 +113,18 @@ function installSettle(proto, helpers = {}) {
     const pickup = this.issuePickupCode(printer.id, task.recordId);
     this.persistState();
     console.log(`[分发] ${task.applicationNo || task.recordId} @ ${printer.name} 完成——等取件回执后继续队列（取件码 ${pickup ? pickup.code : '未发'}）`);
+    // v170j（曼波令「提示取件人取走时若机子为 A5P 需额外点一次确认」实案闭环）：闪铸系
+    // 完成弹窗挡上传已实锤（setClearPlatform ACK 空转远程清不掉）——从源头消灭：取件 DM
+    // 带上「取件后顺手点掉屏幕弹窗（点确认勿点再次打印）」，弹窗在取件环节被人清掉，
+    // 下一单上传不再撞 RST 熔断
+    const dialogHint = printer.brand === 'flashforge'
+      ? '\n\n⚠️ 取件后请顺手在机器屏幕上点掉「打印完成」弹窗（点【确认】——勿点「再次打印」，会重打这一单）：弹窗不点会挡住下一单的文件上传。'
+      : '';
     // 私信申请人（2026-10-28 曼波令「群播全面关闭转私信」）：fire-and-forget 永不阻塞收尾
     require('../reservation').notifyApplicantDm(task.recordId,
       pickup
-        ? `✅ 你的打印件已完成（${printer.name}）\n\n到实验室取件后，直接回复这条格式确认：\n/print-pickup ${pickup.code}\n\n（24 小时内有效；确认后我会清理打印机状态并放行队列里的下一件）`
-        : `✅ 你的打印件已完成（${printer.name}）——请到实验室取件，并在预约界面点「确认取件」后队列才会继续`);
+        ? `✅ 你的打印件已完成（${printer.name}）\n\n到实验室取件后，直接回复这条格式确认：\n/print-pickup ${pickup.code}\n\n（24 小时内有效；确认后我会清理打印机状态并放行队列里的下一件）${dialogHint}`
+        : `✅ 你的打印件已完成（${printer.name}）——请到实验室取件，并在预约界面点「确认取件」后队列才会继续${dialogHint}`);
 
     // 份数续打判定先于状态写入：remaining>0 时单据回「排队中」而非「已完成」——
     // 全部件完成才算完成，否则队列里挂着续件、表上却是终态（意图-执行断裂）

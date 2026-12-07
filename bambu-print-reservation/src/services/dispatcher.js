@@ -350,6 +350,7 @@ class Dispatcher {
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用对账失败:', err.message); }
         try { this.sweepChamberLights(); } catch (err) { console.error('[灯巡检] 失败:', err.message); }
+        this.sweepGivenUpDialogRecovery().catch((err) => console.error('[分发] 弹窗恢复轮询失败:', err.message));
       }, 10 * 60 * 1000);
       // v131b（008 撞机窗口实案）：部署重启后 manager 状态真空期+对账首轮要等 10 分钟
       // ——外部占用补登记延迟即撞板窗口（008 在重启后 1 分钟提交直发 H2D 实锤）。
@@ -1249,8 +1250,11 @@ class Dispatcher {
         // 空转已实锤（回执 Success 弹窗不动）——远程清不掉，必须人工点「确认」。
         // RST 指纹+闪铸机 → 点名 DM 管理员：弹窗请点确认（勿点再次打印=重打），清了
         // 运维台恢复放弃池任务。放弃卡只有申请人 DM+群播，管理员此前不被点名。
+        // v170k：打 _rstDialogBlock 标记——sweepGivenUpDialogRecovery 轮询据此在弹窗
+        // 被点掉（机端 FINISH→IDLE）后自动恢复分发，不等运维台
         if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
-          notifyReviewersDm(`🔧 ${printer.name} 屏幕疑似停在「打印完成」弹窗页挡住了文件上传（上传请求被机端重置）——请到机器旁点弹窗上的「**确认**」（⚠️ 勿点「再次打印」，会重打上一单）。清掉后请在运维台对放弃池任务 ${task.recordId} 执行恢复，队列自动继续。`);
+          task._rstDialogBlock = true;
+          notifyReviewersDm(`🔧 ${printer.name} 屏幕疑似停在「打印完成」弹窗页挡住了文件上传（上传请求被机端重置）——请到机器旁点弹窗上的「**确认**」（⚠️ 勿点「再次打印」，会重打上一单）。点掉后系统会在下一轮巡检自动恢复任务 ${task.recordId}（约 10 分钟内）；急可在运维台放弃池直接恢复。`);
         }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复

@@ -63,7 +63,10 @@ function installExternal(proto, helpers = {}) {
     // 机端直打不知道打印人是谁（跳过了系统），但打完的时刻系统是知道的：群播明示
     // 「谁打的请取件/其他人可代点确认」。闸侧三通道自动化全在（任何人点确认/视觉
     // 判定板空/滞留升级叫人），这里补的是人的触达。
-    plaza.append({ event: '机端直打收尾', title: `📦 ${printer.name} 机端直打${how}「${external.file || '未知文件'}」——**打印人请尽快取件**（其他人看到也可在状态页代点确认）；板上有件时队列单不会开打` });
+    // v170j（曼波令「A5P 取件提醒额外点一次确认」）：闪铸系直打收尾同样带弹窗提醒——
+    // 直打完成页弹窗挡上传同款机理，取件人顺手点确认从源头消灭
+    const dialogHint = printer.brand === 'flashforge' ? '；取件后请顺手点掉屏幕「打印完成」弹窗（点【确认】，勿点再次打印）' : '';
+    plaza.append({ event: '机端直打收尾', title: `📦 ${printer.name} 机端直打${how}「${external.file || '未知文件'}」——**打印人请尽快取件**（其他人看到也可在状态页代点确认）；板上有件时队列单不会开打${dialogHint}` });
     // 板上件基准照（与 completeTask 同款；失败留痕不阻塞——闸的视觉判定走无基准 fail-closed 转人工）
     setImmediate(() => {
       this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {

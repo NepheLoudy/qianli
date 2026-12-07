@@ -231,6 +231,16 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   // v170i（曼波 A5P 弹窗实验）：RST 熔断+闪铸机 → 点名 DM 管理员（弹窗点确认勿点再次打印）
   assert.ok(disp.includes("terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge'"), 'RST+闪铸判定锚在位');
   assert.ok(disp.includes('勿点「再次打印」'), '弹窗 DM 必须警告再次打印=重打');
+  // v170k（曼波令「给 a5p 做单独的重试分发轮询」）：弹窗点掉（FINISH→IDLE）自动恢复
+  assert.ok(disp.includes('task._rstDialogBlock = true'), 'RST 分支必须打弹窗恢复标记');
+  assert.ok(disp.includes('sweepGivenUpDialogRecovery'), '巡检必须接线（receiptTtlTimer 节奏）');
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  assert.ok(acc.includes('proto.sweepGivenUpDialogRecovery'), '弹窗恢复巡检方法必须在 acceptance.js');
+  const sweepAt = acc.indexOf('proto.sweepGivenUpDialogRecovery');
+  const sweepSeg = acc.slice(sweepAt, sweepAt + 1600);
+  assert.ok(sweepSeg.includes("_rstDialogBlock"), '巡检只碰 RST 标记任务');
+  assert.ok(sweepSeg.includes("st.gcodeState !== 'IDLE'"), '判定信号=FINISH（弹窗页）→IDLE（已清）');
+  assert.ok(sweepSeg.includes('manualDispatch(recordId, printerName)'), '弹窗清后自动恢复分发');
 });
 
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
