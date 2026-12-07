@@ -2348,3 +2348,12 @@
 - **v170n 修复**：①extractFrom3mf 扫描 plate gcode 返回 plateGcodePath/plateGcodeCount；②下发帧 param 按实际板路径（frameOpts 透传 client）；③提交口多板拒收（count>1 → 引导单板导出）；④分发时现读——存量单复刻自动生效。
 - **1000C001 误拦撤回**：曼波实证文件零部件34_PETG 解析——**M140 S70 PETG 标准床温完全正常，同样携带 1000C001**（GFG00 preset 保守上限 60°C 误报）→ v170l「1000C001→H2D 必拒打」归因错误，硬拦/前端大字/锚全撤回（回建议级）；009 真因（0x0500-1071）挂语义未确证。教训：**警告级 bug 归因必须拿实文件复验**——第一次实锤（H2D 拒打）与警告的共现≠因果。
 - 合成三态验证（双板 count=2/单板 plate_1/007 形态 plate_2 单板）+nozzle-gate 撤回锚。全套 exit=0，health 200。
+
+### v170o · 2026-12-08 · fix（全量体检修复批——P0-1/P0-2+P1×5）
+
+**管理员 DM 假触达 P0 + 体检五项收敛**
+
+- **P0-1（假触达·体检头号发现）**：`notifyReviewersDm` 把 feishuOpenId（ou_xxx）当 userId 传给 `notifyUserDm`（getUserById 按 u-<hex> 查表）——永远查不到静默 return。挂态叫人（v170c）/缺料 DM（v170f）/弹窗点名（v170i）/灰区升级链（v161a）**全部假触达，上线以来真人零收到**。修复=notifyUserDm 加 openId 直发分支（ou_ 前缀跳过查表）。曼波问「怎么没有私信」的完整答案：第一层 announce 群播假发送（v170a 修）+第二层 DM 通道假触达（本批修）——通知链双层皆断，今天全部打通。
+- **P0-2**：v170n 半提交（dispatcher frameOpts 透传+reservations 多板拒收漏 add）——部署 tar 工作区故现网正确，git HEAD 分叉。补提交。
+- **P1×5**：①放弃 DM 删未声明 reason（黑洞风险）；②RST 写回 assignedPrinter（自动匹配路径轮询空转）；③无基准轨迹节流（v170m 清键副作用 480 条/晚顶穿 CAP）；④多板 fail-closed 补分发侧（50MB 旁路封堵+try 外抛错防吞+板号自然序）；⑤多板行为断言补齐（夹具修正：007 真实形态 count=1=动态下发解救非拒收）。
+- 体检交叉核对三项全绿：v170m 清键不影响首次验收成功路径/闪铸分支无误传 plateGcodePath/announce onError 链完整。测试闸 exit=0，health 200。
