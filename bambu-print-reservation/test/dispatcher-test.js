@@ -264,5 +264,24 @@ check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（�
   assert.ok(mch.includes('`机器失联提醒 ${task.recordId}`'), '机器失联（报错类）保持群播');
 });
 
+check('v170m 静态锚：验收状态门/无基准跳过必须清去重键（007 实案死锁——lastAcceptFor 写入先于状态门，打印态跳过后机空闲永不重验，取件闸+无确认+TTL 退役=永久卡）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  const at = acc.indexOf('proto._acceptanceOnDispatch');
+  assert.ok(at > 0, '_acceptanceOnDispatch 必须存在');
+  const seg = acc.slice(at, acc.indexOf('proto._snapWithLight'));
+  // 状态门与无基准两条跳过路径都要清键+清 running（机空了/基准有了下一轮可重验）
+  const gateAt = seg.indexOf("workStates.includes(String(fleetState.status || ''))");
+  assert.ok(gateAt > 0, '状态门锚');
+  const gateSeg = seg.slice(gateAt, gateAt + 500);
+  assert.ok(gateSeg.includes('st.lastAcceptFor = null'), '状态门跳过必须清 lastAcceptFor（007 死锁修复）');
+  assert.ok(gateSeg.includes('st.running = false'), '状态门跳过必须清 running');
+  const noBaseAt = seg.indexOf('无空板基准——R 系闸验收跳过');
+  assert.ok(noBaseAt > 0, '无基准跳过锚');
+  const noBaseSeg = seg.slice(noBaseAt, noBaseAt + 300);
+  assert.ok(noBaseSeg.includes('st.lastAcceptFor = null'), '无基准跳过同样清键（基准采集后可自动续）');
+});
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

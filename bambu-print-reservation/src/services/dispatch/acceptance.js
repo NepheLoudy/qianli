@@ -587,7 +587,16 @@ function installAcceptance(proto, helpers = {}) {
       const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
       const printerName = fleetState.name || `printer=${pid}`;
       const workStates = ['打印中', '准备中', '切片中', '暂停'];
-      if (workStates.includes(String(fleetState.status || ''))) return; // v140 状态门
+      if (workStates.includes(String(fleetState.status || ''))) {
+        // v170m（007 实案死锁修复）：lastAcceptFor 写入先于本状态门——发单时机器在打，
+        // 验收被跳过但去重键已占位；机空闲后每轮触发都被 :578 去重弹回=验收永久死锁
+        //（取件闸+无确认+TTL 已退役=永不解）。跳过即清键，机空闲后下一轮可重新验收。
+        // （v160f 修过 cautious 分支的同族，状态门路径漏网）
+        st.lastAcceptFor = null;
+        st.running = false;
+        this._externalWatchState.set(pid, st);
+        return;
+      }
       if (!String(this.receiptHold.get(pid) || '').startsWith('external-')) {
         // R 系闸：单据闸的取件验收仅在有有效空板基准时做（差分可靠），否则交人工
         // v163 轮3（A 线 P1-1）：无基准 return 前落真实轨迹——此前轨迹 1 承诺「摄像头
@@ -601,6 +610,10 @@ function installAcceptance(proto, helpers = {}) {
             }
           } catch { /* external 单跳过 */ }
           console.warn(`[视觉验收] ${printerName} 无空板基准——R 系闸验收跳过（交人工/采集基准）`);
+          // v170m：同状态门死锁——无基准跳过也清去重键/running，基准采集后下一轮可自动续
+          st.lastAcceptFor = null;
+          st.running = false;
+          this._externalWatchState.set(pid, st);
           return;
         }
       }
