@@ -172,11 +172,14 @@ t('返回形状契约：字段齐（empty/features/note/cautious/lowBed/confiden
   assert.ok(typeof r.features.hotE20 === 'number' && typeof r.features.hotM === 'number', 'features 三通道数值缺失');
 });
 
-t('acceptance.js 零改动（源码锚——本批验收标准）', () => {
+t('acceptance.js v172a 收口锚（本征帧二连判据在位）', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8');
-  // v172 未在 acceptance 增删任何行——锚定 v171b 复核器段落仍在（前批工作），且无 v172 标记
-  assert.ok(!src.includes('v172'), 'acceptance.js 不应出现 v172 标记（零改动红线）');
-  assert.ok(src.includes('_baselineCandidate'), 'acceptance.js 前 序 v171 段落应原样（零改动红线）');
+  // v172a（R20261209-002 cautious 45 轮实案）：本征帧无 dEdge → stableEmptyC 恒 false
+  // → 二连永不收口。acceptance 侧补本征帧稳定空侧判据（hotM=0 且 hotE20=0）。
+  // 语义锚：两处消费链（cautious 链 stableEmptyC + 灰区链 stableEmpty）都有本征分支。
+  assert.ok(src.includes('intrinsicEmptyC'), 'cautious 链应有本征帧稳定空侧判据');
+  assert.ok(src.includes('intrinsicGrayEmpty'), '灰区链应有本征帧稳定空侧判据');
+  assert.ok(src.includes('_baselineCandidate'), 'acceptance.js 前序 v171 段落应原样');
 });
 
 t('V2 融合挂点：源码锚（接管序在本征模块 require 且 skipIntrinsic 逃生口存在）', () => {

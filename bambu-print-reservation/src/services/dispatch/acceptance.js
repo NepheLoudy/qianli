@@ -757,7 +757,13 @@ function installAcceptance(proto, helpers = {}) {
         // v160f.1：判据与模块判空语义对齐——occupiedHit 只测正向（件只加边缘），
         // 负向 edge 是光照软化（C5P 三轮 -3.1~-3.3 实案），不是「有件」信号。
         // 空=emptyOk 已过（dEdge ≤ empEdge 上界），只要不越 occupied 线即为稳定空侧。
-        const stableEmptyC = dEdgeC != null && dEdgeC < 5;
+        // v172a：本征帧无 dEdge（features 是 hotM/hotE20 块计数）——本征判空的
+        // 稳定空侧判据=亮块与强梯度块双零（比差分 dEdge 更强的空侧证据，残痕帧
+        // E15=0/E20=0/亮块=0 实锤）——否则 stableEmptyC 恒 false，二连永不收口
+        // （R20261209-002 cautious 42 轮实案）。
+        const intrinsicEmptyC = verdict.features && verdict.features.hotM != null
+          && verdict.features.hotM === 0 && verdict.features.hotE20 === 0;
+        const stableEmptyC = intrinsicEmptyC || (dEdgeC != null && dEdgeC < 5);
         if (st.grayStreak >= 2 && stableEmptyC) {
           if (this.receiptHold.get(pid) !== rid0) {
             console.warn(`[视觉验收] ${printerName} cautious 连判达标但闸已非本单——放弃自动放行`);
@@ -843,9 +849,14 @@ function installAcceptance(proto, helpers = {}) {
         const blockDiff = verdict.features ? verdict.features.blockDiff : null;
         const lightDriftEvidence = (verdict.lightGrayDowngraded === true)
           || (blockDiff && blockDiff.available && Math.max(Math.abs(blockDiff.driftB || 0), Math.abs(blockDiff.driftD || 0)) >= Number(process.env.VISUAL_LIGHT_DRIFT || 3));
-        const stableEmpty = dEdge != null && dEdge < 5 // 空板侧单向：负向=软化非有件，正向 <5 留 occEdge 缓冲
+        // v172a：本征灰区帧（note 含「本征灰区」）无 dEdge/dBright/dDark——稳定空侧判据
+        // 同 cautious 链：亮块与强梯度块双零（残痕帧实锤）。本征灰区=E20 在空板线与
+        // 有件线之间（1-2 块），允许 E20≤2（噪点级），亮块必须 0。
+        const intrinsicGrayEmpty = verdict.features && verdict.features.hotM != null
+          && verdict.features.hotM === 0 && verdict.features.hotE20 <= 2;
+        const stableEmpty = intrinsicGrayEmpty || (dEdge != null && dEdge < 5 // 空板侧单向：负向=软化非有件，正向 <5 留 occEdge 缓冲
           && dDark < 3
-          && (dBright < 3 || lightDriftEvidence); // 亮通道超限须有全局漂移旁证
+          && (dBright < 3 || lightDriftEvidence)); // 亮通道超限须有全局漂移旁证
         st.grayStreak = (verdict.note && verdict.note.includes('灰区')) ? (st.grayStreak || 0) + 1 : 0;
         if (st.grayStreak >= 2 && stableEmpty) {
           // v158b：灰区放行同款归属复核（await 窗口闸可能已被换）
