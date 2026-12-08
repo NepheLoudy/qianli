@@ -703,13 +703,14 @@ router.post('/:id/empty-baseline', requireUser('admin'), async (req, res) => {
     // v158b P2-5：暗基准拒收——基准亮度 <60/255 会把黑帧护栏的相对门限拉到地板
     // （darkLimit=max(30, base×0.55)，P1S 暗基准 62.7 实案门限仅剩 34.5），护栏灵敏度报废
     // （v155e 在册未闭环项）。X1C 曝光补偿机型正常亮度 ~63-75，60 以下=真暗帧/灯控异常。
-    // force 可强行收录（现场确认光照特殊时人工兜底），响应带警告。
+    // v171a（曼波令）：暗帧拒收改为**绝对**——force 亦不可跳（暗基准=护栏数学报废，
+    // 不是「现场确认」能兜底的判定分歧；与 v171 统一守卫第①判据同口径）。
     const luma = await dispatcher._meanLuma(r.path).catch(() => null);
     const DARK_BASELINE_LIMIT = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
     const darkBaseline = luma != null && luma < DARK_BASELINE_LIMIT;
-    if (darkBaseline && !forced) {
+    if (darkBaseline) {
       return res.status(400).json({
-        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废。请检查腔灯/曝光后重采；确需收录传 {"force":true}`,
+        error: `基准照过暗（亮度 ${luma.toFixed(0)}/255 < ${DARK_BASELINE_LIMIT}）——黑帧护栏门限会被拉低报废，暗帧拒收不可跳（force 亦不收录）。请检查腔灯/曝光后重采`,
       });
     }
     // ---- P1-7 防呆：入库前先确认「板上真的没件」（照搬 dispatcher 系拍照→判定调用方式）----
@@ -751,7 +752,25 @@ router.post('/:id/empty-baseline', requireUser('admin'), async (req, res) => {
         // 未命中且板面可见即放行；能力所及的护栏（否决器/lowBed/黑帧）已全部走完
       }
     }
-    const saved = ve.saveBaseline(fleet.name, require('fs').readFileSync(r.path));
+    // v171a 统一重采守卫（三口同规收口）：暗帧/带件强证据**绝对拒**（force 亦不可跳——
+    // 带件板 luma 再高也不能进基准库）；软判据（cautious/光照降级/lowBed/门态/取件闸）
+    // force 口跳过保留既有强采语义。非 force 口的防呆块已先行把关（守卫复查同帧判定，
+    // 不重复差分）；首采灰区放行语义经 firstBaseline 透传保留。force 口守卫自查判定
+    // 专为拿「带件强证据」——灰区/链异常仍按 force 语义放行。
+    const guard = await dispatcher._guardBaselineCapture(fleet.name, r.path, forced ? null : verdict, {
+      forced,
+      firstBaseline: !hasBase,
+      printerId: fleet.id,
+    }).catch(() => ({ ok: false, reason: '守卫链异常（fail-closed 拒采）' }));
+    if (!guard.ok) {
+      return res.status(409).json({
+        error: `基准守卫拒绝：${guard.reason}`,
+        judge: judgeNote,
+        features: (verdict && verdict.features) || null,
+      });
+    }
+    // v171c：入库统一走 _commitBaseline（多域基准库扩域只改该方法，调用方不动）
+    const { saved } = dispatcher._commitBaseline(fleet.name, r.path);
     res.json({
       ok: true, printer: fleet.name, baseline: saved,
       luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline,

@@ -260,6 +260,7 @@ class Dispatcher {
     // （重启后首轮上传探测就是恢复验收），sdcard 恢复也会被 sweepStorageHold 主动解除
     this.storageHold = new Map();
     this._lastBaseSnaps = new Map(); // v130：printerId → 最近「板上件」基准照路径（completeTask 拍摄）
+    this._baselineCandidate = null; // v171b：候选基准（判空摘闸登记→10min 复核过守卫才入库；随档）
     // v131 外部占用感知（曼波令 2026-11-22「机端再次打印系统没认到，放行新件会出大事」）：
     // 机端屏幕「再次打印」/Studio 直打不经系统 printing 池——此前 jobEvent 全分支对无系统
     // 任务的机静默，直打完成回空闲后队列单直打下发=撞板。printerId → {at, file, event}
@@ -362,6 +363,12 @@ class Dispatcher {
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用对账失败:', err.message); }
         try { this.sweepChamberLights(); } catch (err) { console.error('[灯巡检] 失败:', err.message); }
+        // v171b 候选基准复核（10min 节奏同档）：判空候选到期现拍重判，绿才入库
+        // v171w（曼波裁决 2026-12-08「不要自动重采，换更高级的视觉方法」）：自动重采
+        // 闭环整体退役，候选复核器停用——_baselineCandidate 仅作登记留痕不消费；
+        // 判空摘闸自校准链语义改为「摘闸照旧+候选登记（不 commit）」。无参照判定
+        // （本征特征法）另起 v172 批落地后，基准比对整体降级为旁证
+        // this.sweepBaselineCandidate().catch((err) => console.error('[分发] 候选基准复核失败:', err.message));
         this.sweepGivenUpDialogRecovery().catch((err) => console.error('[分发] 弹窗恢复轮询失败:', err.message));
       }, 10 * 60 * 1000);
       // v131b（008 撞机窗口实案）：部署重启后 manager 状态真空期+对账首轮要等 10 分钟
@@ -680,6 +687,7 @@ class Dispatcher {
       receiptHold: [...this.receiptHold.entries()],
       receiptHoldAt: [...this.receiptHoldAt.entries()], // v99：TTL 计时源随档
       visualPending: [...this.visualPending.entries()], // v126：视觉待核随档
+      baselineCandidate: this._baselineCandidate || null, // v171b：候选基准随档（复核窗跨重启不丢）
     };
   }
 
@@ -728,6 +736,9 @@ class Dispatcher {
       this.visualPending = new Map(
         (Array.isArray(data.visualPending) ? data.visualPending : []).map(([k, v]) => [String(k), v])
       );
+      // v171b：候选基准恢复（判空摘闸登记的候选帧引用——复核窗跨重启继续有效）
+      this._baselineCandidate = (data.baselineCandidate && typeof data.baselineCandidate === 'object' && data.baselineCandidate.path)
+        ? data.baselineCandidate : null;
       for (const t of this.queue) this.known.add(t.recordId);
       for (const [, t] of this.printing) this.known.add(t.recordId);
       // 审查修复（v62）：printing 映射回灌 manager 的 activeTask——首报文补收尾路径

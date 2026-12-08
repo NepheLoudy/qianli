@@ -178,13 +178,18 @@ async function main() {
     assert.strictEqual(r.empty, false, `黑件漏检：${r.note} ${JSON.stringify(r.features)}`);
   });
 
-  check('无基准：空板照 → 绝不放行（灰区或保守有件，安全语义锚）', async () => {
+  check('无基准：空板照 → 绝不无护栏放行（v172 语义：本征判空必带 cautious 二连防线）', async () => {
     const ve2 = require('../src/services/visualEvidence');
     const f = await synthBed(path.join(tmp, `v133-nobase-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.55) });
     const r = await ve2.analyzeBedPlate('TEST-NOBASE', f);
-    // v133b：合成图暗背景占比高会触发否决器保守误报「有件」（真机已验证只抓真件）——
-    // 无基准路径的安全底线=绝不 empty:true 自动放行
-    assert.notStrictEqual(r.empty, true, `无基准竟放行：${r.note}`);
+    // v133b 安全底线=无基准绝不 empty:true 自动放行。
+    // v172 语义更新（本征判定接管，曼波裁决「无参照判定」）：无基准+板面干净（本征
+    // 证据：核心区无强梯度无聚集）→ 判空必须带 cautious（二连确认防线把关，单帧不直摘）
+    // ——安全底线从「不放行」升级为「cautious 判空」（消费方 acceptance 对 cautious
+    // 判空走复核轮询，与 v134 二连防线同轨）。
+    if (r.empty === true) {
+      assert.strictEqual(r.cautious, true, `无基准本征判空未带 cautious（二连防线失效）：${r.note}`);
+    }
   });
 
   check('无基准+强有件证据 → 几何否决器判有件（安全拒绝不放行）', async () => {
@@ -292,15 +297,21 @@ async function main() {
     assert.ok(!/曝光态漂移/.test(r.note || ''), `不该触发防线：${r.note}`);
   });
 
-  check('v159e 归一化边界：极端暗（比例超 [0.7,1.4]）→ 防线转人工不硬判', async () => {
+  check('v159e 归一化边界：极端暗（比例超 [0.7,1.4]）→ 防线转人工不硬判（v172：本征侧 cautious 把关）', async () => {
     const ve2 = require('../src/services/visualEvidence');
     // 自存基准（不依赖前锚遗留状态）；cur 全黑帧 bedGray=8 vs base bedGray=70 比例超界
     const baseF = await synthDayNight(path.join(tmp, `v159e-ext-base-${process.pid}.jpg`), { bgGray: 20, bedGray: 70 });
     ve2.saveBaseline('TEST-V159E-EXT', fs.readFileSync(baseF));
     const curF = await synthDayNight(path.join(tmp, `v159e-ext-${process.pid}.jpg`), { bgGray: 5, bedGray: 8 });
     const r = await ve2.analyzeBedPlate('TEST-V159E-EXT', curF);
-    assert.ok(/曝光态漂移|定位失败|转人工/.test(r.note), `极端态应交防线或转人工：${r.note}`);
-    assert.notStrictEqual(r.empty, true, '极端暗帧绝不判空放行');
+    // v172 语义更新（本征接管）：极端暗帧若本征链给出「干净」结论，判空必须带 cautious
+    // （二连防线把关，绝不直摘）；灰区则照旧差分链防线文案。两条路都 fail-safe。
+    if (r.empty === true) {
+      assert.strictEqual(r.cautious, true, `极端暗帧本征判空未带 cautious（单帧直摘风险）：${r.note}`);
+    } else {
+      assert.ok(/曝光态漂移|定位失败|转人工|本征灰区/.test(r.note), `极端态应交防线或转人工：${r.note}`);
+    }
+    assert.notStrictEqual(r.empty === true && r.cautious !== true, true, '极端暗帧绝不无护栏判空放行');
   });
 
   // ============ releaseExternalVisual 流程 ============

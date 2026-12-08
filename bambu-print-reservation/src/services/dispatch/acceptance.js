@@ -111,7 +111,9 @@ function installAcceptance(proto, helpers = {}) {
             // v158b P1-3：复审成功时判定与帧必须同源——低位首拍帧绝不入库做基准
             if (re.snapPath) verdictSnapPath = re.snapPath;
           }
+          let pixelFallback = false; // v171a：像素 fallback 来源标记（判定链抛错/灰区回退——不进基准候选）
           if (!verdict || verdict.empty === null) {
+            pixelFallback = true;
             verdict = await ve.compareWithBaseline(printerName, snap.path);
             // v158b P2-2：像素 fallback 判空补 cautious 防线——compareWithBaseline 无
             // cautious 字段，灰区回退后「判空但像素大变」恒走单帧直摘，v134 二连防线
@@ -126,8 +128,22 @@ function installAcceptance(proto, helpers = {}) {
           } else if (verdict.empty === true) {
             // 或门视觉分支：确认即判板空 → 即时放行（程序自主，不等轮询）
             release(`视觉判板空 ${verdict.note.replace(/^板空（|）$/g, '')}`);
-            // v158b P1-3：自校准用判定同源帧（复审成功=复审帧；否则首拍帧）
-            try { ve.saveBaseline(printerName, fs.readFileSync(verdictSnapPath)); } catch { /* 自校准失败不阻塞 */ }
+            // v171a L1.3 + v171b L2：判空不再直接 saveBaseline（单帧不当基准）。像素
+            // fallback 判定（判定链抛错/灰区回退后的像素判空）可信度不够格当基准素材——
+            // 摘闸放行语义照旧，但一律不重采；差分判定过 L1 统一守卫后登记候选基准，
+            // 10 分钟复核器现拍再判、绿才 commit——基准随昼夜光照自动更新（不再人肉 force 重采）
+            if (pixelFallback) {
+              console.warn(`[分发] 确认判空来自像素 fallback（${verdict.diffPct}%）——摘闸放行照旧，不作基准候选（可信度不足）`);
+            } else {
+              const guard = await this._guardBaselineCapture(printerName, verdictSnapPath, verdict, { printerId })
+                .catch((err) => ({ ok: false, reason: `守卫链异常（${err.message}）` }));
+              if (guard.ok) {
+                // v158b P1-3 沿用：候选=判定同源帧（复审成功=复审帧；否则首拍帧）
+                this._setBaselineCandidate(printerId, printerName, verdictSnapPath);
+              } else {
+                console.warn(`[分发] 判空帧未过基准守卫（${guard.reason}）——不入候选，基准保持`);
+              }
+            }
             plaza.append({ event: '视觉取件确认', title: `${printerName} 确认取件时板面判定干净（特征差分）——队列自动继续` });
             return { held: true, printerId, queueResumed: true, visualPending: false };
           }
@@ -321,6 +337,7 @@ function installAcceptance(proto, helpers = {}) {
           }
           const ve = require('../visualEvidence');
           let verdict = null;
+          let pixelVerdict = false; // v171a：像素判定来源标记（V2 主判据灰区/异常退回像素——不进基准候选）
           // v170：软复审判定优先（闪铸 lowBed 放宽窗明确结论随帧透出）——有则不重跑
           // 全窗判定（全窗对露底边帧大概率又 lowBed/灰区），直接消费放宽窗结论
           if (r.softVerdict && r.softVerdict.empty != null) {
@@ -328,7 +345,7 @@ function installAcceptance(proto, helpers = {}) {
             console.log(`[分发] 视觉复查采信软复审判定：${recordId}（${verdict.note}）`);
           }
           if (!verdict) {
-            try { verdict = await ve.compareWithBaseline(p.printerName, r.path); } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
+            try { verdict = await ve.compareWithBaseline(p.printerName, r.path); pixelVerdict = true; } catch (err) { console.warn('[分发] 视觉重判失败:', err.message); return; }
           }
           // v134：R 系闸重判接多特征差分（compareWithBaseline 只看像素 diff——板位漂移
           // 会误判有件把自动放行锁死；analyzeBedPlate 差分才是主判据，像素仅旁证）
@@ -337,7 +354,10 @@ function installAcceptance(proto, helpers = {}) {
           if (!r.softVerdict && p.printerName && ve.hasBaseline(p.printerName)) {
             try {
               const v2 = await ve.analyzeBedPlate(p.printerName, r.path);
-              if (v2.empty !== null) verdict = { ...v2, diffPct: (v2.features && v2.features.pixelDiff) ?? verdict.diffPct };
+              if (v2.empty !== null) {
+                verdict = { ...v2, diffPct: (v2.features && v2.features.pixelDiff) ?? verdict.diffPct };
+                pixelVerdict = false; // v171a：V2 明确结论顶掉像素判定——候选资格恢复
+              }
             } catch { /* 差分失败退回像素判定 */ }
           }
           if (verdict.empty === true && verdict.cautious) {
@@ -377,11 +397,24 @@ function installAcceptance(proto, helpers = {}) {
               console.warn(`[分发] 视觉重判回调时闸已非本单（${recordId}）——放弃自动放行`);
               return;
             }
-            // 板空：自动摘闸放行 + 基准照自校准
+            // 板空：自动摘闸放行（v171b：基准自校准改候选复核制——不再单帧直采）
             this._gateClear(p.printerId); // v165：六闸原子摘（原路径漏轮询态清——迁移即修漏）
             this.trigger('receipt-ack');
-            try { ve.saveBaseline(p.printerName, fs.readFileSync(r.path)); } catch { /* 自校准失败不阻塞 */ }
-            console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，基准照已更新`);
+            // v171a L1.3 + v171b L2：像素来源判定不进基准候选（像素判空摘闸语义保持，
+            // 但 fallback 判定可信度不够格当基准素材）；差分判定过 L1 统一守卫后登记
+            // 候选，10 分钟复核器现拍再判、绿才 commit——基准随昼夜光照自动更新
+            if (pixelVerdict) {
+              console.warn(`[分发] 复查判空来自像素判定（V2 灰区/异常退回，${verdict.diffPct}%）——摘闸放行照旧，不作基准候选（可信度不足）`);
+            } else {
+              const guard = await this._guardBaselineCapture(p.printerName, r.path, verdict, { printerId: p.printerId })
+                .catch((err) => ({ ok: false, reason: `守卫链异常（${err.message}）` }));
+              if (guard.ok) {
+                this._setBaselineCandidate(p.printerId, p.printerName, r.path);
+              } else {
+                console.warn(`[分发] 复查判空帧未过基准守卫（${guard.reason}）——不入候选，基准保持`);
+              }
+            }
+            console.log(`[分发] ✅ 视觉重判板空：${recordId}（${verdict.diffPct}%）——自动摘闸放行，候选基准已登记（复核通过后自动更新）`);
             plaza.append({ event: '视觉取件确认', title: `${p.printerName} 板面已确认取走——滞留单自动放行` });
             storeSafe(() => reservationStore.appendHistory(recordId,
               `视觉复查判定板面已清（${verdict.diffPct}%）——取件闸自动放行，队列继续`, { type: 'visual-round', data: { verdict: 'empty' } }), 'visual-recheck-history'); // v149：plaza off 时单据留痕
@@ -1092,6 +1125,112 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
+   * v171a 统一重采守卫：三处基准入库口（人工 empty-baseline 口 / 确认链判空摘闸 /
+   * 复查轮判空摘闸→候选复核）同规把关——勘察结论「三口守卫不对称」收口：acceptance
+   * 两口此前无暗帧/带件/门态/闸态防线，像素 fallback 判空甚至可能把带件板采成基准
+   * （X1C 12-02 基准 6 天老化→复查链 5.78% 假件卡闸实案的土壤）。
+   * 守卫集（自动路径全量生效；人工 force 口软判据跳过、绝对判据不跳）：
+   *   ①帧 luma ≥ VISUAL_BASELINE_MINLUMA（默认 60）——暗帧绝对拒收（force 亦不可跳：
+   *     暗基准把黑帧护栏门限拉到地板报废，v158b P2-5 在册教训）
+   *   ②analyzeBedPlate 判 empty===true——带件板绝对拒收（force 亦不可跳：带件板
+   *     luma 再高也不能进基准库）
+   *   ③非 lightGrayDowngraded / ④非 cautious（单帧可信度不足）/ ⑤非 lowBed
+   *     （盲区件看不见）——force 口可跳（现场人工兜底语义保留）
+   *   ⑥门关（doorOpen 探针 v170p；null=无门传感器视为通过——闪铸机）——force 口可跳
+   *   ⑦机无 receiptHold 闸（闸在挂=板面状态未清）——force 口可跳
+   * @param preVerdict 调用方已有的同帧判定（避免重复差分）；null=守卫自查
+   * @param opts.forced 人工强采口：软判据（③④⑤⑥⑦）跳过
+   * @param opts.firstBaseline 首采（无基准）：灰区放行——V2 无基准只回强有件否决，
+   *   首采灰区是预期态（empty-baseline 口既有防呆语义；与判定链「绝不无基准放行」
+   *   互不影响——那是放行闸，这里是采集守卫）
+   * @param opts.printerId 调用方已知机 id（门态/闸态精确查；缺省按机名查）
+   * @returns {Promise<{ok:boolean, reason:string}>}
+   */
+  proto._guardBaselineCapture = async function (printerName, snapPath, preVerdict = null, opts = {}) {
+    const forced = Boolean(opts && opts.forced);
+    const firstBaseline = Boolean(opts && opts.firstBaseline);
+    const reject = (reason) => ({ ok: false, reason });
+    // ① 暗帧（绝对判据——force 不可跳）
+    let luma = null;
+    try { luma = await this._meanLuma(snapPath); } catch { luma = null; }
+    const MIN_LUMA = Number(process.env.VISUAL_BASELINE_MINLUMA || 60);
+    if (luma == null) {
+      return reject('帧亮度不可测（读取失败/损坏）——无法核暗帧（force 亦不可跳）');
+    }
+    if (luma < MIN_LUMA) {
+      return reject(`暗帧（亮度 ${luma.toFixed(0)}/255 < ${MIN_LUMA}——暗基准会报废黑帧护栏门限，force 亦不可跳）`);
+    }
+    // ② 带件强证据（绝对判据——force 不可跳，force 口也要跑一次判定拿这个信号）
+    const ve = require('../visualEvidence');
+    let verdict = preVerdict;
+    if (!verdict) {
+      try { verdict = await ve.analyzeBedPlate(printerName, snapPath); } catch { verdict = null; }
+    }
+    if (!verdict) {
+      // 判定链异常：自动口 fail-closed 拒；force 口保留「现场确认板面干净强采」兜底
+      if (forced) return { ok: true, reason: '判定链异常（force 口放行：软判据跳过语义）' };
+      return reject('判定链异常（无法确认板空，fail-closed）');
+    }
+    if (verdict.empty === false) {
+      return reject(`板面判定有件（${verdict.note || '-'}）——带件板 luma 再高也不能进基准库（force 亦不可跳）`);
+    }
+    if (forced) return { ok: true, reason: 'force 口放行（暗帧/带件已核，软判据跳过）' };
+    // ③④⑤ 单帧质量判据（force 口可跳）。lowBed 对所有判定形态拒收（盲区件看不见）
+    if (verdict.lowBed) {
+      return reject('lowBed（板面占比过小，盲区件看不见）——部分视野基准拒收');
+    }
+    if (verdict.empty === true) {
+      if (verdict.lightGrayDowngraded) return reject('光照型灰区降级判空帧（lightGrayDowngraded）——不作基准素材');
+      if (verdict.cautious) return reject(`cautious 单帧可信度不足（${verdict.note || '-'}）——不作基准素材`);
+    } else if (!firstBaseline) {
+      // 灰区：首采放行（V2 无基准只回强有件否决，灰区是预期态）；有基准 fail-closed
+      return reject(`灰区（${verdict.note || '无明确判定'}）——单帧可信度不足`);
+    }
+    // ⑥ 门态探针（null 视为通过——闪铸无门传感器）
+    const states = printerManager.getApiStates();
+    const fleet = (opts.printerId != null
+      ? states.find((x) => String(x.id) === String(opts.printerId))
+      : null) || (printerName ? states.find((x) => x.name === printerName) : null) || null;
+    if (fleet && fleet.doorOpen === true) {
+      return reject('舱门开着（画面含舱外景物/玻璃反光，差分特征不可信）');
+    }
+    // ⑦ 无取件闸（闸在挂=板面状态未清，基准采集等收尾后）
+    const pid = opts.printerId != null ? Number(opts.printerId) : (fleet ? Number(fleet.id) : null);
+    const held = pid != null ? this.receiptHold.get(pid) : null;
+    if (held != null) {
+      return reject(`取件闸在挂（${held}）——板面状态未清，等收尾后再采`);
+    }
+    return { ok: true, reason: '守卫全过（亮度/判空/单帧质量/门态/无闸）' };
+  };
+
+  /**
+   * v171c（L3 预留扩展位）：基准入库统一口——旧基准档龄+saveBaseline 收口成独立方法，
+   * 后续多域基准库（亮/中/暗分域参照族+机会性补采）扩域只改此处，三处调用方不动。
+   * @returns {{saved:string, prevMtime:number|null}} 入库路径+旧基准 mtime（记账算档龄）
+   */
+  proto._commitBaseline = function (printerName, snapPath) {
+    const ve = require('../visualEvidence');
+    let prevMtime = null;
+    try { prevMtime = fs.statSync(ve.baselinePath(printerName)).mtimeMs; } catch { prevMtime = null; }
+    const saved = ve.saveBaseline(printerName, fs.readFileSync(snapPath));
+    return { saved, prevMtime };
+  };
+
+  /**
+   * v171b 候选基准登记（内存+statePayload 落盘）：判空摘闸分支不再直接 saveBaseline——
+   * 判空帧先过 L1 统一守卫登记为候选，复核器（10min 节奏）现拍确认干净才 commit。
+   * 单候选位（{printerId, printerName, path, capturedAt}）：新候选覆盖旧候选——
+   * 候选是短窗态（复核窗 10 分钟），最后登记者优先，不带病滞留。
+   */
+  proto._setBaselineCandidate = function (printerId, printerName, snapPath) {
+    this._baselineCandidate = {
+      printerId: Number(printerId), printerName, path: snapPath, capturedAt: Date.now(),
+    };
+    this.persistState();
+    console.log(`[分发] 候选基准登记：${printerName}（${snapPath}）——复核窗（10min）后现拍确认干净才入基准库（v171b 自动重采闭环）`);
+  };
+
+  /**
    * v155f 最完全值取图协议（曼波令「不可能是歪的，板子需要抬升/下降一下来取最完全值」）：
    * X1C/P1S 相机视角下板面只露底边（18%/25%）不是装机歪——是板位高度让板面沉出视野下缘。
    * 基准采集取「板面最完整帧」：首拍 → lowBed（板面 ROI 占比过小）→ 沿 _recheckWithLift
@@ -1182,6 +1321,64 @@ function installAcceptance(proto, helpers = {}) {
           .catch((err) => console.warn(`[灯巡检] ${st.name} 自动关灯失败：${err.message}`));
       }
     }
+  };
+
+  /**
+   * v171b 候选基准复核器（10min 节奏，挂 receiptTtlTimer）：
+   * 判空摘闸分支（确认/复查）登记的候选帧不直接入库——复核窗（VISUAL_BASELINE_CANDIDATE_MS
+   * 默认 10min）后机静止（canJogMachine 口径 IDLE/FINISH/FAILED——FINISH 后板已取走正是
+   * 最常见的重采场景）+无闸+门关时现拍一帧重判，绿（过 L1 统一守卫）→ _commitBaseline
+   * +plaza 记账「基准自动更新（旧基准 xx 天）」；红/灰/判定不可用 → 丢弃候选+plaza 留痕。
+   * 带件板的误判空（守卫漏网最坏情形）10 分钟后大概率仍带件=复核红=误采兜底；真板空则
+   * 吸收新光照态——基准随昼夜自动更新，不再人肉 force 重采（X1C 12-02 实案的根治闭环）。
+   * 前置不满足（打印中/闸在挂/门开/离线/复核拍照失败）=暂态而非候选质量信号——候选
+   * 保留下一轮再核（复核链自身故障不烧候选）。
+   */
+  proto.sweepBaselineCandidate = async function (now = Date.now()) {
+    const cand = this._baselineCandidate;
+    if (!cand || !cand.path) return;
+    const WAIT_MS = Number(process.env.VISUAL_BASELINE_CANDIDATE_MS || 10 * 60 * 1000);
+    if (!cand.capturedAt || now - cand.capturedAt < WAIT_MS) return; // 复核窗未到
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(cand.printerId)) || null;
+    const name = (fleet && fleet.name) || cand.printerName || `printer=${cand.printerId}`;
+    if (!fleet) return; // 离线/状态真空——候选保留下轮再核
+    // 三前置：机静止 + 无闸 + 门关（不满足=暂态，候选保留）
+    if (!printerManager.canJogMachine(fleet.gcodeState)) {
+      console.log(`[分发] 候选基准复核前置未满足：${name} 当前态 ${fleet.gcodeState || '-'} 非静止——候选保留下轮再核`);
+      return;
+    }
+    if (this.receiptHold.get(Number(cand.printerId)) != null) {
+      console.log(`[分发] 候选基准复核前置未满足：${name} 取件闸在挂（${this.receiptHold.get(Number(cand.printerId))}）——板面状态未清，候选保留`);
+      return;
+    }
+    if (fleet.doorOpen === true) {
+      console.log(`[分发] 候选基准复核前置未满足：${name} 舱门开着——候选保留下轮再核`);
+      return;
+    }
+    const snap = await this._snapBestView(cand.printerId, name, 'baseline-candidate-recheck').catch(() => null);
+    if (!snap || !snap.ok) {
+      console.warn(`[分发] 候选基准复核拍照失败（${snap && snap.error}）——候选保留下轮再核（复核链故障不烧候选）`);
+      return;
+    }
+    const ve = require('../visualEvidence');
+    let verdict = null;
+    try { verdict = await ve.analyzeBedPlate(name, snap.path); } catch { verdict = null; }
+    const guard = await this._guardBaselineCapture(name, snap.path, verdict, { printerId: cand.printerId })
+      .catch((err) => ({ ok: false, reason: `守卫链异常（${err.message}）` }));
+    if (!guard.ok) {
+      // 红/灰/判定不可用：候选帧的「空」未获复核帧背书——丢弃+留痕，基准保持
+      this._baselineCandidate = null;
+      this.persistState();
+      console.warn(`[分发] 候选基准复核未过（${guard.reason}）——丢弃候选，基准保持`);
+      plaza.append({ event: '基准复核', title: `${name} 候选基准复核未过（${guard.reason}）——已丢弃，基准保持现档` });
+      return;
+    }
+    const { saved, prevMtime } = this._commitBaseline(name, snap.path);
+    const ageDays = prevMtime ? Math.max(1, Math.round((Date.now() - prevMtime) / 86400000)) : null;
+    this._baselineCandidate = null;
+    this.persistState();
+    console.log(`[分发] ✅ 候选基准复核通过：${name} 基准已自动更新（${saved}${ageDays ? `，旧基准 ${ageDays} 天` : ''}）——光照态随取件确认自然刷新`);
+    plaza.append({ event: '基准复核', title: `${name} 基准自动更新${ageDays ? `（旧基准 ${ageDays} 天）` : ''}——取件确认触发候选、复核现拍确认干净后入库` });
   };
 
   /**

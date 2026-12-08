@@ -308,6 +308,16 @@ async function analyzeBedPlate(printerName, jpegPath, opts = null) {
   return { empty, features, note, lowBed, ...(cautiousOut ? { cautious: true } : {}) };
 }
 
+/** v172 本征接管用：基准超龄旁证（轻量探测——只取 aged 标记，不触发特征缓存计算） */
+function base2Aged(printerName) {
+  if (!printerName || !hasBaseline(printerName)) return false;
+  try {
+    const mtime = fs.statSync(baselinePath(printerName)).mtimeMs;
+    const MAX_AGE_MS = Number(process.env.VISUAL_BASELINE_MAX_AGE_MS ?? 72 * 60 * 60 * 1000);
+    return MAX_AGE_MS > 0 && Date.now() - mtime > MAX_AGE_MS;
+  } catch { return false; }
+}
+
 /**
  * v133 特征基线差分判定（2026-11-23 曼波令「识别与放行还是有迟滞和不准确性，迭代拍照拟合」）：
  * 六机真机校准实证——绝对阈值在真机板面全军覆没（H2D 金粉 PEI 颗粒板 edge 13.6%、
@@ -391,21 +401,30 @@ async function extractFeatures(jpegPath) {
 }
 
 /** 基准照特征（mtime 缓存——基准更新自动重算；基准可疑标记随缓存） */
-const _featCache = new Map(); // printerName → {mtime, feats, suspicious}
+const _featCache = new Map(); // printerName → {mtime, feats, suspicious, aged}
 async function baselineFeatures(printerName) {
   if (!printerName || !hasBaseline(printerName)) return null;
   const file = baselinePath(printerName);
   let mtime = 0;
   try { mtime = fs.statSync(file).mtimeMs; } catch { return null; }
+  // v171b 基准老化检测：mtime 距今超 VISUAL_BASELINE_MAX_AGE_MS（默认 72h，0=禁用）→
+  // aged:true。只提示不卡闸（五层抗时变补丁照常工作，判定矩阵不变）；aged+判空时
+  // analyzeBedPlateV2 的 note 带超龄提示，候选基准自动重采闭环在摘闸分支自然触发。
+  // 缓存命中也必须重算——时间流逝不改 mtime，aged 若吃缓存会在 72h 整点跨过时不翻面。
+  const MAX_AGE_MS = Number(process.env.VISUAL_BASELINE_MAX_AGE_MS ?? 72 * 60 * 60 * 1000);
+  const aged = MAX_AGE_MS > 0 && Date.now() - mtime > MAX_AGE_MS;
   const hit = _featCache.get(printerName);
-  if (hit && hit.mtime === mtime) return hit;
+  if (hit && hit.mtime === mtime) {
+    hit.aged = aged;
+    return hit;
+  }
   let feats = null;
   try { feats = await extractFeatures(file); } catch { feats = null; }
   // 基准健康：v133b 实证几何否决器不能做基准体检——真空板高纹理（H2D 金粉颗粒 edge
   // 13.6%）与有件（X1C brightBlob 26%）在特征上不可分，自动体检误伤 4/5 真空板。
   // 基准质量靠操作防线：admin 采基准按钮提示「确认板面干净再采」+ 审批台展示照片；
   // 件在基准里=差分恒 0 恒判空的风险由采基准流程承担（X1C 2026-11-23 脏基准已人工隔离实案）
-  const entry = { mtime, feats, suspicious: false };
+  const entry = { mtime, feats, suspicious: false, aged };
   _featCache.set(printerName, entry);
   return entry;
 }
@@ -442,7 +461,34 @@ const analyzeBedPlateLegacy = analyzeBedPlate;
  */
 async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const wideBlock = Boolean(opts && opts.wideBlock); // v170：软复审放宽窗透传 legacy 定位窗
+  // v172 本征判定接管（曼波裁决「不要自动重采基准，选用更高级的视觉方法」）：顶部先跑
+  // 无参照本征判定——明确结论（empty true/false）直接返回（note 带「本征判定」标记）；
+  // 灰区/异常落回下方既有基准差分链（基准从主判据降级为灰区旁证，aged 基准不再阻塞判定）。
+  // opts.skipIntrinsic=true 供单测/回放显式跳过（生产链不传）。
+  if (!opts || !opts.skipIntrinsic) {
+    try {
+      const intrinsic = await require('./visualIntrinsic').analyzeBedIntrinsic(jpegPath);
+      if (intrinsic.empty !== null) {
+        // 基准超龄旁证提示（aged 只提示不卡闸——本征结论已是主判据）
+        const agedTip = base2Aged(printerName)
+          ? '；基准已超龄（本征判定不依赖基准）' : '';
+        // v172 lowBed 门态护栏（v137/v158b 升板协议语义沿用）：本征明确结论必须带 lowBed
+        // 信号（轻量几何定位，与判定解耦——同差分链 v158b 设计）；板面 ROI 占比过小
+        // （低位板）时：判空降级灰区+cautious（视野不全绝不直摘，升板复审后再判）；
+        // 判有件保持拦截（不放行）但 lowBed 透传驱动升板复审取更完全帧。
+        let lowBed = null;
+        try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath, opts)).lowBed ?? null; } catch { lowBed = null; }
+        if (lowBed === true && intrinsic.empty === true) {
+          return { ...intrinsic, empty: null, cautious: true, lowBed, note: `本征判定：板面干净但板位过低（ROI 占比过小）——升板复审后再判，本帧不直摘（${intrinsic.note}${agedTip}）` };
+        }
+        return { ...intrinsic, ...(lowBed != null ? { lowBed } : {}), note: intrinsic.note + agedTip };
+      }
+    } catch { /* 本征链异常不阻塞——落回既有链 */ }
+  }
   const base = await baselineFeatures(printerName);
+  // v171b：aged 超龄不进本路径（aged 不是缺失——超龄基准照常参与差分判定，五层抗时变
+  // 补丁兼容所有时间与曝光；aged 只走 note 提示 + 摘闸分支的候选重采闭环，无「无干净
+  // 基准」接管语义，也不额外卡闸）
   if (!base || !base.feats || base.suspicious) {
     // 无干净基准：几何否决器兜底（强有件证据判有件），否则灰区——绝不无基准放行。
     // （差分路径不跑否决器：几何规则在真机空板误报率高——六机校准 5/6 误判，
@@ -616,10 +662,15 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）/色域${dChroma >= 0 ? '+' : ''}${dChroma}`;
   // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
   const lightGrayDowngraded = empty === true && cautious && !(emptyOk);
+  // v171b 基准超龄提示（不卡闸——判定逻辑不变）：aged+干净判空（非 cautious）时 note 带
+  // 超龄信息——确认/复查摘闸分支据此走候选→复核→commit 自动重采闭环（不接管判定）
+  const agedTip = base.aged && empty === true && !cautious
+    ? `；基准已超龄 ${Math.max(1, Math.round((Date.now() - base.mtime) / 86400000))} 天——候选基准复核通过后将自动重采`
+    : '';
   const note = empty === true
     ? (lightGrayDowngraded
       ? `板空（光照型灰区降级：${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——edge 空板侧+亮通道与全局漂移同源，判光照非异物）`
-      : `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致）`)
+      : `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致${agedTip}）`)
     : empty === false
       ? `板面异常（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——${Math.abs(dChroma) >= chromaOcc ? `色域剧变±${chromaOcc}：板面本体变了（板被拿走/换板）` : '超出空板基准'}）`
       : `灰区（差分 ${dTxt}）——转人工`;

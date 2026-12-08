@@ -91,7 +91,10 @@ async function main() {
     dispatcher.visualPending.delete('R-RT-1');
   }]);
 
-  checks.push(['确认即判板空：视觉分支直摘放行 + 基准自校准', async () => {
+  checks.push(['确认判空走像素 fallback：直摘放行保持，但不再自校准重采（v171a L1.3）', async () => {
+    // 桩无 analyzeBedPlate 键 → 确认链判定链「异常」→ 像素 fallback 判空——正是
+    // v171a 要修的漏斗口：摘闸放行语义照旧（回执确认场景），但 fallback 判定可信度
+    // 不够格当基准素材——不 saveBaseline 也不进候选（重采等复核闭环或人工口）
     dispatcher.receiptHold.set('p1', 'R-RT-1');
     snapResult = { ok: true, path: confirmFile };
     visualImpl.hasBaseline = () => true;
@@ -99,10 +102,11 @@ async function main() {
     let calibrated = null;
     visualImpl.saveBaseline = (n, buf) => { calibrated = n; };
     const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
-    assert.strictEqual(ack.queueResumed, true, '板空即时放行');
+    assert.strictEqual(ack.queueResumed, true, '板空即时放行（fallback 摘闸语义保持）');
     assert.strictEqual(ack.visualPending, false);
     assert.strictEqual(dispatcher.receiptHold.has('p1'), false, '闸已摘');
-    assert.strictEqual(calibrated, 'printer=p1', '基准照自校准被调');
+    assert.strictEqual(calibrated, null, '像素 fallback 判空不直接 saveBaseline');
+    assert.strictEqual(dispatcher._baselineCandidate, null, '像素 fallback 判空不登记候选基准（不作基准素材）');
     dispatcher.receiptHold.set('p1', 'R-RT-1'); // 恢复闸供下一条
   }]);
 
