@@ -613,6 +613,14 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   // occupy 拿掉是防「跨光照误报」——光照场景有 drift 证据且 hotBlocks 少；构图大变+
   // 离群爆发是另一种形态，restore 块级的 occupy 权（仅限本交叉场景，光照稳定路径不变）。
   const structuralBurst = !compositionStable && blockDiff.hotBlocks >= 2 * blockOcc;
+  // v172a（C5P/H2D 残痕假阳性双实案 2026-12-09）：burst 命中且色域稳定（|dChroma|<
+  // chromaEmp 空板线）=板面本体还在（014 板没了帧 dChroma +41 剧变 vs 残痕帧 +0.7）——
+  // 构图大变+块级离群是【件取走后的反光重构图】（件占位反光消失+门眩光移动），不是
+  // 板面本体变化。降级 cautious 判空走二连放行链（不放=闸卡死复现）；色域剧变仍按
+  // 板面异常转人工（014 语义保留）。occupiedHit 的 structuralBurst 分支同步收窄。
+  const chromaStable = Math.abs(dChroma) < chromaEmp;
+  const structuralBurstReal = structuralBurst && !chromaStable; // 板没了/换板（014 语义）
+  const residueRecompose = structuralBurst && chromaStable; // 残痕重构图（本次事故）
   const blockWarn = compositionStable && blockDiff.hotBlocks >= blockOcc; // 仅警示
   const adaptB = 1 + Math.min(2, Math.abs(blockDiff.driftB || 0) / 10);
   const adaptD = 1 + Math.min(2, Math.abs(blockDiff.driftD || 0) / 10);
@@ -622,7 +630,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const dDarkEmpEff = empBlob * adaptD;
   const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlobEff || dDarkEff >= dDarkBlobEff
     || Math.abs(dChroma) >= chromaOcc // v170r：色域剧变=板面本体变了（板没了/换板），结构性 occupy
-    || structuralBurst; // v170r：构图大变+块级离群爆发=板面真实结构性变化（014 有件帧实锤）
+    || structuralBurstReal; // v170r+v172a：构图大变+离群爆发且色域剧变=板面本体变化（014 有件帧实锤）
   const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff
     && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
@@ -658,6 +666,15 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
       empty = true;
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 光照型灰区降级判空：edge 空板侧（${dEdgeEff}）+ 亮通道抬升（+${dBrightEff}）与块级全局漂移同源（driftB ${blockDiff.driftB}/driftD ${blockDiff.driftD}）——判光照非异物，cautious 二连放行（基准不自校准）`);
+    }
+    // v172a 残痕重构图降级：burst 命中但色域稳定（板还在）+ edge/dark 空板侧——构图大变
+    // 是件取走后的反光重构（残痕帧 pixelDiff 37%/hotBlocks 12 实锤：件占位反光消失+门眩光）。
+    // 判空+cautious 二连（自动轮询天然做二连）；漂移证据不作硬性要求（关灯重构帧
+    // driftD 15.23 有，纯眩光移动帧可能没有——edge/dark/chroma 三通道干净已足证无件）。
+    if (empty === null && residueRecompose && edgeCleanSide && darkCleanSide) {
+      empty = true;
+      cautious = true;
+      console.warn(`[视觉] ${printerName || '?'} 残痕重构图降级判空：构图大变（像素 ${pixelDiff}%）+块级离群爆发（${blockDiff.hotBlocks} 块）但色域稳定（dChroma ${dChroma}——板面本体在）+edge/dark 空板侧——判件取走后反光重构非板面变化，cautious 二连放行（基准不自校准）`);
     }
   }
   const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff };
