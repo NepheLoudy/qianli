@@ -247,6 +247,19 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   assert.ok(sweepSeg.includes('this._acceptanceOnDispatch(pid, recordId)'), '恢复直触视觉验收');
 });
 
+check('v170s 静态锚：rstDialog 判定必须前置到 givenUp.set 之前（008 实案 TDZ 炸弹——v170q 把 const rstDialog 放 DM 后，先用后声明 ReferenceError 炸掉标记+点名+plaza，任务进放弃池永远无标记轮询不认）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  const givenUpAt = disp.indexOf('this.givenUp.set(task.recordId, task);\n        // v160 F4');
+  assert.ok(givenUpAt > 0, '终局分支 givenUp.set 锚定位');
+  const declAt = disp.indexOf("const rstDialog = /terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge';");
+  assert.ok(declAt > 0 && declAt < givenUpAt, 'rstDialog 声明必须在 givenUp.set 之前（TDZ 防线）');
+  // 全文件只允许一处终局分支声明（重试分支 :1338 的是 if 判定非 const）
+  const declCount = (disp.match(/const rstDialog = /g) || []).length;
+  assert.ok(declCount === 1, `rstDialog const 声明必须唯一（当前 ${declCount} 处）`);
+});
+
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
   const fs = require('fs');
   const path = require('path');

@@ -1254,6 +1254,12 @@ class Dispatcher {
         console.error(
           `[分发] 任务 ${task.recordId} 已重试 ${task.dispatchRetries} 次仍失败，退出队列，请人工处理`
         );
+        // v170s（008 实案 TDZ 炸弹）：rstDialog 判定必须提到终局分支最前——v170q 把
+        // const rstDialog 声明放在 DM 之后，DM 先用后声明=TDZ ReferenceError，炸点在
+        // givenUp.set 之后，把「打 _rstDialogBlock 标记+reviewer 点名+plaza 留痕」全
+        // 跳过——任务进了放弃池却永远没标记，sweepGivenUpDialogRecovery 轮询不认它
+        // （A5P 已 IDLE 也不恢复，008 躺 40 分钟实锤）。声明前置一处全分支复用。
+        const rstDialog = /terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge';
         // 保留到 givenUp（2026-09-13）：审批源任务 recordId=instance_code 不在镜像表，
         // 不保留则 /print-dispatch 永远找不到它——人工恢复通道（B4）
         this.givenUp.set(task.recordId, task);
@@ -1280,7 +1286,7 @@ class Dispatcher {
         // （断网类失败是 timeout 形态，不会报 terminated）：①跳过群播失败卡（「请检查
         // 打印机（断料/堵头/平台）」文案对等取件场景全是误导）；②plaza 落事件流替代
         // （观察台可见，不进群）；DM 两路保留（申请人终局 DM+reviewer 弹窗点名）。
-        const rstDialog = /terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge';
+        // （v170s：rstDialog 判定已前置到终局分支开头——此处原声明是 TDZ 炸点，已删）
         if (rstDialog) {
           task._rstDialogBlock = true;
           // v170o（体检 P1-2）：自动匹配路径的 task.assignedPrinter 从未被写入——
