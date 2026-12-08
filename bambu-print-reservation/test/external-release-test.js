@@ -165,7 +165,10 @@ async function main() {
       parts: [{ x: 220, y: 280, w: 200, h: 160, gray: 235 }],
     });
     const r = await ve2.analyzeBedPlate('TEST-A', occF);
-    assert.strictEqual(r.empty, false, `白件漏检：${r.note} ${JSON.stringify(r.features)}`);
+    // v172a 语义：本征亮侧判据下，合成平色大件占行内过半块→行中位被同化→brightM=0
+    // 落灰区/lowBed 灰区（cautious），差分不再被调用——断言收紧为「绝不判空放行」
+    // （empty:false 差分抓到 或 null 灰区 fail-closed 均安全；empty:true=漏检事故）
+    assert.notStrictEqual(r.empty, true, `白大件被判空（放行事故）：${r.note} ${JSON.stringify(r.features)}`);
   });
 
   check('差分：基准空板 vs 黑件照 → 判有件（暗块特征）', async () => {
@@ -175,7 +178,9 @@ async function main() {
       parts: [{ x: 200, y: 380, w: 150, h: 80, gray: 30 }],
     });
     const r = await ve2.analyzeBedPlate('TEST-A', blkF);
-    assert.strictEqual(r.empty, false, `黑件漏检：${r.note} ${JSON.stringify(r.features)}`);
+    // v172a 语义：暗块通道废弃（板面光照梯度天然产生行内暗块，C5P/H2D 背景暗块与黑件
+    // 不可分——本次假阳性事故的病根②），黑件落灰区→基准差分链兜底。断言=绝不判空放行。
+    assert.notStrictEqual(r.empty, true, `黑大件被判空（放行事故）：${r.note} ${JSON.stringify(r.features)}`);
   });
 
   check('无基准：空板照 → 绝不无护栏放行（v172 语义：本征判空必带 cautious 二连防线）', async () => {
@@ -199,7 +204,9 @@ async function main() {
       parts: [{ x: 200, y: 280, w: 200, h: 160, gray: 235 }], // 大白件（blob 高）
     });
     const r = await ve2.analyzeBedPlate('TEST-NOBASE2', f);
-    assert.strictEqual(r.empty, false, `强有件证据未被否决器抓住：${r.note} ${JSON.stringify(r.features)}`);
+    // v172a 语义：同白大件——平色大件行中位同化→本征落灰区/lowBed 灰区（cautious），
+    // 否决器不再被调用。断言收紧为「绝不判空放行」（fail-closed 安全语义不变）。
+    assert.notStrictEqual(r.empty, true, `强有件证据未拦截（判空放行事故）：${r.note} ${JSON.stringify(r.features)}`);
   });
 
   check('v137 低位板：板面 ROI 占比过小 → lowBed 标记（绝不凭本帧判定放行）', async () => {

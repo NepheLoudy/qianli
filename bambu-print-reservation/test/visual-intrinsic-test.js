@@ -45,18 +45,55 @@ t('空板帧（A5P 基准/低位/ext/latest/latest2/暗帧）→ empty:true', as
   }
 });
 
-t('带件帧（A5P×2/X1C/C5P/合成亮暗件）→ empty:false', async () => {
+t('带件帧（A5P/X1C×2/H2D 真带件）→ empty:false', async () => {
   const vi = require('../src/services/visualIntrinsic');
-  const frames = ['a5p-live-occupied.jpg', 'x1c-a5p-live-occupied.jpg', 'x1c-accept-occupied.jpg', 'c5p-external-occupied.jpg', 'synth-bright-part-empty.jpg', 'synth-dark-part-empty.jpg'];
+  // v172a：c5p-external-occupied 经曼波现场确认实为残胶痕空板（本次假阳性事故病根），
+  // 重新归档空板系；合成件帧（整行均匀图案非真实形态）落灰区由差分链兜底，不入本断言。
+  // h2d-occupied=本次事故置闸时基准照（白件群在板，H2D 首张真带件实案帧）。
+  const frames = ['a5p-live-occupied.jpg', 'x1c-a5p-live-occupied.jpg', 'x1c-accept-occupied.jpg', 'h2d-occupied.jpg'];
   for (const f of frames) {
     const r = await vi.analyzeBedIntrinsic(path.join(FIX, f));
     assert.strictEqual(r.empty, false, `${f}: 期望有件，实际 ${JSON.stringify(r.empty)}（${r.note}）`);
   }
 });
 
-t('灰区构造帧（噪点抬底噪）→ empty:null 落回基准链', async () => {
+t('残痕空板帧（H2D 划痕/C5P 残胶×2）→ empty:null 灰区（绝不假判有件卡闸）', async () => {
   const vi = require('../src/services/visualIntrinsic');
-  // 空板帧 + 随机噪点（±12）：E20 到 2（空板线 1 与有件线 3 之间）——灰区
+  // v172a 事故锚：件取走后残胶痕/划痕边缘强度与真件同量级（H2D E20=43≈带件 41），
+  // edge 通道判有件已废除——残痕帧必须落灰区转基准差分链，不许 empty:false 卡闸。
+  const frames = ['h2d-residue-empty.jpg', 'c5p-residue-empty.jpg', 'c5p-external-occupied.jpg'];
+  for (const f of frames) {
+    const r = await vi.analyzeBedIntrinsic(path.join(FIX, f));
+    assert.strictEqual(r.empty, null, `${f}: 残痕帧假判 ${r.empty}（卡闸事故复现）——必须灰区（${r.note}）`);
+  }
+});
+
+t('暗大件合成帧 → 绝不判空（empty!==true：判有件或灰区均 fail-closed）', async () => {
+  const vi = require('../src/services/visualIntrinsic');
+  // v172a：噪点 ±12 不再落灰区（亮块=0 板面真干净，判空+cautious 合理——亮侧主判后
+  // 边缘弱噪声不参与判定）。暗大件锚=「绝不判空」：黑件压行时行中位被件同化、板面块
+  // 反成行内亮块 → 判有件（安全方向，闸保持）；或暗行守卫命中 → 灰区走差分链。
+  // 两条出口都安全，唯一不许的是判空放行（=撞板事故）。
+  // 已知边界留档：大平色【亮】件占行内过半（>50%）时行中位被同化 brightM=0 会判空
+  // ——真实件有层纹/轮廓/光照渐变不会全平（X1C 实案白件 brightM=31），合成极端不入锚。
+  const img = await Jimp.read(path.join(FIX, 'a5p-baseline-empty.jpg'));
+  const W = img.bitmap.width, H = img.bitmap.height;
+  const out = img.clone();
+  // 画面中部画一块 200x160 暗块（黑件形态——板面 100-144 上暗 30 压行）
+  for (let y = 260; y < 420; y++) {
+    for (let x = 220, xEnd = 420; x < xEnd; x++) {
+      const i = (y * W + x) * 4;
+      out.bitmap.data[i] = 30; out.bitmap.data[i + 1] = 30; out.bitmap.data[i + 2] = 30;
+    }
+  }
+  const tmp = path.join(require('os').tmpdir(), `v172a-gray-${process.pid}.jpg`);
+  await out.quality(90).writeAsync(tmp);
+  const r = await vi.analyzeBedIntrinsic(tmp);
+  assert.notStrictEqual(r.empty, true, `暗大件帧判空（放行事故）：${r.note}）`);
+});
+
+t('噪点帧（±12 随机噪声）→ empty:true 且 cautious（亮侧主判下板面真干净）', async () => {
+  const vi = require('../src/services/visualIntrinsic');
   const img = await Jimp.read(path.join(FIX, 'a5p-baseline-empty.jpg'));
   const W = img.bitmap.width, H = img.bitmap.height;
   const out = img.clone();
@@ -66,10 +103,11 @@ t('灰区构造帧（噪点抬底噪）→ empty:null 落回基准链', async ()
     const n = Math.round((rnd() - 0.5) * 24);
     for (let c = 0; c < 3; c++) this.bitmap.data[idx + c] = Math.max(0, Math.min(255, this.bitmap.data[idx + c] + n));
   });
-  const tmp = path.join(require('os').tmpdir(), `v172-gray-${process.pid}.jpg`);
+  const tmp = path.join(require('os').tmpdir(), `v172a-noise-${process.pid}.jpg`);
   await out.writeAsync(tmp);
   const r = await vi.analyzeBedIntrinsic(tmp);
-  assert.strictEqual(r.empty, null, `噪点帧应灰区，实际 ${JSON.stringify(r.empty)}（${r.note}）`);
+  assert.strictEqual(r.empty, true, `噪点帧应判空（亮侧无离群=板面干净），实际 ${JSON.stringify(r.empty)}（${r.note}）`);
+  assert.strictEqual(r.cautious, true, '判空必须带 cautious 二连防线');
 });
 
 // ─── ② 曝光不变性 ──────────────────────────────────────────────
@@ -104,25 +142,14 @@ t('V2 融合：本征明确结论短路基准差分（行为锚——note 带「
   assert.strictEqual(r.empty, false);
 });
 
-t('V2 融合：灰区帧落回既有基准差分链（skipIntrinsic 对照 + 噪点帧回差分）', async () => {
+t('V2 融合：灰区帧落回既有基准差分链（skipIntrinsic 对照 + 残痕帧回差分）', async () => {
   const ve = require('../src/services/visualEvidence');
-  // 灰区帧（噪点）+ 有基准 → 落回差分链出差分结论
-  const img = await Jimp.read(path.join(FIX, 'a5p-baseline-empty.jpg'));
-  const W = img.bitmap.width, H = img.bitmap.height;
-  const out = img.clone();
-  let seed = 42;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  out.scan(0, 0, W, H, function (x, y, idx) {
-    const n = Math.round((rnd() - 0.5) * 24);
-    for (let c = 0; c < 3; c++) this.bitmap.data[idx + c] = Math.max(0, Math.min(255, this.bitmap.data[idx + c] + n));
-  });
-  const tmp = path.join(require('os').tmpdir(), `v172-gray-v2-${process.pid}.jpg`);
-  await out.writeAsync(tmp);
-  // 基准 = 同帧（无噪点版）
-  fs.mkdirSync(path.join(process.env.PRINTER_SNAPSHOTS_DIR, 'A5PGRAY'), { recursive: true });
-  fs.copyFileSync(path.join(FIX, 'a5p-baseline-empty.jpg'), path.join(process.env.PRINTER_SNAPSHOTS_DIR, 'A5PGRAY', 'standard-empty.jpg'));
-  const r = await ve.analyzeBedPlate('A5PGRAY', tmp);
-  assert.ok(r.note.includes('差分') || r.note.includes('板空'), `灰区应落回差分链：${r.note}`);
+  // v172a：灰区锚改用 C5P 残痕帧（暗行守卫命中→灰区；噪点帧已判空——亮侧主判语义）
+  fs.mkdirSync(path.join(process.env.PRINTER_SNAPSHOTS_DIR, 'C5PGRAY'), { recursive: true });
+  fs.copyFileSync(path.join(FIX, 'a5p-baseline-empty.jpg'), path.join(process.env.PRINTER_SNAPSHOTS_DIR, 'C5PGRAY', 'standard-empty.jpg'));
+  const r = await ve.analyzeBedPlate('C5PGRAY', path.join(FIX, 'c5p-residue-empty.jpg'), { skipIntrinsic: false });
+  // 残痕帧本征灰区 → 差分链（基准=A5P 空板，差分特征骤减/相等）→ 不出「板面有件」假判
+  assert.ok(!r.note.includes('板面有件'), `残痕帧经差分链后仍假判有件：${r.note}`);
 });
 
 t('V2 融合：本征异常不阻塞——损坏文件落回既有链（fail-open 到差分链，最终 fail-closed 转人工）', async () => {

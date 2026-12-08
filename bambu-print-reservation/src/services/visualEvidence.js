@@ -467,7 +467,9 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   // opts.skipIntrinsic=true 供单测/回放显式跳过（生产链不传）。
   if (!opts || !opts.skipIntrinsic) {
     try {
-      const intrinsic = await require('./visualIntrinsic').analyzeBedIntrinsic(jpegPath);
+      // v172a：printerName 透传本征链——per-printer 行裁剪（C5P gy3-9/H2D gy4-9，
+      // 相机固定背景行剔除；env VISUAL_INTRINSIC_ROWS_<printer> 配置）
+      const intrinsic = await require('./visualIntrinsic').analyzeBedIntrinsic(jpegPath, { printerName });
       if (intrinsic.empty !== null) {
         // 基准超龄旁证提示（aged 只提示不卡闸——本征结论已是主判据）
         const agedTip = base2Aged(printerName)

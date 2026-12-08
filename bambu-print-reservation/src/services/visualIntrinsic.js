@@ -13,18 +13,33 @@
  *     （件=块状强梯度且相邻聚集；板后沿反光=孤立单块）——主判据（结构信号跨光照稳定）
  *   ②色域通道：块 |R-G|+|R-B| 行内中位离群——A5P 系有信号但空板帧送丝管阴影线同样离群
  *     （实测空板 6-11 vs 带件 26-40 重叠，X1C 单色件无信号）→ 只提取不参与判定（记录旁证）
- *   ③亮度通道：块亮度中位行内离群 ±45（高光斑/深色件）——X1C 白件主信号（hotM 35 vs 空板 3-4）
+ *   ③亮度通道：块亮度中位**行内亮侧离群** +45（件受舱灯照射变亮）——v172a 起唯一判有件通道
  *
- * 判定矩阵（v172 实案回放定标，见交付报告数值表）：
- *   occupied：hotE20≥3 或（hotE15≥6 且 adjE≥3）或 hotM≥10
- *   empty：hotE20≤1 且 hotE15≤3 且 hotM≤6
+ * v172a 修订（2026-12-09 凌晨 C5P/H2D 双假阳性实案——件取走后残胶痕/划痕把闸卡死，
+ * 曼波现场确认「板上是空的」推翻视觉结论）：
+ *   病根两条：
+ *   ①M 通道原双向离群（|med-mm|>45）——C5P/H2D 相机视野的 ROI 上部混进舱外背景
+ *     （暗墙/格栅/亮窗），背景对比把暗侧离群块炸到 38-45，全记成「有件」证据；
+ *   ②边缘通道对残痕/划痕天然失明——胶痕磨损的边缘强度与真件同量级（H2D 残痕帧
+ *     E20=43 ≈ 带件帧 41），残件取走后边缘通道永远「有件」。
+ *   修订：
+ *   亮度通道只认**亮侧离群**（残痕是平面痕迹不改变块亮度中位；背景暗块全在暗侧被
+ *     废弃）——回放定标真带件帧 brightM 9-31，空板/残痕帧 brightM 0-4，分离彻底；
+ *   edge 通道从「判有件」降级为「判空旁证」（E20≤2 才允许判空——A5P 系真件 E20≥5
+ *     仍有效；H2D/C5P 残痕帧 E20≥8 全落灰区转基准差分链兜底，不再假判有件）。
+ *
+ * 判定矩阵（v172a 定标，见 test/visual-intrinsic-test.js）：
+ *   occupied：brightM≥8（亮侧亮度离群单判据）
+ *   empty：brightM≤4 且 hotE20≤2 且 hotE15≤6
  *   unsure：其余（灰区——落回 analyzeBedPlateV2 既有基准差分链）
  *
- * 素材回放定标（v161a 方法论，2026-12-08 三机实案帧）：
- *   空板系（A5P 空板/低位/ext/latest×2/暗帧）hotE20≤1、hotE15≤3、hotM≤4
- *   带件系（A5P 带件×2/X1C 白件/C5P/合成亮暗件）hotE20≥5、adjE≥4、hotM≥13
+ * 素材回放定标（v161a 方法论 + v172a 四帧新增：H2D 真带件/H2D 残痕空板/C5P 残痕空板
+ * ×2——C5P 原「带件」帧经曼波现场确认实为残痕空板，重新归档为空板系）：
+ *   空板系（A5P×6/暗帧）brightM≤4、hotE20≤1；残痕系（H2D/C5P）brightM≤4 但 E20≥8 落灰区
+ *   带件系（A5P/X1C×2/H2D）brightM≥9
  *   亮度平移 ±40 空板帧判定不变（相对化设计免疫曝光漂移——A5P 相机整体偏蓝实测同样免疫）
- *   随机噪点 ±12 帧落 unsure（E20=2 边界）——fail-closed 合理
+ *   随机噪点 ±12 帧落 unsure——fail-closed 合理
+ *   合成件帧（整行均匀图案，非真实件形态）落灰区→基准差分链兜底
  *
  * 返回形状对齐既有 verdict：{empty: boolean|null, features, note, cautious, lowBed, confidence}
  *   empty=true 板空 / false 有件 / null 灰区（调用方走既有链）；cautious/lowBed 语义沿用
@@ -95,9 +110,10 @@ async function _extractBlocks(jpegPath) {
 }
 
 /**
- * 本征判定主入口（v172）：床面画面自身可证的空板/有件判定。
+ * 本征判定主入口（v172/v172a）：床面画面自身可证的空板/有件判定。
  * @param {string} jpegPath 当前帧 JPEG 路径
- * @param {object} [opts] 预留（当前无开关——阈值全 env 可调）
+ * @param {object} [opts] {printerName}——v172a 行裁剪用（C5P/H2D 相机固定，ROI 上部
+ *   混进舱外背景，按机型裁掉背景行；不传=全域 0-9）
  * @returns {Promise<{empty:boolean|null, features:object, note:string, cautious:boolean, lowBed:null, confidence:number}>}
  *   empty=true 板空（本征证据：核心区无强梯度无聚集）/ false 板上有件 / null 灰区转既有链
  */
@@ -118,60 +134,83 @@ async function analyzeBedIntrinsic(jpegPath, opts = null) {
       confidence: 0.2,
     };
   }
-  // 核心区（剔除两列机舱结构——A5P 风扇/送丝管恒热会淹没件信号）
-  const core = blocks.filter((b) => b.gx >= CORE_GX_MIN && b.gx <= CORE_GX_MAX);
+  // v172a 行裁剪（per-printer）：相机固定 → ROI 上部背景行位置固定。C5P gy0-2 舱外
+  // 背景（亮窗+暗舱壁）、H2D gy0-3 散热栅格+玻璃门外房间——背景对比会把亮度/暗块
+  // 统计全部污染（本次假阳性事故病根①）。env 可调 VISUAL_INTRINSIC_ROWS_<printer>=min-max
+  // （printerName 非字母数字字符剔除：闪铸C5P→C5P/闪铸A5P→A5P/A1mini→A1MINI）。
+  let gyMin = 0;
+  let gyMax = GY - 1;
+  if (opts && opts.printerName) {
+    const key = 'VISUAL_INTRINSIC_ROWS_' + String(opts.printerName).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const spec = process.env[key];
+    if (spec && /^\d+-\d+$/.test(spec)) {
+      const [a, b] = spec.split('-').map(Number);
+      gyMin = Math.max(0, Math.min(GY - 1, a));
+      gyMax = Math.max(gyMin, Math.min(GY - 1, b));
+    }
+  }
+  // 核心区（剔除两列机舱结构——A5P 风扇/送丝管恒热会淹没件信号）+ 行裁剪
+  const core = blocks.filter((b) => b.gx >= CORE_GX_MIN && b.gx <= CORE_GX_MAX && b.gy >= gyMin && b.gy <= gyMax);
   // ① 梯度通道：绝对块阈值（120 Sobel 梯度密度口径下，空板核心区干净块的 edge≤12，
-  // 件轮廓块 20-46；15/20 两档 + 相邻聚集——空板噪声块孤立散点，件块连片）
+  // 件轮廓块 20-46；15/20 两档——v172a 起只作判空旁证与残痕灰区证据，不再判有件）
   const hotE15 = core.filter((b) => b.edge > Number(process.env.VISUAL_INTRINSIC_EDGE_MED || 15));
   const hotE20 = core.filter((b) => b.edge > Number(process.env.VISUAL_INTRINSIC_EDGE_STRONG || 20));
-  const hotSet = new Set(hotE15.map((b) => b.gx + ',' + b.gy));
-  let adjE = 0;
-  for (const b of hotE15) {
-    if (hotSet.has((b.gx + 1) + ',' + b.gy) || hotSet.has(b.gx + ',' + (b.gy + 1))) adjE++;
-  }
   // ② 色域通道：行内中位离群（只记录不判——A5P 空板送丝管阴影线同样离群，X1C 单色件无信号）
   let hotC = 0;
-  for (let gy = 0; gy < GY; gy++) {
+  for (let gy = gyMin; gy <= gyMax; gy++) {
     const row = core.filter((b) => b.gy === gy);
+    if (!row.length) continue;
     const mc = _medOf(row.map((b) => b.chroma));
     for (const b of row) if (Math.abs(b.chroma - mc) > 25) hotC++;
   }
-  // ③ 亮度通道：行内中位离群 ±45（高光斑/深色件显影；整行光照漂移被行内中位吸收）
+  // ③ 亮度通道：**亮侧**行内中位离群 +45（v172a：暗侧废弃——板面光照梯度天然产生
+  // 行内暗块（前亮后暗渐变），背景暗块与黑件在暗侧物理不可分；件受舱灯照射变亮=
+  // 唯一跨光照稳定的真件信号（回放定标：真带件帧 brightM 9-31，空板/残痕帧 0-4）；
+  // 整行光照漂移仍被行内中位吸收）
   let hotM = 0;
-  for (let gy = 0; gy < GY; gy++) {
+  for (let gy = gyMin; gy <= gyMax; gy++) {
     const row = core.filter((b) => b.gy === gy);
+    if (!row.length) continue;
     const mm = _medOf(row.map((b) => b.med));
-    for (const b of row) if (Math.abs(b.med - mm) > Number(process.env.VISUAL_INTRINSIC_MED_DELTA || 45)) hotM++;
+    for (const b of row) if (b.med - mm > Number(process.env.VISUAL_INTRINSIC_MED_DELTA || 45)) hotM++;
   }
-  // 判定矩阵（回放定标：空板系 E20≤1/E15≤3/M≤4；带件系 E20≥5/adjE≥4/M≥13）
-  const occStrong = Number(process.env.VISUAL_INTRINSIC_OCC_STRONG || 3);
-  const occCluster = Number(process.env.VISUAL_INTRINSIC_OCC_CLUSTER || 6);
-  const occAdj = Number(process.env.VISUAL_INTRINSIC_OCC_ADJ || 3);
-  const occMed = Number(process.env.VISUAL_INTRINSIC_OCC_MED || 10);
-  const empStrong = Number(process.env.VISUAL_INTRINSIC_EMP_STRONG || 1);
-  const empMed15 = Number(process.env.VISUAL_INTRINSIC_EMP_EDGE || 3);
-  const empMed = Number(process.env.VISUAL_INTRINSIC_EMP_MED || 6);
-  const occupiedHit = hotE20.length >= occStrong
-    || (hotE15.length >= occCluster && adjE >= occAdj)
-    || hotM >= occMed;
-  const emptyOk = hotE20.length <= empStrong && hotE15.length <= empMed15 && hotM <= empMed;
+  // v172a 判空守卫：行内暗块占比≥40% 的行存在 → 疑似大暗件/深色件压行——判空拒绝
+  // （深色件在亮侧无信号会被误判空放行=撞板事故；拦下落灰区走基准差分链兜底）。
+  // 回放定标：黑大件合成帧 43-50% 被拦；A5P/X1C/H2D 空板与带件帧峰值 7-36% 不受影响。
+  // 已知盲区留档：黑【中小】件（2-4 块，行占比 14-29%）暗行守卫抓不到且亮侧无信号
+  // ——防线=cautious 二连+有基准差分链（pixelDiff 巨大必拦）+发单验收；绝对亮度门槛
+  // （med<60）在低曝光帧不稳（A5P -40 实测机舱暗结构 3-4 块误命中）故不采用。
+  let darkRowHit = false;
+  for (let gy = gyMin; gy <= gyMax; gy++) {
+    const row = core.filter((b) => b.gy === gy);
+    if (!row.length) continue;
+    const mm = _medOf(row.map((b) => b.med));
+    const darks = row.filter((b) => mm - b.med > Number(process.env.VISUAL_INTRINSIC_MED_DELTA || 45)).length;
+    if (darks / row.length >= Number(process.env.VISUAL_INTRINSIC_DARK_ROW || 0.4)) { darkRowHit = true; break; }
+  }
+  // 判定矩阵（v172a 回放定标：带件系 brightM 9-31；空板系 brightM≤4 且 E20≤2 且 E15≤6
+  // （A5P 系 E20≤1 全过）；残痕系 brightM≤4 但 E20≥6-8→灰区转基准差分链兜底）
+  const occBright = Number(process.env.VISUAL_INTRINSIC_OCC_BRIGHT || 8);
+  const empMed = Number(process.env.VISUAL_INTRINSIC_EMP_MED || 4);
+  const empStrong = Number(process.env.VISUAL_INTRINSIC_EMP_STRONG || 2);
+  const empMed15 = Number(process.env.VISUAL_INTRINSIC_EMP_EDGE || 6);
+  const occupiedHit = hotM >= occBright;
+  const emptyOk = !darkRowHit && hotM <= empMed && hotE20.length <= empStrong && hotE15.length <= empMed15;
   const features = {
-    hotE15: hotE15.length, hotE20: hotE20.length, adjE, hotC, hotM,
+    hotE15: hotE15.length, hotE20: hotE20.length, hotC, hotM,
     hotE15List: hotE15.map((b) => `${b.gx},${b.gy}e${b.edge}`),
-    coreBlocks: core.length,
+    coreBlocks: core.length, gyRange: `${gyMin}-${gyMax}`, darkRowHit,
   };
-  const stats = `本征 E15=${hotE15.length}/E20=${hotE20.length}/adj=${adjE}/亮块=${hotM}/色块=${hotC}`;
+  const stats = `本征 E15=${hotE15.length}/E20=${hotE20.length}/亮块=${hotM}/色块=${hotC}${darkRowHit ? '/暗行守卫命中' : ''}`;
   if (occupiedHit) {
-    const why = hotE20.length >= occStrong ? `强梯度块 ${hotE20.length}≥${occStrong}`
-      : hotM >= occMed ? `亮度离群块 ${hotM}≥${occMed}`
-      : `梯度聚集（E15 ${hotE15.length} 且相邻 ${adjE}）`;
+    const why = `亮度离群块 ${hotM}≥${occBright}`;
     return {
       empty: false,
       features,
       note: `本征判定：板面有件（${why}——${stats}）`,
       cautious: false,
       lowBed: null,
-      confidence: +(0.8 + Math.min(0.15, (hotE20.length + hotM) / 200)).toFixed(2),
+      confidence: +(0.8 + Math.min(0.15, hotM / 150)).toFixed(2),
     };
   }
   if (emptyOk) {
@@ -181,7 +220,7 @@ async function analyzeBedIntrinsic(jpegPath, opts = null) {
     return {
       empty: true,
       features,
-      note: `本征判定：板面干净（核心区无强梯度无聚集——${stats}）`,
+      note: `本征判定：板面干净（核心区无强梯度无聚集无暗件压行——${stats}）`,
       cautious: true,
       lowBed: null,
       confidence: 0.82,
