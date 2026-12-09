@@ -68,6 +68,23 @@ t('残痕空板帧（H2D 划痕/C5P 残胶×2）→ empty:null 灰区（绝不�
   }
 });
 
+t('X1C 舱背景帧（R20261208-009 闸 4.5h 实案，回执已确认板空）→ ROWS=6-9 裁剪后不判有件', async () => {
+  const vi = require('../src/services/visualIntrinsic');
+  // v172d 事故锚：X1C ROI 上部是舱背景（白色打印头+白色背板贴纸面板），全域统计亮块
+  // 27 假判「有件」——取件回执确认后复查链每 30min 误判，闸挂 4.5h 队列卡死。
+  // 行裁剪 gy6-9（只留床面带）后 hotM=3 判空；带件 fixture 定标不误伤（occupied 保持）。
+  process.env.VISUAL_INTRINSIC_ROWS_X1C = '6-9';
+  try {
+    const r = await vi.analyzeBedIntrinsic(path.join(FIX, 'x1c-chamber-empty.jpg'), { printerName: 'X1C' });
+    assert.notStrictEqual(r.empty, false, `X1C 舱背景帧假判有件（009 卡闸复现）：${r.note}`);
+    // 带件帧回归：裁剪后真件仍可判有件（x1c-a5p-live-occupied 白件群 hotM=15）
+    const occ = await vi.analyzeBedIntrinsic(path.join(FIX, 'x1c-a5p-live-occupied.jpg'), { printerName: 'X1C' });
+    assert.strictEqual(occ.empty, false, `X1C 带件帧被裁剪误伤判 ${occ.empty}（${occ.note}）`);
+  } finally {
+    delete process.env.VISUAL_INTRINSIC_ROWS_X1C;
+  }
+});
+
 t('暗大件合成帧 → 绝不判空（empty!==true：判有件或灰区均 fail-closed）', async () => {
   const vi = require('../src/services/visualIntrinsic');
   // v172a：噪点 ±12 不再落灰区（亮块=0 板面真干净，判空+cautious 合理——亮侧主判后
