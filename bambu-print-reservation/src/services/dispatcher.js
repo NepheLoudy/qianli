@@ -1396,7 +1396,7 @@ require('./dispatch/acceptance').installAcceptance(Dispatcher.prototype, {
 // installXxx 原型挂载同 acceptance.js 模式（方法体逐字迁移、this 语义不变、模块级
 // 函数经 helpers 注入、内联 require 相对路径 +1 层）。constructor/_gate 三原子/
 // start 定时器接线/dispatch/dispatchLocked/持久化状态机与全部模块级函数留主文件。
-require('./dispatch/external').installExternal(Dispatcher.prototype, { notifyReviewersDm });
+require('./dispatch/external').installExternal(Dispatcher.prototype, { notifyReviewersDm, notifyUserDm });
 require('./dispatch/settle').installSettle(Dispatcher.prototype, {
   announce,
   storeSafe,

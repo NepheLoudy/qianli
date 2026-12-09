@@ -217,7 +217,7 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   assert.ok(disp.includes('function notifyReviewersDm'), 'notifyReviewersDm 模块级函数必须存在');
   assert.ok(disp.includes('module.exports.notifyReviewersDm'), '必须导出供测试/运维口复用');
-  assert.ok(disp.includes('installExternal(Dispatcher.prototype, { notifyReviewersDm })'), '挂载点必须注入 external 域');
+  assert.ok(disp.includes('installExternal(Dispatcher.prototype, { notifyReviewersDm, notifyUserDm })'), '挂载点必须注入 external 域（v173：notifyUserDm 供 external 闸滞留升级 DM 相关人）');
   const ext = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/external.js'), 'utf8');
   const probeAt = ext.indexOf('FAILED 挂态空转探测命中');
   assert.ok(probeAt > 0, '挂态探测日志锚');

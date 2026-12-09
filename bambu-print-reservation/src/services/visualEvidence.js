@@ -82,6 +82,23 @@ async function compareWithBaseline(printerName, currentJpegPath) {
   if (diffPct <= emptyMax) {
     return { empty: true, diffPct, brightnessShift: +brightnessShift.toFixed(1), note: `差异 ${diffPct}% ≤ 空板阈值 ${emptyMax}%（残影级）` };
   }
+  // v173（P1S R20261210-003 夜间卡闸实案 2026-12-10，曼波裁决「P1S 里什么都没有」）：
+  // **光照态剧变守卫**——brightnessShift（全图均值差）超 ±35 = 两帧不同光照态（开门取件/
+  // 日夜翻转/灯开关），亮度补偿只抗「整体平移」抗不了「局部反差重构」：门开了画面右半被
+  // 舱外光照亮、门关上恢复暗——同块位像素差爆炸但板面本体零变化（实案 pixelDiff 54% 判
+  // 「有件」，实板全空）。此态下像素 fallback 恒不可信：判有件降级灰区（转人工/等下一轮），
+  // 判空照常（空侧证据不受光照剧变污染）。本征判定（无参照）不受此守卫影响。
+  // 阈值 env 可调；实案回放定标：开门取件帧 vs 关门帧 brightnessShift +55.6。
+  const LIGHT_SHIFT_LIMIT = Number(process.env.VISUAL_LIGHT_SHIFT_LIMIT || 35);
+  if (diffPct >= occupiedMin && Math.abs(brightnessShift) > LIGHT_SHIFT_LIMIT) {
+    return {
+      empty: null,
+      diffPct,
+      brightnessShift: +brightnessShift.toFixed(1),
+      lightShiftSuspect: true, // 消费方（acceptance 灰区升级链）可见的光照剧变标记
+      note: `差异 ${diffPct}% ≥ 有件阈值但全图亮度漂移 ${brightnessShift.toFixed(1)} 超光照剧变线 ±${LIGHT_SHIFT_LIMIT}——两帧不同光照态，像素差不可信（v173 光照态剧变守卫），降级灰区转人工/等下一轮`,
+    };
+  }
   if (diffPct >= occupiedMin) {
     return { empty: false, diffPct, brightnessShift: +brightnessShift.toFixed(1), note: `差异 ${diffPct}% ≥ 有件阈值 ${occupiedMin}%（板面被占据）` };
   }

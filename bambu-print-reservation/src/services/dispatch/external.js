@@ -13,9 +13,10 @@
 const path = require('path');
 const printerManager = require('../../printer/manager');
 const plaza = require('../plaza');
+const reservationStore = require('../reservationStore');
 
 function installExternal(proto, helpers = {}) {
-  const { notifyReviewersDm } = helpers;
+  const { notifyReviewersDm, notifyUserDm } = helpers;
   /**
    * v131：机端直打收尾（完成/异常/中断统一入口）——置取件闸（板上件没走系统流程，
    * 防队列单直打撞板）+ 拍板上件基准照（视觉判定数据源）+ 播报。闸由视觉链收尾
@@ -173,6 +174,39 @@ function installExternal(proto, helpers = {}) {
         // 不说没人知道（口径对齐 v159d 失联 DM）。externalBusy 防重复=同次挂态只叫一轮。
         if (typeof notifyReviewersDm === 'function') {
           notifyReviewersDm(`⚠️ ${st.name} 疑似假故障卡住：固件状态冻结在 FAILED 但机端实际空闲（喷嘴 ${nozzle}°C 无加热目标、进度 0）——已自动挂板面保险闸防止误开打。请现场查看机器屏幕报错/断电重启；恢复后队列单自动继续，无需其他操作。`);
+        }
+      }
+      // v173（P1S external-管夹right 夜挂 8h 零触达实案 2026-12-10，曼波裁决「夜间群聊静默不变」）：
+      // external 闸滞留升级补链——sweepReceiptHoldTtl 明确跳过 external-（注释称「独立升级链」
+      // 但本文件从未实现，闸挂了就静默等视觉收尾，夜间 DM 静默期=无人被叫）。补：
+      // 挂置超 2h → plaza 留痕（静默期也可见）+ DM 最近一张系统在册单的相关人
+      // （确认人/申请人——机端直打件大概率是他的；查不到就跳过不猜）。4h 节流重催。
+      // 群播纪律不变（曼波裁决：夜间必须群聊静默）——升级触达走 DM 与 plaza。
+      const extHold = this.receiptHold.get(pid);
+      if (extHold && String(extHold).startsWith('external-') && !['打印中', '准备中', '切片中', '暂停'].includes(status)) {
+        const holdAt = this.receiptHoldAt.get(pid) || now;
+        const holdHours = (now - holdAt) / 3600000;
+        if (holdHours >= Number(process.env.EXTERNAL_HOLD_ESCALATE_HOURS || 2)) {
+          if (!this._externalHoldEscalate) this._externalHoldEscalate = new Map();
+          const last = this._externalHoldEscalate.get(pid) || 0;
+          if (now - last > Number(process.env.EXTERNAL_HOLD_REMIND_MS || 4 * 3600 * 1000)) {
+            this._externalHoldEscalate.set(pid, now);
+            if (this._externalHoldEscalate.size > 400) this._externalHoldEscalate.clear();
+            plaza.append({ event: '直打闸滞留', title: `⏳ ${st.name} 机端直打件取件闸已挂 ${holdHours.toFixed(1)}h 无人确认——板上有件时队列单不开打；取件后点确认或等视觉确认板空` });
+            console.warn(`[分发] ⏳ ${st.name} external 闸滞留升级：${extHold} 挂置 ${holdHours.toFixed(1)}h——DM 相关人叫人（plaza 留痕）`);
+            // 定位触达对象：该机最近一张「已完成」系统单的相关人（直打件多为复刻/机端重打）
+            try {
+              const rec = reservationStore.list()
+                .filter((r0) => (r0.printerName === st.name || r0.assignedPrinter === st.name)
+                  && ['已完成'].includes(String(r0.status || '')))
+                .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
+              const targetId = (rec && rec.receipt && rec.receipt.byId) || (rec && rec.submittedBy) || null;
+              if (targetId && typeof notifyUserDm === 'function') {
+                notifyUserDm(targetId,
+                  `📦 取件提醒：${st.name} 板上有一件机端直打的件已放置 ${holdHours.toFixed(1)}h 无人确认取走${rec ? `（可能是你的单 ${rec.id} 的复刻/直打件）` : ''}——后续排队单在等这块板。请取件后在页面点「确认取件」；板空后系统视觉确认自动放行。`);
+              }
+            } catch { /* 触达定位失败不阻塞巡检 */ }
+          }
         }
       }
     }

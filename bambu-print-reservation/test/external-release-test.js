@@ -369,6 +369,35 @@ async function main() {
     dispatcher.receiptHold.delete(21);
   });
 
+  check('v173 光照态剧变守卫：brightnessShift 超 ±35 时像素 fallback 大差异降级灰区（不出有件）', async () => {
+    // P1S R20261210-003 夜间卡闸实案（曼波裁决「P1S 里什么都没有」）：基准暗帧(62) vs
+    // 亮帧(118)，亮度补偿只抗整体平移、抗不了局部反差重构——54.17% 假有件把闸挂一夜。
+    const ve2 = require('../src/services/visualEvidence');
+    const Jimp173 = require('jimp');
+    // 有基准 + 大差异 + 大亮度漂移 → 守卫必须降级灰区
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v173-'));
+    fs.mkdirSync(path.join(tmpDir, 'TEST-LSG'), { recursive: true });
+    // 暗基准
+    // 暗基准带亮块（40 背景 / 220 白块）vs 亮帧（140 背景 / 250 白块）：反差重构→大 diff+大 shift
+    const mk173 = async (bgGray, partGray, file) => {
+      const img = new Jimp173(640, 480, (bgGray << 16) | (bgGray << 8) | bgGray);
+      for (let y = 300; y < 460; y++) for (let x = 200; x < 440; x++) img.setPixelColor((partGray << 16) | (partGray << 8) | partGray, x, y);
+      await img.quality(90).writeAsync(file);
+    };
+    await mk173(40, 220, path.join(tmpDir, 'TEST-LSG', 'standard-empty.jpg'));
+    await mk173(140, 250, path.join(tmpDir, 'bright-cur.jpg'));
+    const oldDir = process.env.PRINTER_SNAPSHOTS_DIR;
+    process.env.PRINTER_SNAPSHOTS_DIR = tmpDir;
+    try {
+      const r = await ve2.compareWithBaseline('TEST-LSG', path.join(tmpDir, 'bright-cur.jpg'));
+      assert.notStrictEqual(r.empty, false, '光照剧变下大差异不得判有件（P1S 夜卡复现）');
+      assert.strictEqual(r.lightShiftSuspect, true, '守卫命中必须带 lightShiftSuspect 标记');
+    } finally {
+      if (oldDir === undefined) delete process.env.PRINTER_SNAPSHOTS_DIR; else process.env.PRINTER_SNAPSHOTS_DIR = oldDir;
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 清理失败不阻塞 */ }
+    }
+  });
+
   check('灰区 → 闸保持转人工', async () => {
     dispatcher.receiptHold.set(21, 'external-testd');
     verdictStub = async () => ({ empty: null, features: {}, note: '灰区（stub）' });
