@@ -214,6 +214,23 @@ async function analyzeBedIntrinsic(jpegPath, opts = null) {
     };
   }
   if (emptyOk) {
+    // v172c（P1S 实案 2026-12-09 曼波裁决「板面绝对干净不可能有白块」）：per-printer
+    // 判空信任开关——VISUAL_INTRINSIC_EMPTY_TRUST_<printer>=0 的机器本征判空降级灰区
+    // （转基准差分链）。适用：暗板+暗件机型（P1S 低机位+PEI 深板+PETG-CF 黑件）——
+    // 亮侧判据抓不到暗件，本征「无亮块」≠「无件」，判空必须走差分（黑件 pixelDiff 巨大必拦）。
+    // 有件判定不受影响（亮块≥8 只在真亮件时触发，误判有件=卡闸 fail-closed 安全侧）。
+    const trustKey = 'VISUAL_INTRINSIC_EMPTY_TRUST_' + String(opts && opts.printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const emptyTrusted = Number(process.env[trustKey] ?? 1) !== 0;
+    if (!emptyTrusted) {
+      return {
+        empty: null,
+        features,
+        note: `本征灰区（${stats}——该机判空不信任本征（暗板暗件机型），转基准差分链）`,
+        cautious: false,
+        lowBed: null,
+        confidence: 0.3,
+      };
+    }
     // cautious=true：本征判空走既有「二连确认」防线（自动轮询天然做二连，单帧不直摘）
     // ——v133「无基准不放行」安全底线在本征范式下的等价物：证据明确但首次落地，
     // 消费方（acceptance）对 cautious 判空要求复核，不降低闸门安全性。
