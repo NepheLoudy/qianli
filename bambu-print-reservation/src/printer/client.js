@@ -815,7 +815,12 @@ class PrinterClient {
     }
     if (!this.client || !this.connected) throw new Error('打印机未连接');
     const sequenceId = ++this.projectSeq;
-    return this._sendChecked({ print: { sequence_id: sequenceId, command: 'speed', param: n } }, sequenceId);
+    // v172g（P1S 实案 2026-12-10：「已下发」200 但 spd_lvl/spd_mag 纹丝不动，对照实验
+    // chamber 灯 off/on 双向生效=命令通道活性正常）——命令名错了：拓竹 LAN 协议的速度
+    // 命令是 `print_speed`（param 为字符串 "1"~"4"），`speed` 不是有效命令名，机端
+    // 不报错直接吞（sendCommand 等的 sequence 回执是 MQTT 网关层受理，非固件执行确认）。
+    // 协议依据：bambu-controller PROTOCOL.md（decompile 口）+ Bambu 官方论坛速度控制帖。
+    return this._sendChecked({ print: { sequence_id: sequenceId, command: 'print_speed', param: String(n) } }, sequenceId);
   }
 
   /** 风扇速度：kind = PART(模型扇 P1) / AUX(辅助扇 P2) / CHAMBER(腔室扇 P3)，0-255 */
