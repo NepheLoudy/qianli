@@ -60,7 +60,18 @@ function installMatching(proto, helpers = {}) {
         // 队首匹配不到：不阻塞后续任务，看看后面的任务有没有能匹配的
         const alternate = this.findAnyMatch(available);
         if (!alternate) {
-          this.notifyMaterialMissing();
+          // v172e（R20261209-006 实案）：阻塞归因——持闸/忙机阻塞不是缺料，报「缺料等待」
+          // 会误导运维去补料（实案 X1C AMS 三槽全 PETG，日志却每 10min 喊缺 PETG）。
+          // 归因优先级：持闸候补（holdEntry 命中即上面刚触发过验收）> 忙机排队 > 缺料。
+          if (holdEntry) {
+            const now = Date.now();
+            if (!this._lastHoldBlockedLog || now - this._lastHoldBlockedLog > 10 * 60 * 1000) {
+              this._lastHoldBlockedLog = now;
+              console.log(`[分发] ${this.queue.length} 个任务等待机道释放（${holdEntry[1]} 持闸验收中）——非缺料，闸摘后自动开打`);
+            }
+          } else {
+            this.notifyMaterialMissing();
+          }
           break;
         }
         await this.dispatch(alternate.task, alternate.printer);
