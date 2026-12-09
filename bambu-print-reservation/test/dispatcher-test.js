@@ -245,6 +245,12 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   assert.ok(!sweepSeg.includes('await this.manualDispatch(recordId, printerName)'), 'v170r：弹窗恢复直发必须绝迹');
   assert.ok(sweepSeg.includes('_gateSet(pid, `recover-${recordId}`)'), '恢复挂 recover- 闸（验收把守）');
   assert.ok(sweepSeg.includes('this._acceptanceOnDispatch(pid, recordId)'), '恢复直触视觉验收');
+  // v172f（曼波裁决 2026-12-09「不应该通知的是提交人吗不该通知我的」）：弹窗点名 DM 改发
+  // 申请人——机器在提交人责任链上，reviewer 不被无关单打扰；RST 分支不再出现 reviewer DM
+  const rstAt = disp.indexOf('task._rstDialogBlock = true');
+  const rstSeg = disp.slice(rstAt, disp.indexOf('}', rstAt) + 1);
+  assert.ok(rstSeg.includes('notifyApplicantDm(task.recordId'), 'v172f：弹窗点名必须 DM 申请人');
+  assert.ok(!rstSeg.includes('notifyReviewersDm('), 'v172f：弹窗点名不得再 DM reviewer');
 });
 
 check('v170s 静态锚：rstDialog 判定必须前置到 givenUp.set 之前（008 实案 TDZ 炸弹——v170q 把 const rstDialog 放 DM 后，先用后声明 ReferenceError 炸掉标记+点名+plaza，任务进放弃池永远无标记轮询不认）', () => {

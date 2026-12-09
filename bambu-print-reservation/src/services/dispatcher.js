@@ -1288,15 +1288,17 @@ class Dispatcher {
         // v170i（曼波 A5P 弹窗实验实案 12-07：完成弹窗「确认/再次打印」页挡 /uploadGcode——
         // 固件对上传请求直接 RST（小 control 请求照常应答），setClearPlatform 对弹窗 ACK
         // 空转已实锤（回执 Success 弹窗不动）——远程清不掉，必须人工点「确认」。
-        // RST 指纹+闪铸机 → 点名 DM 管理员：弹窗请点确认（勿点再次打印=重打），清了
-        // 运维台恢复放弃池任务。放弃卡只有申请人 DM+群播，管理员此前不被点名。
+        // v172f（曼波裁决 2026-12-09「不应该通知的是提交人吗不该通知我的」）：弹窗点名
+        // 改 DM **申请人**——机器就在提交人自己手上/实验室，取件点确认本来就是申请人
+        // 与取件人的责任链；reviewer 不再被无关单据打扰。申请人未绑定 openId 时
+        // notifyApplicantDm 静默跳过（plaza 留痕兜底可见）。
         // v170k：打 _rstDialogBlock 标记——sweepGivenUpDialogRecovery 轮询据此在弹窗
         // 被点掉（机端 FINISH→IDLE）后自动恢复分发，不等运维台
         // v170q（曼波 2026-12-08 裁决，014 实案凌晨 04:55 群里炸「打印异常」卡）：闪铸
         // terminated=上一单件未取走/完成弹窗没点挡住上传——**是「等取件」不是机器故障**
         // （断网类失败是 timeout 形态，不会报 terminated）：①跳过群播失败卡（「请检查
         // 打印机（断料/堵头/平台）」文案对等取件场景全是误导）；②plaza 落事件流替代
-        // （观察台可见，不进群）；DM 两路保留（申请人终局 DM+reviewer 弹窗点名）。
+        // （观察台可见，不进群）；DM 两路保留（申请人终局 DM+申请人弹窗点名）。
         // （v170s：rstDialog 判定已前置到终局分支开头——此处原声明是 TDZ 炸点，已删）
         if (rstDialog) {
           task._rstDialogBlock = true;
@@ -1304,7 +1306,7 @@ class Dispatcher {
           // 轮询按 assignedPrinter||printer 反查机端状态，两空则 continue 空转。
           // 写回最后失败机名，轮询恢复路径对自动单同样成立。
           if (!task.assignedPrinter) task.assignedPrinter = printer.name;
-          notifyReviewersDm(`🔧 ${printer.name} 屏幕疑似停在「打印完成」弹窗页挡住了文件上传（上传请求被机端重置）——请到机器旁点弹窗上的「**确认**」（⚠️ 勿点「再次打印」，会重打上一单）。点掉后系统会在下一轮巡检自动恢复任务 ${task.recordId}（约 10 分钟内）；急可在运维台放弃池直接恢复。`);
+          require('./reservation').notifyApplicantDm(task.recordId, `🔧 你的打印单被 ${printer.name} 屏幕的「打印完成」弹窗挡住了上传（上一单的件取走后请点弹窗上的「**确认**」）——⚠️ 勿点「再次打印」，会重打上一单。点掉后系统会在下一轮巡检自动恢复你的任务（约 10 分钟内），无需任何操作。`);
         }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复
