@@ -140,17 +140,30 @@ async function analyzeBedIntrinsic(jpegPath, opts = null) {
   // （printerName 非字母数字字符剔除：闪铸C5P→C5P/闪铸A5P→A5P/A1mini→A1MINI）。
   let gyMin = 0;
   let gyMax = GY - 1;
+  let gxMin = CORE_GX_MIN;
+  let gxMax = CORE_GX_MAX;
   if (opts && opts.printerName) {
-    const key = 'VISUAL_INTRINSIC_ROWS_' + String(opts.printerName).toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const spec = process.env[key];
-    if (spec && /^\d+-\d+$/.test(spec)) {
-      const [a, b] = spec.split('-').map(Number);
+    const pkey = String(opts.printerName).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const rowsSpec = process.env['VISUAL_INTRINSIC_ROWS_' + pkey];
+    if (rowsSpec && /^\d+-\d+$/.test(rowsSpec)) {
+      const [a, b] = rowsSpec.split('-').map(Number);
       gyMin = Math.max(0, Math.min(GY - 1, a));
       gyMax = Math.max(gyMin, Math.min(GY - 1, b));
     }
+    // v174（X1C R20261210-008 卡 20h 实案 2026-12-11）：per-printer 列裁剪——X1C 相机
+    // 视野右侧 gx14-17 是背板贴纸反光带（静态亮区，帧间像素差 0.2-0.8% 实锤），行内
+    // 中位+45 亮侧离群恒 9-10 块把空板误判「有件」（08:04~15:00 五帧同位亮区）。
+    // 列裁剪 4-13：空板 hotM 9→0 判空；真带件（回放 hot 全在 gx4-9 左列）不受影响。
+    // 真件落右列的残余风险由差分链兜底（本征灰区/判空转差分既有防线）。
+    const colsSpec = process.env['VISUAL_INTRINSIC_COLS_' + pkey];
+    if (colsSpec && /^\d+-\d+$/.test(colsSpec)) {
+      const [a, b] = colsSpec.split('-').map(Number);
+      gxMin = Math.max(CORE_GX_MIN, Math.min(GX - 1, a));
+      gxMax = Math.min(CORE_GX_MAX, Math.max(gxMin, Math.min(GX - 1, b)));
+    }
   }
-  // 核心区（剔除两列机舱结构——A5P 风扇/送丝管恒热会淹没件信号）+ 行裁剪
-  const core = blocks.filter((b) => b.gx >= CORE_GX_MIN && b.gx <= CORE_GX_MAX && b.gy >= gyMin && b.gy <= gyMax);
+  // 核心区（剔除两列机舱结构——A5P 风扇/送丝管恒热会淹没件信号）+ 行/列裁剪
+  const core = blocks.filter((b) => b.gx >= gxMin && b.gx <= gxMax && b.gy >= gyMin && b.gy <= gyMax);
   // ① 梯度通道：绝对块阈值（120 Sobel 梯度密度口径下，空板核心区干净块的 edge≤12，
   // 件轮廓块 20-46；15/20 两档——v172a 起只作判空旁证与残痕灰区证据，不再判有件）
   const hotE15 = core.filter((b) => b.edge > Number(process.env.VISUAL_INTRINSIC_EDGE_MED || 15));

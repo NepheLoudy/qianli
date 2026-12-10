@@ -85,6 +85,25 @@ t('X1C 舱背景帧（R20261208-009 闸 4.5h 实案，回执已确认板空）�
   }
 });
 
+t('X1C 背板反光带帧（R20261210-008 卡 20h 实案）→ COLS=4-13 列裁剪后不判有件', async () => {
+  const vi = require('../src/services/visualIntrinsic');
+  // v174 事故锚：X1C 视野右侧 gx14-17=背板贴纸反光带（静态亮区，五帧同位 hotM 9-10），
+  // 空板被误判「有件」卡 008 20h——08:04~15:00 帧间像素差 0.2-0.8% 实锤板上无物。
+  // 列裁剪 4-13：空板 hotM 9→0 判空；真带件（hot 全在 gx4-9 左列，回放实锤）不受影响。
+  process.env.VISUAL_INTRINSIC_ROWS_X1C = '6-9';
+  process.env.VISUAL_INTRINSIC_COLS_X1C = '4-13';
+  try {
+    const r = await vi.analyzeBedIntrinsic(path.join(FIX, 'x1c-backglow-empty.jpg'), { printerName: 'X1C' });
+    assert.notStrictEqual(r.empty, false, `X1C 背板反光带帧假判有件（008 卡 20h 复现）：${r.note}`);
+    assert.strictEqual(r.empty, true, `列裁剪后应判空：${r.note}`);
+    const occ = await vi.analyzeBedIntrinsic(path.join(FIX, 'x1c-a5p-live-occupied.jpg'), { printerName: 'X1C' });
+    assert.strictEqual(occ.empty, false, `X1C 带件帧被列裁剪误伤判 ${occ.empty}（${occ.note}）`);
+  } finally {
+    delete process.env.VISUAL_INTRINSIC_ROWS_X1C;
+    delete process.env.VISUAL_INTRINSIC_COLS_X1C;
+  }
+});
+
 t('暗大件合成帧 → 绝不判空（empty!==true：判有件或灰区均 fail-closed）', async () => {
   const vi = require('../src/services/visualIntrinsic');
   // v172a：噪点 ±12 不再落灰区（亮块=0 板面真干净，判空+cautious 合理——亮侧主判后
