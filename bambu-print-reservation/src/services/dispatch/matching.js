@@ -50,7 +50,13 @@ function installMatching(proto, helpers = {}) {
         const holdEntry = [...this.receiptHold.entries()]
           .find(([hpid, hrid]) => {
             const hst = printerManager.getApiStates().find((x) => String(x.id) === String(hpid));
-            return hst && ['空闲', '已完成'].includes(String(hst.status || ''))
+            // v174b（X1C 008 卡 20h 实案续）：FAILED 残留态持闸（人因取消后固件不回
+            // IDLE，canDispatchResidueFailed 温度证据空闲）也算「可收尾持闸」——
+            // 否则闸挂着但机器显示故障，holdEntry 不命中走缺料分支误报
+            // 「缺 PETG×#161616」（AMS 2 就是该色实锤）。与 matchPrinter candidates
+            // 的 ['空闲','已完成']||canDispatchResidueFailed 口径对齐。
+            return hst && (['空闲', '已完成'].includes(String(hst.status || ''))
+              || printerManager.canDispatchResidueFailed(hst))
               && !String(hrid).startsWith('manual-');
           });
         if (holdEntry) {
