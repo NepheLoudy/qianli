@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v177**（2026-12-11，纯 SFTP 部署，锚点 18a6435：②③待续批次全推全做——列表三档过滤+搜索/页内取件码（本人∨reviewer 口径）/E-5 单据详情深链弹层（?id=）/数据看板页 dashboard.html（KPI/趋势/排队分布/失败/材料/机队+台账端点）。测试 77 套全绿。同批补链：DEVLOG 头部指针 v170→v177+v171~v176 五版条目补齐（git log 反查锚点））。上一版 v176（2026-12-11，架构拆分批：acceptance 二拆 visual-chain.js 1870→1101+index.html 前端四模块 2361→357+测试锚适配 8 套，锚点 0e82c9c~b5e27e2）。上一版 v175（2026-12-10，失败原因带真码+E00xx fallback，锚点 55f2d05）。v171~v174（视觉本征判定范式切换/光照守卫/X1C 行列裁剪）条目链见文末各版条目。
+当前最新：**v178**（2026-12-11，纯 SFTP，锚点 d2b14b2：全量审查修复批——四工位并行审查（分发视觉闸/前端/服务路由/打印机协议）P0×14 全修+P1×17：验收链去重键死锁第七代收尾/nudge 作用域炸弹/ffmpeg kull 笔误进程泄漏/闪铸 body 无界挂死/process-rules 匿名裸奔（未登录 401 实锤）/:id 详情裁剪/HMS 双字段/heating 中间态/FTPS 互斥/dialog×12+运行时冒烟测试落地。79 套 EXIT=0 已部署线上验证。死端点退役裁决项留曼波拍板）。上一版 v177（2026-12-11，②③批次 UI 全档+数据看板页，锚点 18a6435）。上一版 v176（2026-12-11，架构拆分批，锚点 0e82c9c~b5e27e2）。v171~v175 条目链见文末。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2453,7 +2453,7 @@
 - 已部署（health 200 + 代码落位验证 + error log 干净 + uptime 稳定）。
 
 
-## v178 · 2026-12-11 · 纯 SFTP（锚点待归档） · fix
+## v178 · 2026-12-11 · 纯 SFTP（锚点 d2b14b2） · fix
 **全量审查修复批（曼波令「全量审查项目及实现，很多地方不稳定」）——四工位并行审查（分发视觉闸/前端/服务路由/打印机协议），P0×14 全修+P1×17+dialog×12+运行时冒烟测试落地**
 - **P0×14**：①[闸]发单验收 camFail/判定失败/有件三分支不清 lastAcceptFor——同单验收永久锁死+camFail 升级 DM 链不可达（v163 死锁族第七代实锤），清键+5min 重验节流锚；②[前端]nudgeHolder try 内 const/finally 引用=每次点击必炸 ReferenceError（v163 起生产带伤），提声明；③[协议]ffmpeg kill('kull') 笔误（ERR_UNKNOWN_SIGNAL 被空 catch 吞）——快照超时每次泄漏一个进程，SIGKILL+taskkill 整树；④[协议]闪铸 rawFetch timer 在 finally 早清——body 读取无界，半死固件可无限挂死分发链，signal 作用域覆盖 body；⑤[鉴权]requireUser({role:'reviewer'}) 对象形态=reviewer 全 403 死给 admin（复现「需要 [object Object]」），改字符串形态；⑥[鉴权]GET /api/print/process-rules 无鉴权裸奔（线上 200 实锤匿名拉规则库+绝对路径），挂 requireUser；⑦[信息保真]:id 详情端点不过 slim——任意成员可见 filePath/storedPath 服务器路径，slimReservationDetail 裁剪（保留全量轨迹/参数供 E-5 弹层）；⑧[信息保真]/api/training/samples 裸样本直出 storedPath，列表投影剥离；⑨~⑭[C 域死端点群]PUT /:id 危险旁路、status/* 三件套、training 五端点零消费——**退役/收紧裁决项留曼波拍板（未动代码）**。
 - **P1×17 亮点**：[闸]_gateSet 覆盖闸补清旧 rid 取件码（v145 迟到回码防线后半）；[闸]dequeue 取消在打单挂残件闸（v146 三态闭环对齐，防撞板）；[闸]externalBusy 事件丢失自愈 _healExternalBusy（finish/idle 双丢=机器永久不可见）；[闸]external 闸滞留升级+自愈覆盖非自动机（闪铸全系原零触达，_escalateExternalHold 方法化）；[协议]HMS attr+code 双字段直接 describeHms 精确查询（0300-8015 断料形态不再播「HMS 未知」）+describeHmsDecimal 0200 强拼 fallback 白名单化（03xx 码不再误归 AMS 段——phase 重排决策跟着错）；[协议]闪铸 heating→PREPARE（预热窗不再「空闲可派单」双派对抗；busy 保留 IDLE 记档待真机标定）；[协议]FTPS 串行互斥队列 _ftpsQueueTail（SD 清单与分发上传并发=先完成方关掉对方正在用的连接）；[前端]深链登录回补/loadPrinters+loadGivenUp 错误兜底（放弃池死标残留）/列表 15s 独立节拍（文案失真=「不稳定体感最大单点」）/dashboard init 退避重试+startPolling/dialog close→remove×12 处/「展开全部轨迹」假展开修复（截断单改走详情弹层）。
