@@ -439,7 +439,7 @@ async function main() {
   // ============ 源码锚（接线/收口防漂移） ============
   console.log('\n— 源码锚（接线收口钉死） —');
   const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf8');
-  const accSrc = read('../src/services/dispatch/acceptance.js');
+  const accSrc = read('../src/services/dispatch/acceptance.js') + read('../src/services/dispatch/visual-chain.js'); // v176 二拆：视觉链方法允许在新域文件
   const veSrc = read('../src/services/visualEvidence.js');
   const dispSrc = read('../src/services/dispatcher.js');
   const printersSrc = read('../src/routes/printers.js');

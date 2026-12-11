@@ -11,6 +11,7 @@
  * 切分线：_snapWithLight 起、_recheckWithLift 止（v163 蓝图钉死），sweepVisualPending 同域
  * 顺迁（消费的 pending 记录全由本域方法产生——域内闭环）。
  */
+const fs = require('fs');
 const printerManager = require('../../printer/manager');
 const plaza = require('../plaza');
 const reservationStore = require('../reservationStore');
