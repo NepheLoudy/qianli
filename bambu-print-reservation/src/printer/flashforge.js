@@ -35,7 +35,12 @@ const STATUS_MAP = {
   // PRINTING→IDLE 的 'idle' jobEvent（既有幽灵收尾=失败重排通道），语义正好
   ready: 'IDLE',
   busy: 'IDLE',
-  heating: 'IDLE',
+  // v178 P1（审查工位D P1-2）：heating 原→IDLE=「空闲可派单」——startFile 后固件预热
+  // 窗口机器显示空闲，分发若在此缝隙再选中同机=双派对抗。改 PREPARE（准备中）：
+  // getAvailablePrinters 只认 空闲/已完成 → 预热窗不可派单；显示语义 ST 色表已有
+  // 「准备中」。busy 保留 IDLE（取消链 canceling→busy→IDLE 与完成弹窗链经过它，
+  // 动它有打断收尾链风险，待真机标定 busy 全形态后另行迭代——记档）
+  heating: 'PREPARE',
   canceling: 'IDLE',
   cancel: 'IDLE',
   calibrate_doing: 'IDLE',
@@ -159,10 +164,10 @@ class FlashforgeClient {
         console.error(`[闪铸] ${this.config.name} 轮询失败:`, err.message);
       }
       // v129：半死指纹透传——err.message 带 terminated 时标记服务半死（分发层熔断识别）
+      // v178 P1 修复（审查工位D P1-5）：普通 timeout/网络错误不再清位——半死机 8080 RST
+      // 与超时交替出现时徽标抖动失真（复位只在轮询成功处，157 行）
       if (String(err.message || '').includes('terminated')) {
         this.serviceHalfDead = true;
-      } else {
-        this.serviceHalfDead = false;
       }
       // v129 健康告警（曼波令架构修复）：连续 5 次轮询失败 → plaza 播报一次（仅恰好在第 5 次触发，无周期重报；2026-11-25 审查批订正注释与实现一致）
       if (this.consecutiveErrors === 5) {
@@ -649,18 +654,23 @@ class FlashforgeClient {
 
   async rawFetch(pathname, options = {}, timeoutMs = HTTP_TIMEOUT_MS) {
     const controller = new AbortController();
+    // v178 P0 修复（审查工位D P0-2）：timer 原在 finally（fetch resolve=响应头到）即清——
+    // 调用方随后的 res.text() 读 body 完全无超时，半死固件滴流响应体可无限挂死
+    // postJson/uploadBuffer/_waitForDetailReflect/stopPrint 确认轮询（A5P 8080 半死实案族）。
+    // 改为成功路径**不清** timer：signal 作用域覆盖 body 读取，超时 abort 令 text() 抛
+    // TimeoutError；对已完成请求的 abort 是 no-op，timer 到期自行回收（每请求最多挂一个）。
+    // 失败路径立即清（请求没成，别拖到到期）。
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(this.base + pathname, { ...options, signal: controller.signal });
     } catch (err) {
+      clearTimeout(timer);
       // v129：terminated = 服务端中途断开（8080 半死 RST 指纹，区别于超时 abort 的
       // 「TimeoutError」）——透传给分发层做首轮熔断判定
       if (String(err.message || '') === 'terminated') {
         this.serviceHalfDead = true;
       }
       throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

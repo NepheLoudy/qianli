@@ -20,7 +20,7 @@ const reservationStore = require('../services/reservationStore');
 const processRules = require('../services/processRules');
 const printerManager = require('../printer/manager');
 const {
-  getSliceLayers, slimReservation, assertCanManage,
+  getSliceLayers, slimReservation, slimReservationDetail, assertCanManage,
   handleAutoDispatchFailure, buildMeshPreview, upload,
 } = require('./shared');
 
@@ -611,7 +611,9 @@ router.get('/:id', requireUser(), async (req, res) => {
     if (!reservation) {
       return res.status(404).json({ error: '预约记录不存在' });
     }
-    res.json(withPickupCodes([reservation], req)[0]);
+    // v178 P1：详情版裁剪（slimReservationDetail）——剥 filePath/storedPath/modelFeatures/
+    // spatial 服务器侧字段，保留全量轨迹与完整参数（E-5 弹层/审批复核消费）
+    res.json(withPickupCodes([slimReservationDetail(reservation)], req)[0]);
   } catch (err) {
     console.error('获取预约失败:', err);
     res.status(500).json({ error: err.message });

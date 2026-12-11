@@ -81,7 +81,9 @@ router.get('/colors', (req, res) => {
 
 // ---------- 工艺映射规则库窗口（体系第二层：标签 → 切片参数） ----------
 // 读窗口：基线参数/白名单/规则集全景（含版本，进切片产物缓存 key）
-router.get('/process-rules', (req, res) => {
+// v178 P0 修复：原无鉴权——匿名可拉 rulesFile 绝对路径+规则库全景（审查线上 200 实锤；
+// 同组 /policy v62 已挂 requireUser，此端点漏网）
+router.get('/process-rules', requireUser(), (req, res) => {
   res.json(require('../services/processRules').getRulesSnapshot());
 });
 // 写窗口（管理端点，X-API-Token 鉴权）：热改规则，内存即时生效并写回规则文件

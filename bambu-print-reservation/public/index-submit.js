@@ -907,6 +907,7 @@ function verifySourceNames(sources, sliceName) {
 /** 对不上确认框：交错了重新选 / 确认就是对上继续 */
 function confirmSourceMismatch(mismatches, sliceName, onKeep, onRetry) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   const rows = mismatches.map((f) => `<li>${esc(f.name)}</li>`).join('');
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">⚠️ 源文件与切片名称对不上——是不是提交错了？</h3>
     <div class="detail" style="margin-bottom:8px">切片文件：<b>${esc(sliceName)}</b><br>对不上的源文件：<ul style="margin:4px 0;padding-left:18px">${rows}</ul>
@@ -928,6 +929,7 @@ function confirmSourceMismatch(mismatches, sliceName, onKeep, onRetry) {
  */
 function askSourceFileThenSubmit(file) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   // v108 文案重排（曼波 2026-11-14「提交链路有大问题」实案复盘）：原问句弹窗的
   // 「没有，直接提交」按钮被当成确认提交的继续按钮顺路点掉——上线以来 0 单配对成功
   // （全库 sourceFile=null、uploads 零新 STEP）。主次颠倒修正：选源文件=主按钮（推荐），

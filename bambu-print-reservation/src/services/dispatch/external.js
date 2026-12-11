@@ -116,11 +116,33 @@ function installExternal(proto, helpers = {}) {
    *   （fail-safe：板上若有残留由取件确认/视觉判定收尾）+ 播报。空转标记记入
    *   externalBusy 防止闸摘后重复置闸。
    */
+  // v178 P1（审查工位A P1-4）：externalBusy 事件丢失自愈（自动/非自动机两路径共用）——
+  // finish 与 idle 双事件都丢（断线重连窗口）时登记永不清：机端已空闲但 matchPrinter
+  // 排除该机直到服务重启。登记在册+机端空闲/已完成（状态新鲜）超 1 分钟 → 按中断收尾
+  // 置 external 闸 fail-safe（与 idle 事件分支同语义：残件走验收链，清板后自动放行）
+  proto._healExternalBusy = function (st, pid, status, now) {
+    const busy = this.externalBusy.get(pid);
+    if (!busy || (busy.event !== 'start' && busy.event !== 'reconciled')) return false;
+    if (!['空闲', '已完成'].includes(status) || st.stateStale) return false;
+    if (now - busy.at <= 60 * 1000) return false;
+    this._settleExternal({ id: pid, name: st.name, brand: st.brand }, busy, '中断收尾（finish/idle 双事件丢失，对账自愈）');
+    console.warn(`[分发] 🔁 ${st.name} 直打登记无人收尾（机端已空闲>1min）——对账兜底置闸`);
+    return true;
+  };
+
   proto._sweepExternal = function (now = Date.now()) {
     for (const st of printerManager.getApiStates()) {
-      if (!st.autoDispatch) continue;
       const pid = Number(st.id);
       const status = String(st.status || '');
+      // v178 P1（审查工位A P1-5）：非自动机型（闪铸全系=人工机型）原整段跳过——
+      // external 闸滞留升级（v173）与直打登记自愈全不覆盖，闪铸直打件（A5P「再次打印」
+      // 实案高频源）挂闸后静默等收尾。非自动机保留「触达/自愈」性质语义（升级叫人+
+      // 事件丢失自愈），仍跳过自动分发补登记与过时闸清理（人工机型少自动干预）
+      if (!st.autoDispatch) {
+        this._escalateExternalHold(st, pid, status, now);
+        this._healExternalBusy(st, pid, status, now);
+        continue;
+      }
       const failedStuck = status === '故障' && String(st.gcodeState || '').toUpperCase() === 'FAILED' && !st.stateStale;
       // v131b（核查 P1）：failed-stuck 标记的状态出口——机端恢复健康（断电重启/人工清错，
       // 状态不再 FAILED 粘滞）→ 洗标记让机器重新对选机可见（否则 matchPrinter 永久排除，
@@ -151,6 +173,7 @@ function installExternal(proto, helpers = {}) {
         }
         continue;
       }
+      this._healExternalBusy(st, pid, status, now); // v178 P1：事件丢失自愈（方法化供非自动机路径共用）
       if (!failedStuck || this.externalBusy.get(pid)?.event === 'failed-stuck') continue;
       const raw = (st.rawState && st.rawState.raw && st.rawState.raw.print) || {};
       const nozzle = Number(raw.nozzle_temper) || 0;
@@ -178,38 +201,42 @@ function installExternal(proto, helpers = {}) {
       }
       // v173（P1S external-管夹right 夜挂 8h 零触达实案 2026-12-10，曼波裁决「夜间群聊静默不变」）：
       // external 闸滞留升级补链——sweepReceiptHoldTtl 明确跳过 external-（注释称「独立升级链」
-      // 但本文件从未实现，闸挂了就静默等视觉收尾，夜间 DM 静默期=无人被叫）。补：
-      // 挂置超 2h → plaza 留痕（静默期也可见）+ DM 最近一张系统在册单的相关人
-      // （确认人/申请人——机端直打件大概率是他的；查不到就跳过不猜）。4h 节流重催。
-      // 群播纪律不变（曼波裁决：夜间必须群聊静默）——升级触达走 DM 与 plaza。
-      const extHold = this.receiptHold.get(pid);
-      if (extHold && String(extHold).startsWith('external-') && !['打印中', '准备中', '切片中', '暂停'].includes(status)) {
-        const holdAt = this.receiptHoldAt.get(pid) || now;
-        const holdHours = (now - holdAt) / 3600000;
-        if (holdHours >= Number(process.env.EXTERNAL_HOLD_ESCALATE_HOURS || 2)) {
-          if (!this._externalHoldEscalate) this._externalHoldEscalate = new Map();
-          const last = this._externalHoldEscalate.get(pid) || 0;
-          if (now - last > Number(process.env.EXTERNAL_HOLD_REMIND_MS || 4 * 3600 * 1000)) {
-            this._externalHoldEscalate.set(pid, now);
-            if (this._externalHoldEscalate.size > 400) this._externalHoldEscalate.clear();
-            plaza.append({ event: '直打闸滞留', title: `⏳ ${st.name} 机端直打件取件闸已挂 ${holdHours.toFixed(1)}h 无人确认——板上有件时队列单不开打；取件后点确认或等视觉确认板空` });
-            console.warn(`[分发] ⏳ ${st.name} external 闸滞留升级：${extHold} 挂置 ${holdHours.toFixed(1)}h——DM 相关人叫人（plaza 留痕）`);
-            // 定位触达对象：该机最近一张「已完成」系统单的相关人（直打件多为复刻/机端重打）
-            try {
-              const rec = reservationStore.list()
-                .filter((r0) => (r0.printerName === st.name || r0.assignedPrinter === st.name)
-                  && ['已完成'].includes(String(r0.status || '')))
-                .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
-              const targetId = (rec && rec.receipt && rec.receipt.byId) || (rec && rec.submittedBy) || null;
-              if (targetId && typeof notifyUserDm === 'function') {
-                notifyUserDm(targetId,
-                  `📦 取件提醒：${st.name} 板上有一件机端直打的件已放置 ${holdHours.toFixed(1)}h 无人确认取走${rec ? `（可能是你的单 ${rec.id} 的复刻/直打件）` : ''}——后续排队单在等这块板。请取件后在页面点「确认取件」；板空后系统视觉确认自动放行。`);
-              }
-            } catch { /* 触达定位失败不阻塞巡检 */ }
-          }
-        }
-      }
+      // 但本文件从未实现，闸挂了就静默等视觉收尾，夜间 DM 静默期=无人被叫）。
+      // v178 P1（工位A P1-5）：整段抽方法供非自动机路径共用（闪铸全系原被 autoDispatch
+      // 过滤跳过，直打件挂闸零触达）。
+      this._escalateExternalHold(st, pid, status, now);
     }
+  };
+
+  /** external- 闸滞留升级（v173 补链，v178 方法化）：挂置超 2h → plaza 留痕 + DM 最近
+   *  一张系统在册单的相关人（确认人/申请人），4h 节流重催；群播纪律不变（曼波裁决：
+   *  夜间必须群聊静默）——升级触达走 DM 与 plaza。自动/非自动机两路径共用。 */
+  proto._escalateExternalHold = function (st, pid, status, now) {
+    const extHold = this.receiptHold.get(pid);
+    if (!extHold || !String(extHold).startsWith('external-')) return;
+    if (['打印中', '准备中', '切片中', '暂停'].includes(status)) return;
+    const holdAt = this.receiptHoldAt.get(pid) || now;
+    const holdHours = (now - holdAt) / 3600000;
+    if (holdHours < Number(process.env.EXTERNAL_HOLD_ESCALATE_HOURS || 2)) return;
+    if (!this._externalHoldEscalate) this._externalHoldEscalate = new Map();
+    const last = this._externalHoldEscalate.get(pid) || 0;
+    if (now - last <= Number(process.env.EXTERNAL_HOLD_REMIND_MS || 4 * 3600 * 1000)) return;
+    this._externalHoldEscalate.set(pid, now);
+    if (this._externalHoldEscalate.size > 400) this._externalHoldEscalate.clear();
+    plaza.append({ event: '直打闸滞留', title: `⏳ ${st.name} 机端直打件取件闸已挂 ${holdHours.toFixed(1)}h 无人确认——板上有件时队列单不开打；取件后点确认或等视觉确认板空` });
+    console.warn(`[分发] ⏳ ${st.name} external 闸滞留升级：${extHold} 挂置 ${holdHours.toFixed(1)}h——DM 相关人叫人（plaza 留痕）`);
+    // 定位触达对象：该机最近一张「已完成」系统单的相关人（直打件多为复刻/机端重打）
+    try {
+      const rec = reservationStore.list()
+        .filter((r0) => (r0.printerName === st.name || r0.assignedPrinter === st.name)
+          && ['已完成'].includes(String(r0.status || '')))
+        .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
+      const targetId = (rec && rec.receipt && rec.receipt.byId) || (rec && rec.submittedBy) || null;
+      if (targetId && typeof notifyUserDm === 'function') {
+        notifyUserDm(targetId,
+          `📦 取件提醒：${st.name} 板上有一件机端直打的件已放置 ${holdHours.toFixed(1)}h 无人确认取走${rec ? `（可能是你的单 ${rec.id} 的复刻/直打件）` : ''}——后续排队单在等这块板。请取件后在页面点「确认取件」；板空后系统视觉确认自动放行。`);
+      }
+    } catch { /* 触达定位失败不阻塞巡检 */ }
   };
 }
 

@@ -59,7 +59,10 @@ async function loadList() {
       ? rjGuide + histAll.map(h => `${esc(fmtLocalTime(h.at))} ${esc(h.to)}${h.note ? '（' + esc(h.note) + '）' : ''}`).reverse().join('<br>')
         + `<br><span class="histToggle" onclick="toggleHist('${r.id}')">▲ 收起轨迹（回到时间轴）</span>`
       : renderTimeline(r, histAll)
-        + (histAll.length > 1 ? `<span class="histToggle" onclick="toggleHist('${r.id}')">▼ 展开全部 ${histAll.length} 条轨迹</span>` : '');
+        // v178 P1：截断单（historyTruncated）按钮改指详情弹层——文案如实说「更早 N 条在弹层」
+        + (r.historyTruncated > 0
+          ? `<span class="histToggle" onclick="openRecordDetail('${r.id}')">▸ 查看全部轨迹（近 ${histAll.length} 条 + 更早 ${r.historyTruncated - histAll.length} 条）</span>`
+          : (histAll.length > 1 ? `<span class="histToggle" onclick="toggleHist('${r.id}')">▼ 展开全部 ${histAll.length} 条轨迹</span>` : ''))
     // 打印中行内实时进度（从打印机状态 join——不用等下一轮整卡刷新）
     const livePrinter = ['打印中', '暂停'].includes(r.status) ? printers.find(p => p.name === r.printer) : null;
     const liveProg = livePrinter && livePrinter.progress
@@ -180,7 +183,19 @@ function toggleHistZone() { __histZoneOpen = !__histZoneOpen; loadList(); }
 // 折叠状态（跨 15s 自动刷新保留；会话内有效）
 var expandedHist = new Set();
 var expandedParams = new Set();
-function toggleHist(id) { expandedHist.has(id) ? expandedHist.delete(id) : expandedHist.add(id); loadList(); }
+// v178 P1 修复（审查工位B P1-2「假展开」）：列表 DTO 的 history 被服务端 slimReservation
+// 截到最近 2 条（historyTruncated=截前总长，此前前端零消费）——展开「全部 N 条」看到的
+// 还是那 2 条。截断单改走详情弹层（:id 端点全量轨迹，v177 数据链路现成）
+function toggleHist(id) {
+  if (!expandedHist.has(id)) {
+    const r = (window.__records || []).find((x) => x.id === id);
+    if (r && r.historyTruncated > 0) { openRecordDetail(id); return; }
+    expandedHist.add(id);
+  } else {
+    expandedHist.delete(id);
+  }
+  loadList();
+}
 function toggleParam(id) { expandedParams.has(id) ? expandedParams.delete(id) : expandedParams.add(id); loadList(); }
 
 /* ================= 单据时间轴（E 线提案 a·关键词档） =================
@@ -481,9 +496,21 @@ function renderQueueBar(queue, printing) {
  *  队列/ETA 对所有人渲染（loadList 每 15s 调）；黄条仅审批人，一键指定打印机恢复（下拉选机） */
 async function loadGivenUp() {
   if (!$('queueBar') && !isReviewer()) return;
-  const res = await fetch('/api/dispatch/queue');
-  if (!res.ok) { $('givenUpBar').innerHTML = ''; return; }
-  const data = await res.json();
+  // v178 P1（审查工位B P1-4）：原裸奔+失败不清 Set——拉取失败时 GIVEN_UP_IDS/
+  // RECEIPT_HOLD_IDS 残留，「放弃池/视觉核对中」死标继续挂着误导；失败清空两 Set+banner
+  let res = null, data = null;
+  try {
+    res = await fetch('/api/dispatch/queue');
+    if (!res.ok) throw new Error('queue ' + res.status);
+    data = await res.json();
+  } catch {
+    GIVEN_UP_IDS = new Set();
+    RECEIPT_HOLD_IDS = new Set();
+    $('givenUpBar').innerHTML = '';
+    showConnBanner(true);
+    return;
+  }
+  showConnBanner(false);
   renderQueueBar(data.queue, data.printing); // 队列明细+ETA 条（全员）
   // v160 F7（E 线 P0 实案：GIVEN_UP_IDS 填充被 isReviewer 分支提前 return 跳过——member
   // 永远看不到自己单上的「分发失败·放弃池」死因标红，看就是「排队中但永远不动」）：
@@ -526,14 +553,17 @@ async function ackReceipt(recordId) {
 }
 
 /** 催办（E-1，v163 E-c 收口）：向上一单取件人发 DM——后端节流每单每日 1 次；
- *  成功后按钮置灰「今天已催过」（内存态，刷新后由后端 400 文案兜底）；防连点 */
+ *  成功后按钮置灰「今天已催过」（内存态，刷新后由后端 400 文案兜底）；防连点
+ *  v178 P0 修复：res/data 原 try 块内 const——finally 引用它们 100% 抛 ReferenceError
+ *  （v163 上线以来每次点击必炸，被 5s 全表重绘掩盖；标签页隐藏时轮询停=按钮永久卡死） */
 var NUDGED_TODAY = new Set(); // recordId → 今日已催（会话内有效）
 async function nudgeHolder(recordId) {
   const btn = document.querySelector(`button[data-nudge][onclick*="'${recordId}'"]`);
   if (btn) { btn.disabled = true; btn.textContent = '催办中…'; }
+  let res = null, data = {};
   try {
-    const res = await fetch(`/api/dispatch/queue/${encodeURIComponent(recordId)}/nudge`, { method: 'POST' }).catch(() => null);
-    const data = res ? await res.json().catch(() => ({})) : {};
+    res = await fetch(`/api/dispatch/queue/${encodeURIComponent(recordId)}/nudge`, { method: 'POST' }).catch(() => null);
+    data = res ? await res.json().catch(() => ({})) : {};
     if (res && res.ok) {
       NUDGED_TODAY.add(recordId);
       toast(`📣 已催办上一单取件人${data.nudged ? `（${data.nudged}）` : ''}——请耐心等待取件`);
@@ -618,6 +648,7 @@ async function recoverGivenUp(recordId) {
   }
   if (!PRINTER_NAMES.length) return toast('暂无已登记打印机');
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">人工直发 #${esc(recordId)}</h3>
     <div class="detail" style="margin-bottom:6px">选择要分发到的打印机（放弃池恢复 / 排队单改派共用；可含需人工上传的非自动机型）：</div>
     <select id="recoverPrinterSel" style="width:100%;padding:8px">${PRINTER_NAMES.map(n => `<option>${esc(n)}</option>`).join('')}</select>

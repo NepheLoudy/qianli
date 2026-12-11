@@ -155,11 +155,17 @@ function describeHms(attr, code) {
 }
 
 /** v155i：报文里 HMS 单字段十进制（如 131073）→ 按高/低 16 位拆键查询。
- *  131073 = 0x00020001 → describeHms(0x0002, 0x0001)；同时兼容 wiki 展示形态。 */
+ *  131073 = 0x00020001 → describeHms(0x0002, 0x0001)；同时兼容 wiki 展示形态。
+ *  v178 P1（审查工位D P1-1）：0200 段强拼 fallback 原对任意未收录码生效——会把
+ *  03xx/07xx 段的未收录码误归 AMS 段，phase 判定（before/during 重排决策）跟着错。
+ *  收紧为白名单：仅已现场核对的断料族三值（曼波 2026-11-29 实锤 131073/74/78）。 */
+const DEC_0200_FALLBACK_WHITELIST = new Set([131073, 131074, 131078]);
 function describeHmsDecimal(v) {
   const n = Number(v) || 0;
   if (n <= 0) return null;
-  return describeHms((n >>> 16) & 0xffff, n & 0xffff) || describeHms(0x0200, n & 0xffff) || null;
+  return describeHms((n >>> 16) & 0xffff, n & 0xffff)
+    || (DEC_0200_FALLBACK_WHITELIST.has(n) ? describeHms(0x0200, n & 0xffff) : null)
+    || null;
 }
 
 /** 十进制位图查询：具体码 → 段级 fallback（0x03 人因段等） */

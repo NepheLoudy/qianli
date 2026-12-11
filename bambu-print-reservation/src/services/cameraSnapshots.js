@@ -72,7 +72,18 @@ function ffmpegFrame(inputArgs, outFile, rtspTransport = true) {
     const proc = spawn(FFMPEG, (rtspTransport ? ['-rtsp_transport', 'tcp'] : []).concat(args), { windowsHide: true });
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
-    const timer = setTimeout(() => { try { proc.kill('kull'); } catch { /* 已退 */ } reject(new Error(`抽帧超时 ${SNAP_TIMEOUT_MS / 1000}s`)); }, SNAP_TIMEOUT_MS);
+    // v178 P0 修复：原 'kull' 笔误（Node 抛 ERR_UNKNOWN_SIGNAL 被空 catch 吞）——ffmpeg 从未被杀，
+    // 快照超时一次泄漏一个进程（拉流挂死态不自退）。SIGKILL + Windows 兜底 taskkill 整树
+    //（autoSlice v158b 同款范式）
+    const timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch { /* 已退 */ }
+      try {
+        if (process.platform === 'win32' && proc.pid) {
+          require('child_process').exec(`taskkill /pid ${proc.pid} /T /F`, () => {});
+        }
+      } catch { /* 兜底失败不阻塞 reject */ }
+      reject(new Error(`抽帧超时 ${SNAP_TIMEOUT_MS / 1000}s`));
+    }, SNAP_TIMEOUT_MS);
     proc.on('error', (e) => { clearTimeout(timer); reject(e); });
     proc.on('close', (code) => {
       clearTimeout(timer);

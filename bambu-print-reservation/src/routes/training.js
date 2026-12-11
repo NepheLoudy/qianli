@@ -434,7 +434,15 @@ router.post('/samples', requireUser(), upload.fields([
 
 router.get('/samples', requireUser(), (req, res) => {
   const store = require('../services/trainingStore');
-  res.json({ samples: store.list(), stats: store.stats() });
+  // v178 P0（审查工位C）：列表裸样本此前带 model/slice.storedPath 服务器绝对路径
+  // 直出（任意登录成员可拉全库）——对齐 reservations 列表裁剪纪律；:id/refit 等服务器
+  // 侧消费走 store.get 全量，不受此投影影响
+  const samples = store.list().map((s) => ({
+    ...s,
+    model: s.model ? { ...s.model, storedPath: undefined } : undefined,
+    slice: s.slice ? { ...s.slice, storedPath: undefined } : undefined,
+  }));
+  res.json({ samples, stats: store.stats() });
 });
 
 // ---------- 摆向策略学习回路（2026-10-19 曼波令：几何特征→切片方式进学习网络） ----------

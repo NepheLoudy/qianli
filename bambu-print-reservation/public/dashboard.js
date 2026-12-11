@@ -211,16 +211,18 @@ function renderDashboard(records, ledger) {
     <div class="kpi"><span class="kpi-num">${kpi.rate != null ? kpi.rate + '%' : '—'}</span><span class="kpi-cap">完成率</span><span class="kpi-sub">已完成 ${kpi.done} / 终态</span></div>
     <div class="kpi"><span class="kpi-num">${kpi.failRecords}</span><span class="kpi-cap">机端失败单</span><span class="kpi-sub">含失败重排（按单计）</span></div>
     <div class="kpi"><span class="kpi-num">${dashFmtHours(kpi.medianWaitMin)}</span><span class="kpi-cap">排队中位时长</span><span class="kpi-sub">${kpi.medianWaitMin != null ? '开打前等待' : '暂无已开打单'}</span></div>
-    <div class="kpi"><span class="kpi-num">${dashFmtHours(dashMaterial(records).reduce((s, m) => s + m.estMinutes, 0))}</span><span class="kpi-cap">累计打印时长</span><span class="kpi-sub">已完成单预计口径合计</span></div>`;
+    <div class="kpi"><span class="kpi-num">${dashFmtHours((records || []).filter((r) => r.status === '已完成').reduce((s, r) => s + (Number.isFinite(Number(r.estMinutes)) ? Number(r.estMinutes) : 0), 0))}</span><span class="kpi-cap">累计打印时长</span><span class="kpi-sub">已完成单预计口径合计</span></div>`;
 
   $('statusDist').innerHTML = dashAggRows(dashStatusCounts(records), null, (r) => `${r.n} 单`);
-  $('failDist').innerHTML = dashFailBreakdown(records, 6).length
-    ? dashAggRows(dashFailBreakdown(records, 6), null, (r) => `${r.n} 单`).replace(/aggBar /g, 'aggBar bad ')
+  const failRows = dashFailBreakdown(records, 6); // v178：同参只算一次（原渲染层重复调用）
+  $('failDist').innerHTML = failRows.length
+    ? dashAggRows(failRows, null, (r) => `${r.n} 单`).replace(/aggBar /g, 'aggBar bad ')
     : '<div class="detail">暂无机端失败记录</div>';
   const wait = dashWaitBuckets(records);
   $('waitDist').innerHTML = (wait.samples ? dashAggRows(wait.buckets.map((b) => ({ label: b.label, n: b.n })), null, (r) => `${r.n} 单`).replace(/aggBar /g, 'aggBar ok ') : '<div class="detail">暂无已开打单</div>')
     + `<div class="detail" style="margin-top:8px">中位等待 ${dashFmtHours(wait.median)}（样本 ${wait.samples} 单）${kpi.hasFailData ? '' : ' · 旧单无类型标注，失败口径按关键词兜底'}</div>`;
-  $('materialDist').innerHTML = dashAggRows(dashMaterial(records).map((m) => ({ label: m.material, n: m.orders, est: m.estMinutes })), null, (r) => `${r.n} 单 · ${dashFmtHours(r.est)}`);
+  const matRows = dashMaterial(records);
+  $('materialDist').innerHTML = dashAggRows(matRows.map((m) => ({ label: m.material, n: m.orders, est: m.estMinutes })), null, (r) => `${r.n} 单 · ${dashFmtHours(r.est)}`);
   $('printerDist').innerHTML = dashAggRows(dashPrinter(records).map((p) => ({ label: p.printer, n: p.orders, est: p.estMinutes })), null, (r) => `${r.n} 单 · ${dashFmtHours(r.est)}`);
 
   // 周趋势（近 12 周，周一起点；总单蓝柱 + 完成绿段叠加）
@@ -262,13 +264,20 @@ async function loadDashboard() {
 }
 
 (async function init() {
-  try {
-    const res = await fetch('/api/auth/me');
-    const me = res.ok ? await res.json() : null;
-    if (!me) { $('authHint2').style.display = 'block'; return; }
-    $('userbox').innerHTML = `你好，<b>${esc(me.displayName)}</b><span class="role r-${me.role}">${me.role}</span> <a href="/" style="font-size:12.5px">← 预约中心</a>`;
-    $('appBody').style.display = 'block';
-    await loadDashboard();
-    setInterval(loadDashboard, 60000); // 看板 60s 节奏（聚合页不需要 15s 实时）
-  } catch { $('authHint2').style.display = 'block'; }
+  // v178 P1（审查工位B P1-7）：原一次网络抖动即永久「请先登录」假死——401（真未登录）
+  // 直接亮提示不重试，网络错误退避重试 3 次
+  let me = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const res = await fetch('/api/auth/me');
+      if (res.status === 401) break; // 真未登录——不重试
+      if (res.ok) { me = await res.json(); break; }
+    } catch { /* 网络抖动——退避后重试 */ }
+    await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
+  }
+  if (!me) { $('authHint2').style.display = 'block'; return; }
+  $('userbox').innerHTML = `你好，<b>${esc(me.displayName)}</b><span class="role r-${me.role}">${me.role}</span> <a href="/" style="font-size:12.5px">← 预约中心</a>`;
+  $('appBody').style.display = 'block';
+  await loadDashboard();
+  startPolling(loadDashboard, 60000); // v178 P2：改 startPolling——页面隐藏暂停轮询（原裸 setInterval 后台标签页持续打服务端）
 })();

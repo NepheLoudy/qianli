@@ -91,6 +91,7 @@
 
   function showAckDialog(recordId, machineName, visualPending) {
     var dlg = document.createElement('dialog');
+    dlg.addEventListener('close', function () { dlg.remove(); });
     if (visualPending) {
       // 中间态：确认已受理、闸保持等板面复查——无「确认取件」按钮，与主页面口径一致
       dlg.innerHTML = '<h3>📦 取件核对（' + esc(machineName) + '）</h3>'

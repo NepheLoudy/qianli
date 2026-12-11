@@ -474,6 +474,7 @@ async function recoverGivenUp(recordId) {
   if (!names.length) { try { const r = await fetch('/api/printers'); if (r.ok) names = (await r.json()).map(p => p.name); } catch { /* 忽略 */ } }
   if (!names.length) return toast('暂无已登记打印机');
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">人工直发 #${esc(recordId)}</h3>
     <div class="detail" style="margin-bottom:6px">选择要分发到的打印机（排队单改派 / 放弃池恢复共用）：</div>
     <select id="recoverPrinterSel" style="width:100%;padding:8px">${names.map(n => `<option>${esc(n)}</option>`).join('')}</select>
@@ -750,6 +751,7 @@ function ovSetStatus(s) {
 /** 详情弹层：拉 /api/reservations/:id 全量——完整 history 时间线 + 参数摘要 */
 async function openOverviewDetail(id) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.style.cssText = 'width:min(680px,94vw);max-height:88vh;overflow:auto';
   dlg.innerHTML = '<div class="detail">⏳ 拉取单据详情…</div>';
   document.body.appendChild(dlg);
@@ -789,6 +791,7 @@ async function openOverviewDetail(id) {
 /** 复刻对话框（v91 总览行内；样式同 openApproveDialog）：颜色/份数/目标机可覆盖，成功提示新单号 */
 async function openReprintDialog(id) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   const printers = (window.__printers || []);
   const autoMode = window.__autoDispatch === true; // 自动分发开启时复刻即自动入队（v91 续：链路对齐提交链）
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">♻️ 复刻（${esc(id)}）</h3>
@@ -875,6 +878,7 @@ async function jpost(url, body) {
 
 async function openPreview(id) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.style.cssText = 'width:min(920px,94vw);max-width:94vw;max-height:92vh;overflow:auto';
   // v76：骨架屏立即渲染（弹层秒开），数据分批注入——不再是空白「加载中…」卡半天
   dlg.innerHTML = `<div class="detail" id="pvSkeleton">⏳ 拉取预览数据中……大切片首次解析约需十几秒（服务端有缓存，第二次秒开）</div>`;
@@ -1111,6 +1115,7 @@ function review(id, action) {
  *  doReview(id,'reject', reason || '')——理由可空、取消即中止（原 prompt null 语义）、API 不动 */
 function openRejectDialog(id) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">❌ 驳回（${esc(id)}）</h3>
     <div class="detail" style="margin-bottom:8px">点快捷理由自动填入，或自行填写（可空）——驳回后申请人会收到通知。</div>
     <div class="ovChips" id="rjChips">
@@ -1185,6 +1190,7 @@ function paramFingerprint(engineParams, baseline) {
  *  入库训练样本勾选按源单底料可用性把关 */
 async function openApproveDialog(id) {
   const dlg = document.createElement('dialog');
+  dlg.addEventListener('close', () => dlg.remove());
   const printers = (window.__printers || []);
   let rec = null;
   try {

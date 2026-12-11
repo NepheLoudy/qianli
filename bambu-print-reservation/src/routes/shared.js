@@ -108,6 +108,24 @@ function slimReservation(r) {
   return slim;
 }
 
+// v178 P1 修复（审查工位B P1-5/C P2-4）：GET /:id 详情端点此前不过 slim——任意登录成员
+// 点详情弹层即可见 filePath/sourceFile[].storedPath 服务器绝对路径+全量 modelFeatures/
+// spatial（列表端点这些字段三轮裁剪纪律全裁了，详情端点漏网）。本函数=详情版裁剪：
+// 与列表同口径剥路径与大对象，但**保留全量轨迹与完整参数**（列表版截 history=2/params=6
+// 是列表行的量——E-5 深链详情弹层与审批复核要全量，不得复用列表版）
+function slimReservationDetail(r) {
+  if (!r || typeof r !== 'object') return r;
+  return {
+    ...r,
+    filePath: undefined,
+    modelFeatures: undefined,
+    spatial: undefined,
+    sourceFile: Array.isArray(r.sourceFile)
+      ? r.sourceFile.map((sf) => ({ ...sf, storedPath: undefined }))
+      : (r.sourceFile ? { ...r.sourceFile, storedPath: undefined } : undefined),
+  };
+}
+
 // 取消/删除权限【dual-consumer：routes/reservations.js（delete/cancel/reprint）
 // + index.js 留守端点如后续需要——当前路由组单消费者，权限语义跨端点必须同源】
 /** 取消/删除权限：本人（按提交时账号 id，displayName 非唯一键）或 reviewer/admin */
@@ -241,6 +259,6 @@ function getDurationBias() {
 
 module.exports = {
   findApiPrinter, getSliceLayers, readGcodeFromRecord,
-  slimReservation, assertCanManage, handleAutoDispatchFailure, buildMeshPreview,
+  slimReservation, slimReservationDetail, assertCanManage, handleAutoDispatchFailure, buildMeshPreview,
   upload, getDurationBias,
 };

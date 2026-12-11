@@ -348,7 +348,9 @@ router.get('/:id/ams-options', requireUser(), (req, res) => {
 
 // 实时轴坐标（v163 D 工位接线，reviewer+）：闪铸 8899 ~M114 查询（已验证协议：
 // ~ 前缀必须/免认证/一查询一连接）；拓竹暂无对应通道（MQTT 报文无坐标字段）
-router.get('/:id/position', requireUser({ role: 'reviewer' }), async (req, res) => {
+// v178 P0 修复：原 requireUser({role:'reviewer'}) 对象形态——allowedRoles.includes(user.role)
+// 拿字符串找对象恒 false，reviewer 全 403 死给 admin（审查复现「需要 [object Object]」）
+router.get('/:id/position', requireUser('reviewer'), async (req, res) => {
   try {
     const pos = printerManager.queryPrinterPosition(parseInt(req.params.id));
     res.json(pos);

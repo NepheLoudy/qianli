@@ -2451,3 +2451,12 @@
 - 踩坑：新测试命名 `stub-test-v177-page-ux.js` 不被 endsWith('-test.js') 自动发现——**v120 坑二踩**（当时 10 个 stub-test-* 全改名收编过），改名 v177-page-ux-test.js 收编；约定再入册：新增回归测试一律 `*-test.js` 后缀结尾。
 - 文档补链：DEVLOG 头部指针滞后（停在 v170）+v171~v176 五版条目缺失，本版一并补齐（版本锚点自 git log 反查）。
 - 已部署（health 200 + 代码落位验证 + error log 干净 + uptime 稳定）。
+
+
+## v178 · 2026-12-11 · 纯 SFTP（锚点待归档） · fix
+**全量审查修复批（曼波令「全量审查项目及实现，很多地方不稳定」）——四工位并行审查（分发视觉闸/前端/服务路由/打印机协议），P0×14 全修+P1×17+dialog×12+运行时冒烟测试落地**
+- **P0×14**：①[闸]发单验收 camFail/判定失败/有件三分支不清 lastAcceptFor——同单验收永久锁死+camFail 升级 DM 链不可达（v163 死锁族第七代实锤），清键+5min 重验节流锚；②[前端]nudgeHolder try 内 const/finally 引用=每次点击必炸 ReferenceError（v163 起生产带伤），提声明；③[协议]ffmpeg kill('kull') 笔误（ERR_UNKNOWN_SIGNAL 被空 catch 吞）——快照超时每次泄漏一个进程，SIGKILL+taskkill 整树；④[协议]闪铸 rawFetch timer 在 finally 早清——body 读取无界，半死固件可无限挂死分发链，signal 作用域覆盖 body；⑤[鉴权]requireUser({role:'reviewer'}) 对象形态=reviewer 全 403 死给 admin（复现「需要 [object Object]」），改字符串形态；⑥[鉴权]GET /api/print/process-rules 无鉴权裸奔（线上 200 实锤匿名拉规则库+绝对路径），挂 requireUser；⑦[信息保真]:id 详情端点不过 slim——任意成员可见 filePath/storedPath 服务器路径，slimReservationDetail 裁剪（保留全量轨迹/参数供 E-5 弹层）；⑧[信息保真]/api/training/samples 裸样本直出 storedPath，列表投影剥离；⑨~⑭[C 域死端点群]PUT /:id 危险旁路、status/* 三件套、training 五端点零消费——**退役/收紧裁决项留曼波拍板（未动代码）**。
+- **P1×17 亮点**：[闸]_gateSet 覆盖闸补清旧 rid 取件码（v145 迟到回码防线后半）；[闸]dequeue 取消在打单挂残件闸（v146 三态闭环对齐，防撞板）；[闸]externalBusy 事件丢失自愈 _healExternalBusy（finish/idle 双丢=机器永久不可见）；[闸]external 闸滞留升级+自愈覆盖非自动机（闪铸全系原零触达，_escalateExternalHold 方法化）；[协议]HMS attr+code 双字段直接 describeHms 精确查询（0300-8015 断料形态不再播「HMS 未知」）+describeHmsDecimal 0200 强拼 fallback 白名单化（03xx 码不再误归 AMS 段——phase 重排决策跟着错）；[协议]闪铸 heating→PREPARE（预热窗不再「空闲可派单」双派对抗；busy 保留 IDLE 记档待真机标定）；[协议]FTPS 串行互斥队列 _ftpsQueueTail（SD 清单与分发上传并发=先完成方关掉对方正在用的连接）；[前端]深链登录回补/loadPrinters+loadGivenUp 错误兜底（放弃池死标残留）/列表 15s 独立节拍（文案失真=「不稳定体感最大单点」）/dashboard init 退避重试+startPolling/dialog close→remove×12 处/「展开全部轨迹」假展开修复（截断单改走详情弹层）。
+- **测试**：v178-audit-fix-test 15 断言+index-list-runtime-smoke-test 6 断言（**运行时冒烟**——new Function 包载源码+最小 DOM/fetch stub 真跑 loadList/nudgeHolder/toggleHist，静态锚测不出作用域错误的方法论落地）；flashforge-client-test heating 锚反转。全量 79 套 EXIT=0。
+- **已部署线上验证**：health 200+process-rules 未登录 401 实锤+SIGKILL/_ftpsQueueTail 落位+error log 干净+uptime 稳定。
+- **四工位不稳定根源共识**（结构性根治建议，未动代码）：①清理义务分散多 return 分支（lastAcceptFor 同族七代）→finally 统一裁决+表驱动；②fire-and-forget+err.message-only 吞错（全域 49:1 丢栈+~90 处注释型空 catch）→logErr 带栈工具+空 catch lint 门；③五份状态副本靠事件同步无单一权威→闸与占用收敛单一状态对象；④requireUser 形态分裂→启动断言；⑤reservationStore/authStore 全量重写式持久化→mtime 缓存补齐+增量 jsonl。

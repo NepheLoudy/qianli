@@ -283,7 +283,11 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.strictEqual(M.pausing, 'PAUSE');
     assert.strictEqual(M.completed, 'FINISH');
     assert.strictEqual(M.error, 'FAILED');
-    ['ready', 'busy', 'heating', 'canceling', 'cancel', 'calibrate_doing', 'downloading', 'cloud_slicing', 'sending', 'unzipping']
+    // v178 P1（审查工位D）：heating 改映射 PREPARE（准备中）——原 IDLE=「空闲可派单」，
+    // startFile 后固件预热窗口可被再次选中（双派对抗）；busy 仍 IDLE（取消链/弹窗链
+    // 经过它，v178 记档待真机标定）
+    assert.strictEqual(M.heating, 'PREPARE');
+    ['ready', 'busy', 'canceling', 'cancel', 'calibrate_doing', 'downloading', 'cloud_slicing', 'sending', 'unzipping']
       .forEach((s) => assert.strictEqual(M[s], 'IDLE', s));
   });
 

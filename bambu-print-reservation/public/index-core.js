@@ -86,6 +86,7 @@ async function doAuth() {
   if (authMode === 'register') { toast('✅ 注册成功，已登录为「' + data.displayName + '」'); }
   $('authHint').textContent = '';
   await loadMe();
+  if (ME) maybeOpenDeepLink(); // v178 P1：深链「先开链接→再登录」场景回补（登录前 URL 参数挂着无人消费；函数幂等，无参即返回）
 }
 
 async function logout() {

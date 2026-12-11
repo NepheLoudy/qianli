@@ -964,6 +964,17 @@ class PrinterClient {
 
   /** FTPS 会话（990 implicit TLS，懒建 + 复用，出错置空强制重连） */
   async withFtps(fn) {
+    // v178 P1（审查工位D P1-3）：per-printer 串行互斥——原两并发调用共享 this.ftpsClient
+    // 时，先完成的一方 finally disconnectFTPS() 会关掉另一方正在用的控制通道
+    // （SD 清单与分发上传并发到达同一台机的实案面），后者在死连接上失败。
+    // 一机一条 promise 队列，「用完即关」语义保持不变
+    const prev = this._ftpsQueueTail || Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this._withFtpsLocked(fn));
+    this._ftpsQueueTail = run.catch(() => {}); // 队尾吞错防 unhandled，真实错误经 run 透传
+    return run;
+  }
+
+  async _withFtpsLocked(fn) {
     let client = this.ftpsClient || (await this.connectFTPS());
     try {
       return await fn(client);
@@ -1155,7 +1166,17 @@ class PrinterClient {
     }
   }
 
-  async ftpsPut(buffer, remotePath) {
+  /** v178 P1（审查工位D P1-3）：ftpsPut 与 withFtps 同队列串行——原 ftpsPut 自管连接
+   *  不在互斥队列内，分发上传（本方法=主链）与 SD 清单（withFtps）并发到达同一台机时
+   *  先完成方 finally 关掉共享 this.ftpsClient，另一方在死连接上失败 */
+  ftpsPut(buffer, remotePath) {
+    const prev = this._ftpsQueueTail || Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this._ftpsPutLocked(buffer, remotePath));
+    this._ftpsQueueTail = run.catch(() => {});
+    return run;
+  }
+
+  async _ftpsPutLocked(buffer, remotePath) {
     let client = this.ftpsClient;
     if (!client) {
       client = await this.connectFTPS();

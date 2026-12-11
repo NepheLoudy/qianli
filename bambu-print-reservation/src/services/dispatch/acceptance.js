@@ -406,6 +406,9 @@ function installAcceptance(proto, helpers = {}) {
     const pid = Number(printerId);
     const st = this._externalWatchState.get(pid) || {};
     if (st.running || st.lastAcceptFor === recordId) return;
+    // v178 P0 配套重验节流：三分支清键后（见各分支注释）queue-sweep 每分钟会重入同单
+    // ——5min 内不重复开灯拍照（拍照链负载/灯频繁开关；有件 DM 另有 1h 节流不受影响）
+    if (st.acceptRetryBlockUntil && Date.now() < st.acceptRetryBlockUntil) return;
     st.running = true;
     st.lastAcceptFor = recordId;
     this._externalWatchState.set(pid, st);
@@ -494,6 +497,13 @@ function installAcceptance(proto, helpers = {}) {
             }
           } catch { /* reviewer 列表不可用不阻塞 */ }
         }
+        // v178 P0（审查工位A）：拍照失败分支原裸 return 不清去重键——lastAcceptFor 仍等于
+        // 本单 → queue-sweep 重入被 :408 去重闸弹回，同单验收永不重试，camFailCount 冻结
+        // 在 1、升级 DM（需 ≥3 轮）**一次都发不出**（v170 升级链在同单场景不可达）。
+        // 清键+5min 重验节流锚（配合入口 acceptRetryBlockUntil）
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = Date.now() + 5 * 60 * 1000;
+        this._externalWatchState.set(pid, st);
         return;
       }
       st.camFailCount = 0; // 成功轮清零
@@ -527,7 +537,15 @@ function installAcceptance(proto, helpers = {}) {
           if (re.verdict) verdict = re.verdict;
         }
       }
-      if (!verdict) { console.warn('[视觉验收] 判定失败——闸保持'); return; }
+      if (!verdict) {
+        console.warn('[视觉验收] 判定失败——闸保持');
+        // v178 P0（审查工位A）：判定失败分支同 camFail——清去重键让同单可重入
+        // （原裸 return=同单验收永久锁死），配 5min 重验节流锚
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = Date.now() + 5 * 60 * 1000;
+        this._externalWatchState.set(pid, st);
+        return;
+      }
       // v160f（C5P/H2D 双机卡死实案）：判空+cautious（v160c blockWarn 扩面后常态出现）
       // 不再一脚踢进灰区分支等「下个发单」——lastAcceptFor 永久去重让它变成永久死锁
       // （同单不再触发 → 闸永久挂起）。修复=cautious 判空按「灰区第 0 轮」计数，
@@ -612,6 +630,13 @@ function installAcceptance(proto, helpers = {}) {
               `📦 取件提醒：你在 ${printerName} 确认过的件经摄像头判定**还在板上**——有新单排队等这块板，请尽快取件（取走后新单验收自动开打）。`, 'accept-prev-warn');
           }
         }
+        // v178 P0（审查工位A）：有件分支清去重键——原实现不清，本分支 DM 承诺的
+        // 「取走后新单验收自动开打」永远无法发生（去重键挡住同单重入，闸静默挂到 2h
+        // 滞留升级才有人被叫）。清键后取件下轮候补验收可重入重验；5min 重验节流锚
+        // 防每分钟空拍（有件期 DM 已有 1h 节流）
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = Date.now() + 5 * 60 * 1000;
+        this._externalWatchState.set(pid, st);
       } else {
         // v154（曼波令「视觉模型有问题，进一步迭代」——H2D 003 灰区连 4 轮实案）：
         // 灰区 = 特征在空板阈值边缘抖动（低位板反光/灯光微变）。**多帧稳定判空**：

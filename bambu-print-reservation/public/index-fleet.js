@@ -3,9 +3,15 @@
 // 函数互调语义不变；顶层 let/const 已转 var 保证跨文件可见）
 async function loadPrinters() {
   if (!ME) return;
-  const res = await fetch('/api/printers');
-  if (res.status === 401) return;
-  const printers = await res.json();
+  // v178 P1（审查工位B P1-3）：原裸奔——网络断每 5s 一个 unhandled rejection（只进
+  // __errs 不上 UI），机队卡静默停摆零提示（v160 F9b 只给 loadList 接了 connBanner）
+  let res = null, printers = null;
+  try {
+    res = await fetch('/api/printers');
+    if (res.status === 401) return;
+    printers = await res.json();
+  } catch { showConnBanner(true); return; }
+  showConnBanner(false);
   window.__printers = printers; // 列表行内实时进度 join 用
   PRINTER_NAMES = printers.map(p => p.name); // 指定打印机 datalist + givenUp 恢复下拉共用
   refreshPrinterDatalist();
@@ -95,7 +101,18 @@ async function printerCtl(id, action, confirmText) {
   if (ME) { loadList(); loadPrinters(); maybeOpenDeepLink(); } // 深链 ?id= 自动开详情（E-5，v177）
   // 5s 轮询（2026-10-22 曼波令「机端↔监测台双向变更都要及时」）：与观察台同节奏，
   // 机端改料/换料、进度变化最快 5s 内可见。
+  // v178 P1（审查工位B P1-6「不稳定体感最大单点」）：列表与机队节拍拆分——此前 loadList
+  // 被 5s 机队节拍拖着跑全表 innerHTML 重建（页面文案写「每 15s 刷新」，实际 5s；
+  // 355+ 单每 5s 重绘：进行中按钮被换掉/焦点丢失/queueBar 闪变）。拆为机队 5s +
+  // 列表 15s（轮次计数；startPolling 的 __pollTimer 单例不支持双节拍）。打印中行的
+  // 实时进度由 queueLiveBrief join __printers 承载，不依赖列表重刷。
   // 审查修复（v62）：页面隐藏暂停、恢复立即拉一轮——后台标签页不再持续打服务端
-  startPolling(() => { if (ME) { loadList(); loadPrinters(); } }, 5000);
+  var __listTick = 0;
+  startPolling(() => {
+    if (!ME) return;
+    loadPrinters();
+    __listTick++;
+    if (__listTick % 3 === 0) loadList();
+  }, 5000);
 })();
 // 轮询守卫（审查修复 v62，四页同款口径）：startPolling 已抽至 /common.js（v121 P3）

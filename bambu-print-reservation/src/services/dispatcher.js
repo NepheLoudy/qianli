@@ -300,7 +300,13 @@ class Dispatcher {
     const pid = printerId;
     const prevRid = this.receiptHold.get(pid);
     // v163 D 线 P1：覆盖闸前清旧 rid 的视觉待核（孤儿防线，v161b/轮1 已在各点补，此处统一）
-    if (prevRid && !String(prevRid).startsWith('external-')) this.visualPending.delete(prevRid);
+    // v178 P1（审查工位A）：覆盖闸同样清旧 rid 的取件码——原只做 visualPending 一半，
+    // A 单持闸期间被 external-xxx 覆盖后 A 的码存活，迟到回码会照常消费并给可能已开打
+    // 新任务的机器发 cleanPrintErrorOnPrinter（v145 注释自述的同款事故场景）
+    if (prevRid && !String(prevRid).startsWith('external-')) {
+      this.visualPending.delete(prevRid);
+      this._clearPickupCodesFor(prevRid);
+    }
     this.receiptHold.set(pid, hold);
     this.receiptHoldAt.set(pid, Date.now());
     this.externalBusy.delete(pid); // 新闸周期开始，旧的外部占用残留同步洗
@@ -444,7 +450,22 @@ class Dispatcher {
         const progress = Number(printer.progress) || 0;
         const hmsVal = Number(hmsTail && (hmsTail.code || hmsTail.attr)) || 0;
         const ec = require('./errorCodes');
-        const hmsDesc = hmsVal > 0 ? ec.describeHmsDecimal(hmsVal) : null;
+        // v178 P1（审查工位D P1-1）：HMS 条目是 attr(段)+code 双字段——原只拼单值走
+        // describeHmsDecimal，段被丢弃时 describeHms 查不到（0300-8015 断料形态 →
+        // 0000-8015 miss → fallback 强拼 0200-8015 也 miss → null 播裸码「HMS 未知」，
+        // C5P 暂停群播时序缝隙实案同源）。双字段形态直接 describeHms(attr, code) 精确
+        // 命中；单字段才走十进制拆键
+        let hmsDesc = null;
+        let hmsKeyText = '';
+        if (hmsVal > 0) {
+          const hAttr = Number(hmsTail && hmsTail.attr) || 0;
+          const hCode = Number(hmsTail && hmsTail.code) || 0;
+          if (hAttr > 0 && hCode > 0) {
+            hmsDesc = ec.describeHms(hAttr, hCode);
+            if (hmsDesc) hmsKeyText = `${(hAttr & 0xffff).toString(16).padStart(4, '0')}-${(hCode & 0xffff).toString(16).padStart(4, '0')}`;
+          }
+          if (!hmsDesc) hmsDesc = ec.describeHmsDecimal(hmsVal);
+        }
         // v155q（曼波令「c5p 的报错识别和播报机制也没有做」）：闪铸暂停走 errorCode 通道
         // （报文 E0163 字母数字串，/detail 原始字段）——此前只读拓竹 HMS/failReason，
         // 闪铸暂停永远「HMS 未知」。C5P 断料暂停 E0163 实锤（status:pause + errorCode）。
@@ -453,7 +474,9 @@ class Dispatcher {
         let reasonLine;
         let actionLine;
         if (hmsDesc) {
-          reasonLine = `${hmsDesc.desc}（HMS ${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')} / ${hmsCode}）`;
+          // v178 P1：键显示用真实 attr/code 双字段（原 hmsVal 拼值在双字段形态下是错键）
+          const keyText = hmsKeyText || `${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')}`;
+          reasonLine = `${hmsDesc.desc}（HMS ${keyText} / ${hmsCode}）`;
           actionLine = `——${hmsDesc.action}`;
         } else if (ffDesc) {
           reasonLine = `${ffDesc.desc}（闪铸码 ${ffCode}）`;
@@ -887,6 +910,13 @@ class Dispatcher {
         this.stopWithRetry(printerId, task, printer, 1);
         this.printing.delete(printerId);
         printerManager.updateState(printerId, { activeTask: null }); // v125c：取消即清在册任务（残留堵方案B）
+        // v178 P1（审查工位A）：web 取消在打单挂残件闸——与机端取消（humanTerminateTask
+        // settle.js:254）/失败（failTask settle.js:296）的 v146 三态闭环对齐（「失败/取消
+        // 也走视觉模块」）。原 dequeue 不挂闸：停机回 IDLE 后 idle 事件时 printing 已删、
+        // ghost/external 全空=无收尾无闸，下一单直接派到可能有半成品的板上（撞板风险）。
+        // external- 闸走发单验收/确认/TTL 可摘，清板后自动放行，语义已闭环。
+        try { this._gateResidueAfterStop(printer, task, `web 取消（${recordId}）——残件防撞板`); }
+        catch (err) { console.error(`[分发] ${recordId} 取消收尾挂闸失败（不阻塞取消）:`, err.message); }
       }
     }
     // v125c（曼波实案 H2D）：取消单的 activeTask 残留清理——printing 池清了但

@@ -54,7 +54,8 @@ check('列表 GET / 两分支与 :id 详情端点都过 withPickupCodes', () => 
   const idBranch = routes.indexOf('router.get(\'/:id\'');
   assert.ok(routes.slice(listBranch).includes('withPickupCodes(records.map(slimReservation), req)'), '分页形态透码');
   assert.ok(routes.slice(listBranch).includes('withPickupCodes(reservations.map(slimReservation), req)'), '数组形态透码');
-  assert.ok(routes.slice(idBranch, idBranch + 500).includes('withPickupCodes([reservation], req)[0]'), ':id 详情透码');
+  // v178：:id 详情改走 slimReservationDetail 裁剪（剥服务器路径）——透码口径不变
+  assert.ok(routes.slice(idBranch, idBranch + 600).includes('withPickupCodes([slimReservationDetail(reservation)], req)[0]'), ':id 详情透码');
 });
 check('码绝不进 /api/dispatch/queue（全员可读端点）', () => {
   const dq = fs.readFileSync(path.join(__dirname, '../src/routes/dispatch.js'), 'utf8');
