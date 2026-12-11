@@ -137,7 +137,9 @@ t('两个 lowBed 转人工分支都带姿态上下文（_snapBestView + _recheck
   const bestAt = accSrc.indexOf('proto._snapBestView');
   const bestSeg = accSrc.slice(bestAt, accSrc.indexOf('proto.sweepChamberLights'));
   const reAt = accSrc.indexOf('proto._recheckWithLift');
-  const reSeg = accSrc.slice(reAt, accSrc.indexOf('proto.sweepReceiptHoldTtl'));
+  // v176 二拆：recheck 是 visual-chain 末方法，sweepReceiptHoldTtl 留 acceptance（拼接后
+  // 位置早于 reAt，切片会成空串）——端点改文件尾（recheck 后无同域方法）
+  const reSeg = accSrc.slice(reAt);
   for (const [name, seg] of [['_snapBestView', bestSeg], ['_recheckWithLift', reSeg]]) {
     assert.ok(seg.includes('_lowBedSoftRetry'), `${name} 必须先走软复审`);
     assert.ok(seg.includes('_poseContext'), `${name} 转人工分支必须带姿态上下文`);
@@ -146,8 +148,9 @@ t('两个 lowBed 转人工分支都带姿态上下文（_snapBestView + _recheck
 });
 
 t('_recheckWithLift 软复审帧路径：只采信自拍帧（不猜 preVerdict 路径）', () => {
+  // v176 二拆：recheck 后无同域方法——端点改文件尾（同上一测试）
   const reAt = accSrc.indexOf('proto._recheckWithLift');
-  const reSeg = accSrc.slice(reAt, accSrc.indexOf('proto.sweepReceiptHoldTtl'));
+  const reSeg = accSrc.slice(reAt);
   assert.ok(reSeg.includes('let firstSnapPath = null'), '自拍帧路径记录锚（初始 null）');
   assert.ok(reSeg.includes('firstSnapPath = snap1.path'), '仅自拍成功时记录路径');
   assert.ok(!reSeg.includes('preVerdict.features'), '不得从 preVerdict 猜帧路径（调用方判定可能不带 sourcePath）');
