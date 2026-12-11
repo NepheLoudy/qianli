@@ -51,7 +51,9 @@ t('放宽窗：位置先验解除（minRow 0）——板子低位时板面可能
 console.log('— ② 三重护栏（fail-closed 语义） —');
 
 const veSrc = fs.readFileSync(path.join(__dirname, '../src/services/visualEvidence.js'), 'utf8');
-const accSrc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+// v176 二拆：视觉链方法迁 visual-chain.js——accSrc 读源=acceptance+visual-chain 拼接
+const accSrc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, '../src/services/dispatch/visual-chain.js'), 'utf8');
 
 t('护栏①：宽窗仍灰区 → fail-closed 返回 empty:null + lowBed 标记（不留模糊结论）', () => {
   const at = veSrc.indexOf('if (wideBlock && empty === null)');
