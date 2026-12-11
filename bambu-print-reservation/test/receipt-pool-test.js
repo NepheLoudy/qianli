@@ -139,7 +139,9 @@ check('静态锚：选机排队语义 + 滞留升级接线 + 回执全民化', (
   assert.ok(receiptAt > 0, '取件回执端点必须存在（routes/reservations.js）');
   const receiptSeg = resvRoutes.slice(receiptAt, receiptAt + 500);
   assert.ok(!receiptSeg.includes('assertCanManage'), '取件回执端点必须解除本人/reviewer 限制（v99 全民化）');
-  const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  // v176 前端拆分：预约台 JS 迁 index-*.js——front 读源=HTML+四模块拼接
+  const front = ['index.html', 'index-core.js', 'index-submit.js', 'index-list.js', 'index-fleet.js']
+    .map((f0) => fs.readFileSync(path.join(__dirname, '../public/', f0), 'utf8')).join('');
   // v163 P2-6 两段化：按钮仍对所有人可见（无权限门）；中间态抑制只靠 !r.receipt（后端先落
   // 回执再进视觉待核）。**按钮条件不得含闸态守卫**——v167 A 线 P1 回归：取件闸在打印完成时
   // 就挂上、早于回执存在，`&& !RECEIPT_HOLD_IDS.has(r.id)` 会误杀全部「等取件」单的按钮
