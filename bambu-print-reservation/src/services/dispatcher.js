@@ -582,7 +582,20 @@ class Dispatcher {
               );
             } else {
               console.log(`[分发] ${printer.name} 打印失败（failReason=${fr}，本次 HMS ${hmsFresh} 项/print_error=${pe}${printer.errorCode ? '/errorCode=' + printer.errorCode : ''}）→ 自动重排`);
-              this.failTask(task, printer, '打印机上报失败状态');
+              // v175（曼波问「群播报错怎么还有无原因的」——A5P E0014 实案）：失败原因
+              // 不再写死「打印机上报失败状态」，把本次 errorCode（闪铸 E01xx 段级 fallback
+              // 可译进料/挤出族）/fail_reason/HMS 人话拼进 reason——失败卡与群播才带真原因
+              const ecNow = require('./errorCodes');
+              const parts175 = [];
+              const ffCode175 = String(printer.errorCode || '').trim();
+              if (ffCode175) {
+                const ffDesc = ecNow.describeFlashforge(ffCode175);
+                parts175.push(ffDesc ? `闪铸码 ${ffCode175}（${ffDesc.desc}）` : `闪铸码 ${ffCode175}`);
+              }
+              if (hmsFresh > 0) parts175.push(`HMS ${hmsFresh} 项`);
+              if (pe > 0 && !peIsMirror) parts175.push(`print_error ${pe}`);
+              const reason175 = '打印机上报失败状态' + (parts175.length ? '：' + parts175.join('，') : '（无具体错误码——疑似人为干扰，按证据不足处理）');
+              this.failTask(task, printer, reason175);
             }
           }
         } else if (external) {

@@ -140,6 +140,10 @@ function describeFlashforge(code) {
   // 段级 fallback：E01xx=进料/挤出（断料族）｜E02xx=运动/温度
   if (/^E01/i.test(s)) return { phase: 'during', desc: `进料/挤出系统异常（${s}——断料/卡料/堵料族）`, action: '人工续料/理料后在机器屏幕点恢复' };
   if (/^E02/i.test(s)) return { phase: 'during', desc: `运动/温度系统异常（${s}）`, action: '看机器屏幕提示处理后点恢复' };
+  // v175（A5P R20261209-009 双次 E0014 实案）：E00xx 段无语义入库（两次均在起打 2 分钟
+  // 内触发，疑似进料预备/首层检测族——未实锤不编造），给通用 fallback 而非 null：
+  // reason 至少带「闪铸码 E0014（机器上报的未分类错误）」而不是光秃秃一个码
+  if (/^E0/i.test(s)) return { phase: 'during', desc: `机器上报错误 ${s}（未分类段——语义待真机核对）`, action: '看机器屏幕提示处理；连续出现请记录码值反馈管理员' };
   return null;
 }
 
