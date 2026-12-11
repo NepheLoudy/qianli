@@ -99,7 +99,9 @@ t('漂移语义注释在位（离群块=件/全局漂移=光照——v160 语义
 
 console.log('— V2 发单链 stableEmpty 拆通道 —');
 
-const accSrc = fs.readFileSync('src/services/dispatch/acceptance.js', 'utf8');
+// v176 二拆：sweep 视觉链迁 visual-chain.js——accSrc 读源=两文件拼接
+const accSrc = fs.readFileSync('src/services/dispatch/acceptance.js', 'utf8')
+  + fs.readFileSync('src/services/dispatch/visual-chain.js', 'utf8');
 
 t('stableEmpty 三段判据在位（edge 空板侧单向 <5 / dDark 单向 <3 / dBright 超限须漂移旁证）', () => {
   assert.ok(accSrc.includes('dEdge < 5 // 空板侧单向'), 'edge 判据（单向，v160f.1 口径对齐）');
