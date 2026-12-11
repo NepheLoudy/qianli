@@ -8,7 +8,7 @@
 
 ## 自动分发模式（v86+，DISPATCH_AUTO=true 开启）
 
-> **代码结构（v176 三轮拆分后）**：主引擎 dispatcher.js（~1400 行）+ dispatch/ 子域七文件（acceptance 取件闸与验收/external 机端直打/matching 匹配/pure 纯函数/settle 收尾/visual-chain 视觉判定链/persist 持久化拆分批）+ 路由组七文件（routes/）；前端 index.html 主页 357 行 + index-core/submit/list/fleet.js 四模块（v176 前端拆分批）。
+> **代码结构（v176 三轮拆分后）**：主引擎 dispatcher.js（~1400 行）+ dispatch/ 子域六文件（acceptance 取件闸与验收/external 机端直打/matching 匹配/pure 纯函数/settle 收尾/visual-chain 视觉判定链）+ 路由组七文件（routes/）；前端 index.html 主页 367 行 + index-core/submit/list/fleet.js 四模块（v176 前端拆分批）。
 
 提交 → 硬冲突/程序初审照拦 → **自动通过入队**（审批人记「自动分发」）→ 机型学习选机（同型号优先：无闸机优先（v105）→ 历史成功率 → 最近使用；同型号机在忙（打印中/等取件挂闸/FAILED 挂态，v113/v119）时照选入队排队等释放，机子空出自动开打不再转人工；无同型号**不做跨型号降级**（2026-11-05 修复，v65 品牌族降级是逻辑死路已废），仅「机队无此型号/全部失联」转人工，原因由提交链播报给申请人）→ 耗材槽位评分（匹配分级/颜色距离/槽位历史/余量）→ 自动切片开打。审批台降级为**复核干预面板**（三段视图：自动选机失败转人工/进行中改派取消/最近处理；待审批与进行中之间另有「⏳ 排队池」段（v114）——每单显示等待原因：机子打印中剩余分钟（机×料校准值，v121）/等取件回执/存储熔断插盘恢复/已就绪，无排队单自动隐藏）。学习信号全部来自预约记录（零新存储）；失败归因报告（failCode × 参数分布）随模型卡透出。
 
@@ -76,7 +76,7 @@
 
 > **视觉验收与队列可观测（v162/v164）**：排队单的单据轨迹实时显示「👁 视觉模块工作中…」进度（验收启动/cautious 连判轮次/持闸排队等待三处状态量）；观察台 status.html 有**队列总览卡**（六机泳道+待分配道+闸/熔断徽标）；单据详情有 6 阶段时间轴；材料被拒的单有**自查向导**（三步指引+一键改料重提）；排队者可**催办**上一单取件人（`POST /api/dispatch/queue/:id/nudge`，每单每日 1 次，manual/external 闸单拒办）。
 
-> **闪铸直控（v165/v167）**：速度/风扇/温度三命令——`POST /api/printers/:id/ff/speed|fan|temp`（reviewer+，8898 printerCtl_cmd/temperatureCtl_cmd）。**仅打印中/暂停态可调**（v167 真机实锤：机端对三命令一律回 `{code:0,Success}` 但空闲态全部空转——速度/风扇/目标温度一个不变、喷嘴不加热，A5P/C5P 双机一致；非打印态 manager 层直接 400 人话拒绝不发包）。打印态下发后带回读验证（_waitForDetailReflect 轮询 /detail），**reflected:false 时 HTTP 202**（已受理但状态未体现，UI 不得当成功撒报）；幂等写（目标=当前值）恒 reflected，不能当「生效」证据。打印态实际生效性尚待真机核验（`scripts/ff-verify.js <id>`）。坐标查询 `GET /api/printers/:id/position`（8899 ~M114，仅闪铸，任意状态）。
+> **闪铸直控（v165/v167）**：速度/风扇/温度三命令——`POST /api/printers/:id/ff/speed|fan|temp`（reviewer+，8898 printerCtl_cmd/temperatureCtl_cmd）。**仅打印中/暂停态可调**（v167 真机实锤：机端对三命令一律回 `{code:0,Success}` 但空闲态全部空转——速度/风扇/目标温度一个不变、喷嘴不加热，A5P/C5P 双机一致；非打印态 manager 层直接 400 人话拒绝不发包）。打印态下发后带回读验证（_waitForDetailReflect 轮询 /detail），**reflected:false 时 HTTP 202**（已受理但状态未体现，UI 不得当成功撒报）；幂等写（目标=当前值）恒 reflected，不能当「生效」证据。打印态实际生效性尚待真机核验（`scripts/ff-verify.js <id>`）。坐标查询 `GET /api/printers/:id/position`（reviewer+，8899 ~M114，仅闪铸，任意状态）。
 
 > **观察台辅助（v167）**：闪铸机轮询连续失败会标记 `halfDead`（`GET /api/printers` 状态字段，轮询成功自动复位），观察台卡显示「💀 疑似半死·建议断电重启」；空板基准采集 `POST /api/printers/:id/empty-baseline` 先过视觉判定，板上有件拒绝采集（409 带判定指标），`force:true` 可跳过（admin）——防误采脏基准导致系统性撞板。
 
@@ -190,18 +190,18 @@ npm run push
 | `PUT /api/reservations/:id` | admin | 状态变更走本地状态机 |
 | `GET /api/print/colors` | 无 | 颜色字典窗口（可匹配色名全集+颜色距离阈值，提交页 datalist 数据源） |
 | `GET /api/printers/:id/debug` | admin | 真机联调核对面：raw state 报文全量 + 连接/新鲜度元信息 |
-| `POST /api/printers/:id/print/pause/resume/stop` | admin | 打印机控制（会话 admin 或管理 token；页面打印机卡已有按钮） |
+| `POST /api/printers/:id/pause`、`/:id/resume`、`/:id/stop` | pause/resume reviewer+；stop admin | 打印机控制（会话 admin 或管理 token；页面打印机卡已有按钮） |
 | `POST /api/dispatch/manual` | reviewer+ | 人工指定分发/恢复 givenUp |
 | `GET /api/dispatch/queue` | 登录 | 队列/打印中/放弃池/回执闸/存储熔断快照 + durationBias 机×料时长校准系数（v121，排队池 ETA 按机校准用） |
 | `POST /api/training/samples/:id/quality` | reviewer+ | 样本质量打标（v121）：quality 四档（clean/quarantine/humanFactor/excluded），打标不删数据，仅 clean 样本进参数拟合 |
-| `GET /api/print/taxonomy`、`GET/POST /api/print/process-rules` | 读无 / 写 token | 标签池与规则库窗口（提交页勾选 UI 的数据源） |
+| `GET /api/print/taxonomy`、`GET/POST /api/print/process-rules` | taxonomy 读无；process-rules 读登录 / 写 token | 标签池与规则库窗口（提交页勾选 UI 的数据源） |
 
 存储：`RESERVATIONS_STORE_FILE`（记录）、`RESERVATIONS_UPLOAD_DIR`（上传文件）、`AUTH_STORE_FILE`（账号），默认项目根隐藏文件，生产均配项目外数据目录防部署清目录丢失。状态机：待审批→已通过/已驳回/已取消；已通过→排队中；排队中⇄打印中（失败重排）→已完成；终态锁定。
 
 ## 测试
 
 ```
-npm test    # 全量自动发现 test/*-test.js（当前 77 套，与 push.js 闸门同源）
+npm test    # 全量自动发现 test/*-test.js（当前 79 套，与 push.js 闸门同源）
 ```
 
 覆盖：分发引擎（匹配/持久化/闸门竞态）、预约状态机、标签池与规则库、学习回路三件套（param-model 15 断言含 MLP 反向传播正弦证据/饱和曲线竞技场）、几何链路（体检/摆向/分层）、账号与运营、切片与打印机协议、分页查询（v91，27 项含数组参数防御）与复刻血缘（v91，5 项）。各套清单见 [ONBOARDING.md](ONBOARDING.md) 第 9 节。
