@@ -169,8 +169,10 @@ t('基准采集不采信软复审（lowBed 基准必须同拒）——empty-base
 console.log('— ⑥ v170d 床回中自动复审（曼波令「回中应该是自动视觉识别里头就要自己有」） —');
 
 t('_bedRecenterIfEligible 存在且护栏三重（床动机/合法态/30min 一次）', () => {
-  const at = accSrc.indexOf('proto._bedRecenterIfEligible');
-  assert.ok(at > 0, '_bedRecenterIfEligible 方法必须存在');
+  // v179 重构：/a1|canJogMachine/G28/节流 移入 _bedRecenterNow/_isBedMover（升板链回中
+  // 优先复用同一执行体）；IfEligible 保留 pixelDiff 门槛并委托 Now——语义等价，锚随迁
+  const at = accSrc.indexOf('proto._isBedMover');
+  assert.ok(at > 0, '_isBedMover 方法必须存在（v179 抽取）');
   const seg = accSrc.slice(at, accSrc.indexOf('proto._poseContext'));
   assert.ok(seg.includes('/a1/i.test(model)'), '床动式判定（model 含 A1）');
   assert.ok(seg.includes('!/(x1|p1)/i.test(model)'), 'X1/P1 固定舱排除');
@@ -178,6 +180,7 @@ t('_bedRecenterIfEligible 存在且护栏三重（床动机/合法态/30min 一�
   assert.ok(seg.includes('_bedRecenterAt'), '30min 防循环 Map 在位');
   assert.ok(seg.includes('homeOnPrinter'), '回中动作走 G28 home');
   assert.ok(seg.includes('VISUAL_BED_RECENTER_DIFF || 40'), 'pixelDiff 40% 门槛（板位漂移 23% 不触发）');
+  assert.ok(seg.includes('return this._bedRecenterNow'), 'IfEligible 委托 Now（节流单一实现）');
 });
 
 t('四个兜圈分支都接入回中（复查 cautious/gray + accept cautious/gray）', () => {

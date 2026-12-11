@@ -249,13 +249,17 @@ function installVisualChain(proto, helpers = {}) {
       `${tag}-${Date.now().toString(36)}`,
       printerManager.getClient(printerId),
     );
-    if (fleet.brand !== 'bambu') return shoot(); // 闪铸无灯控：现状直拍
+    // v179（曼波令「避免曝光问题」）：闪铸不再直拍短路——flashforge lightControl_cmd 协议
+    // 层存在（flashforge.js:403「5M Pro 内置 LED」）而视觉链原注释「闪铸无灯控」与实现不符，
+    // 黑帧/过曝护栏对 A5P/C5P 整机失效（luma 检查全在 bambu 分支内）。统一走灯控路径：
+    // manager.lightControlOnPrinter 不过品牌闸，闪铸开灯失败照拍（既有 catch fail-open）。
+    // 闪铸灯态无报文回读，30min 灯巡检暂不覆盖闪铸（关灯由本函数 finally 兜底）——记档。
     this._visualLightBusy.add(printerId);
     let lit = false;
     try {
       await printerManager.lightControlOnPrinter(printerId, true, 'chamber_light');
       lit = true;
-      await new Promise((r) => setTimeout(r, 1500)); // 曝光稳定
+      await new Promise((r) => setTimeout(r, fleet.brand === 'bambu' ? 1500 : 1200)); // 曝光稳定
     } catch (err) {
       console.warn(`[视觉] ${printerName} 开腔灯失败（照拍）：${err.message}`);
     }
@@ -276,7 +280,14 @@ function installVisualChain(proto, helpers = {}) {
         const luma = await this._meanLuma(snap.path).catch(() => null);
         const baseLuma = await this._baselineLumaCached(printerName).catch(() => null);
         const darkLimit = baseLuma != null ? Math.max(30, baseLuma * 0.55) : 75;
-        const OVER_LIMIT = Number(process.env.VISUAL_OVERLUMA || 205);
+        // v179：过曝上界逐机覆盖（205=A1mini 开灯炸白实案标定值；X1C 曝光补偿 63-75/
+        // H2D 107-127 直接套全局值方向虽对但精度缺失）——MODEL 键（英文稳定）优先。
+        const modelKey = String(fleet.model || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const OVER_LIMIT = Number(
+          process.env[`VISUAL_OVERLUMA_MODEL_${modelKey}`]
+          || process.env.VISUAL_OVERLUMA
+          || 205,
+        );
         const isDark = luma != null && luma < darkLimit;
         const isOver = luma != null && luma > OVER_LIMIT;
         if (isDark && !lit) {
@@ -370,30 +381,44 @@ function installVisualChain(proto, helpers = {}) {
    * fire-and-forget：失败只记日志，绝不阻塞判定链。
    * @returns {Promise<boolean>} 是否实际执行了回中（调用方仅日志消费）
    */
-  proto._bedRecenterIfEligible = async function (printerId, printerName, pixelDiff) {
+  /** A1/A1 mini（Y 轴滑动床）机型判定（v179 抽公共：升板链回中优先复用） */
+  proto._isBedMover = function (st) {
+    const s = st || {};
+    const model = String(s.model || '');
+    return s.brand === 'bambu' && /a1/i.test(model) && !/(x1|p1)/i.test(model);
+  };
+
+  /** 床回中执行体（v179 自 _bedRecenterIfEligible 抽出）：30min 节流保留（防重复 G28），
+   *  pixelDiff 门槛只在防御性入口（cautious/灰区）判——升板链入口（纯 lowBed）直接调本方法。
+   *  回中是曼波点名策略「a1mini 要回中」的主通道：Y 滑动床被推离时抬 Z 无效，G28 才是正解。 */
+  proto._bedRecenterNow = async function (printerId, printerName, reason) {
     try {
-      const diff = Number(pixelDiff) || 0;
-      if (diff < Number(process.env.VISUAL_BED_RECENTER_DIFF || 40)) return false;
       const st = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
-      const model = String(st.model || '');
-      const isBedMover = st.brand === 'bambu' && /a1/i.test(model) && !/(x1|p1)/i.test(model);
-      if (!isBedMover) return false;
+      if (!this._isBedMover(st)) return false;
       if (!printerManager.canJogMachine(st.gcodeState)) return false;
       const now = Date.now();
       if (!this._bedRecenterAt) this._bedRecenterAt = new Map();
       const last = this._bedRecenterAt.get(String(printerId)) || 0;
       if (now - last < 30 * 60 * 1000) return false;
       this._bedRecenterAt.set(String(printerId), now);
-      console.warn(`[视觉] ${printerName} 构图剧变（pixelDiff ${diff}%≥40，疑似床板被推离中位）——空闲态自动床回中（G28 home），下轮复查重判`);
-      plaza.append({ event: '床回中', title: `${printerName} 视觉识别到床板疑似被推离中位（构图剧变 ${diff}%）——已自动床回中（G28），下轮复查重判` });
+      console.warn(`[视觉] ${printerName} ${reason}——空闲态自动床回中（G28 home），25s 后重拍重判`);
+      plaza.append({ event: '床回中', title: `${printerName} ${reason}——已自动床回中（G28）` });
       await printerManager.homeOnPrinter(printerId);
       await new Promise((r) => setTimeout(r, 25000)); // homing 动作+报文稳定
-      console.log(`[视觉] ${printerName} 床回中完成——下轮复查以新构图重判`);
+      console.log(`[视觉] ${printerName} 床回中完成——重拍重判`);
       return true;
     } catch (err) {
-      console.warn(`[视觉] ${printerName} 床回中失败（复查链继续原路）：${err.message}`);
+      console.warn(`[视觉] ${printerName} 床回中失败（原路继续）：${err.message}`);
       return false;
     }
+  };
+
+  proto._bedRecenterIfEligible = async function (printerId, printerName, pixelDiff) {
+    const diff = Number(pixelDiff) || 0;
+    if (diff < Number(process.env.VISUAL_BED_RECENTER_DIFF || 40)) return false;
+    const st = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    if (!this._isBedMover(st)) return false;
+    return this._bedRecenterNow(printerId, printerName, `构图剧变（pixelDiff ${diff}%≥40，疑似床板被推离中位）`);
   };
 
   /**
@@ -759,6 +784,24 @@ function installVisualChain(proto, helpers = {}) {
     let liftedMm = 0;
     let finalVerdict = null;
     let finalSnapPath = null;
+    // v179（曼波令「a1mini 要回中，不同机器的位移不一样」）：滑动床机型纯 lowBed 时
+    // 抬 Z 无效（板+喷头整体上移，Y 偏移不解决）——先床回中（G28）再重拍，仍 lowBed
+    // 才走抬 Z 链。30min 节流在 _bedRecenterNow 内。
+    if (this._isBedMover(printer)) {
+      const recentered = await this._bedRecenterNow(printerId, printerName, 'lowBed（板面占比过低，滑动床疑似被推离）');
+      if (recentered) {
+        const snapR = await this._snapWithLight(printerId, printerName, `${tag}-recentered`);
+        if (snapR.ok) {
+          let vR = null;
+          try { vR = await ve.analyzeBedPlate(printerName, snapR.path); } catch { vR = null; }
+          if (vR && !vR.lowBed) {
+            console.log(`[视觉] ${printerName} 床回中后板面可见——取该帧（抬 Z 链跳过）：${vR.note}`);
+            return { verdict: vR, lifted: false, recentered: true, snapPath: snapR.path };
+          }
+          if (vR) verdict = vR; // 回中后仍 lowBed——带着新帧判定走抬 Z 链
+        }
+      }
+    }
     for (const step of [40, 40]) {
       try {
         await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
@@ -768,8 +811,13 @@ function installVisualChain(proto, helpers = {}) {
         console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}`);
         break;
       }
-      const snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
-      if (!snapN.ok) { console.warn(`[视觉] ${printerName} 抬升后重拍失败：${snapN.error}`); continue; }
+      let snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
+      if (!snapN.ok) {
+        // v179：单步重试一次（帧可能时序糊/流瞬断——v158b EOF 实案形态；Z 已动不浪费该步）
+        await new Promise((r) => setTimeout(r, 1200));
+        snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}r`);
+        if (!snapN.ok) { console.warn(`[视觉] ${printerName} 抬升后重拍失败×2：${snapN.error}`); continue; }
+      }
       let v2 = null;
       try { v2 = await ve.analyzeBedPlate(printerName, snapN.path); } catch { v2 = null; }
       if (v2 && !v2.lowBed) {
@@ -780,11 +828,28 @@ function installVisualChain(proto, helpers = {}) {
       }
     }
     if (liftedMm > 0) {
-      try {
-        await printerManager.moveAxisOnPrinter(printerId, 'Z', -liftedMm);
-        console.log(`[视觉] ${printerName} Z 已归位（-${liftedMm}mm）`);
-      } catch (err) {
-        console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）：${err.message}`);
+      // v179：归位加固——重试 1 次，仍失败且滑动床机型走 G28 绝对归位兜底（A1 床回中
+      // =归位同语义）；非滑动床保留「下次开打自动回零」既有兜底
+      let homed = false;
+      for (let i = 0; i < 2 && !homed; i++) {
+        try {
+          await printerManager.moveAxisOnPrinter(printerId, 'Z', -liftedMm);
+          homed = true;
+          console.log(`[视觉] ${printerName} Z 已归位（-${liftedMm}mm${i ? '，重试成功' : ''}）`);
+        } catch (err) {
+          console.warn(`[视觉] ${printerName} Z 归位失败（第 ${i + 1} 次）：${err.message}`);
+        }
+      }
+      if (!homed && this._isBedMover(printer)) {
+        try {
+          await printerManager.homeOnPrinter(printerId);
+          await new Promise((r) => setTimeout(r, 25000));
+          console.warn(`[视觉] ${printerName} Z 归位两次失败——G28 全轴归零兜底完成（滑动床回中=归位）`);
+        } catch (err) {
+          console.warn(`[视觉] ${printerName} G28 兜底也失败（下次开打会自动回零）：${err.message}`);
+        }
+      } else if (!homed) {
+        console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）`);
       }
     }
     // v158b P1-3 修复：返回复审帧路径——调用方基准自校准/取证必须用「判定所依据的那一帧」

@@ -796,6 +796,67 @@ router.get('/:id/empty-baseline', requireUser(), (req, res) => {
   }
 });
 
+// ---------- 视觉巡检端点（v179 曼波令「巡检视觉模块+跑通升板回板策略」） ----------
+// GET /:id/visual-inspect?lift=0|1（admin）——无副作用巡检：带灯快照+亮度+判定链全景，
+// 零入库/零摘闸/零验收语义。默认**不动机械**（lift=0：lowBed 时只走软复审/原帧）；
+// lift=1 且拓竹系+canJogMachine 合法态才允许 _snapBestView 真抬 Z（40×2mm 梯度带灯
+// 重拍+精确归位）——升板回板全链的真机验证入口。打印工作态一律拒绝 lift。
+// 在打机（打印中/暂停/准备中）整体拒绝（巡检开灯/拍照不打架原则，灯常闭策略）。
+router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const lift = req.query.lift === '1' || req.query.lift === 'true';
+    const WORKING = ['打印中', '暂停', '准备中', '切片中'];
+    if (WORKING.includes(fleet.status)) {
+      return res.status(409).json({ error: `${fleet.name} 当前 ${fleet.status}——在打机不巡检（曼波令），等工作态结束再来` });
+    }
+    const ve = require('../services/visualEvidence');
+    const dispatcher = require('../services/dispatcher');
+    const st = printerManager.getPrinterState(fleet.id) || fleet;
+    const canLift = lift
+      && st.brand === 'bambu'
+      && printerManager.canJogMachine(st.gcodeState)
+      && !dispatcher.receiptHold.has(Number(fleet.id)); // 挂闸机不抬 Z（板上有件语义）
+    // ① 首拍（带灯+黑帧护栏）——lift 走 _snapBestView（内含 lowBed 梯度抬 Z+精确归位）；
+    //    默认路径用 _snapWithLight 单拍（零机械动作），lowBed 时软复审/原帧
+    const snap = canLift
+      ? await dispatcher._snapBestView(fleet.id, fleet.name, 'inspect')
+      : await dispatcher._snapWithLight(fleet.id, fleet.name, 'inspect');
+    const out = {
+      printer: fleet.name, brand: st.brand, gcodeState: st.gcodeState || null,
+      status: fleet.status, receiptHold: dispatcher.receiptHold.get(Number(fleet.id)) || null,
+      snap: { ok: !!snap.ok, error: snap.error || null, path: snap.ok ? snap.path : null },
+      lift: { requested: lift, allowed: canLift, executed: canLift && snap.ok },
+    };
+    if (!snap.ok) return res.json({ ...out, verdict: null, note: `拍照失败：${snap.error}` });
+    // ② 亮度+判定链全景（V2 本征+基准差分+软复审采信）
+    out.snap.luma = await dispatcher._meanLuma(snap.path).catch(() => null);
+    let verdict = null;
+    try { verdict = await ve.analyzeBedPlate(fleet.name, snap.path); } catch (err) { verdict = { error: err.message }; }
+    if (!verdict && snap.softVerdict) verdict = snap.softVerdict;
+    out.verdict = verdict ? {
+      empty: verdict.empty, cautious: verdict.cautious || false, lowBed: verdict.lowBed || false,
+      note: verdict.note || null, intrinsic: verdict.intrinsic || null,
+      features: verdict.features ? {
+        pixelDiff: verdict.features.pixelDiff, dEdge: verdict.features.dEdge,
+        dBright: verdict.features.dBright, dDark: verdict.features.dDark,
+      } : null,
+    } : null;
+    if (snap.softVerdict && verdict !== snap.softVerdict) out.softVerdict = { empty: snap.softVerdict.empty, note: snap.softVerdict.note };
+    // ③ 基准状态（老化面）
+    const bFile = ve.baselinePath(fleet.name);
+    const bExists = fs.existsSync(bFile);
+    out.baseline = {
+      exists: bExists,
+      ageHours: bExists ? Math.round((Date.now() - fs.statSync(bFile).mtime.getTime()) / 360000) / 10 : null,
+    };
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // 防护②（D 线三件套之二）：启动时路由表自检——遍历本 router 注册序，任何字面路径
 // 落在同方法首条 :id 路由之后即 fail-fast（require 时抛错进程起不来，比路由遮蔽静默回退
 // 好排查：DEVLOG:14 /available 被 /:id 吞的事故形态不会再无声上线）。

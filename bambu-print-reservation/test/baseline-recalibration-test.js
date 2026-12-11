@@ -153,10 +153,14 @@ async function main() {
   require(snapCache);
   require.cache[snapCache].exports.snapshot = async (printer, tag) => { snapCalls.push(tag); return snapResult; };
 
-  const FLEET = [{ id: 9, name: 'X1C-V171', brand: 'flashforge', gcodeState: 'IDLE', doorOpen: false }];
+  const FLEET = [{ id: 9, name: 'X1C-V171', brand: 'flashforge', model: 'AD5M Pro', gcodeState: 'IDLE', doorOpen: false }];
   let fleetStates = FLEET;
   pm.getApiStates = () => fleetStates;
-  d._meanLuma = async () => 70; // 亮帧（≥60）——暗帧判据单测再改值
+  // v179 闪铸灯控护栏接入后：flashforge 也走 _snapWithLight 灯控+luma 护栏段——
+  // 灯控桩成功（否则 lit=false + 亮帧 70 < 无基准 darkLimit 75 → 黑帧拒判，下游全偏）
+  pm.lightControlOnPrinter = async () => {};
+  pm.getClient = () => null;
+  d._meanLuma = async () => 88; // 亮帧（≥60 且 > 无基准 darkLimit 75——护栏双界内安全区）
 
   const cleanVerdict = { empty: true, cautious: false, lowBed: false, lightGrayDowngraded: false, note: '板空（差分——与空板基准一致）' };
 

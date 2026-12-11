@@ -2460,3 +2460,15 @@
 - **测试**：v178-audit-fix-test 15 断言+index-list-runtime-smoke-test 6 断言（**运行时冒烟**——new Function 包载源码+最小 DOM/fetch stub 真跑 loadList/nudgeHolder/toggleHist，静态锚测不出作用域错误的方法论落地）；flashforge-client-test heating 锚反转。全量 79 套 EXIT=0。
 - **已部署线上验证**：health 200+process-rules 未登录 401 实锤+SIGKILL/_ftpsQueueTail 落位+error log 干净+uptime 稳定。
 - **四工位不稳定根源共识**（结构性根治建议，未动代码）：①清理义务分散多 return 分支（lastAcceptFor 同族七代）→finally 统一裁决+表驱动；②fire-and-forget+err.message-only 吞错（全域 49:1 丢栈+~90 处注释型空 catch）→logErr 带栈工具+空 catch lint 门；③五份状态副本靠事件同步无单一权威→闸与占用收敛单一状态对象；④requireUser 形态分裂→启动断言；⑤reservationStore/authStore 全量重写式持久化→mtime 缓存补齐+增量 jsonl。
+
+
+## v179 · 2026-12-11 · 纯 SFTP（锚点待归档） · feat
+**视觉巡检+升板回板策略迭代批（曼波令「巡检视觉模块并继续迭代避免曝光问题并跑通可跑机型的自动升板回板拍照策略，已经在工作的机子先不做」）**
+- **巡检端点**：GET /api/printers/:id/visual-inspect（admin）——无副作用巡检（带灯快照+亮度+判定链全景+基准状态），零入库零摘闸零验收语义；默认不动机械（lift=0），lift=1 且拓竹系+canJogMachine+无闸才真抬 Z（升板回板全链真机验证入口）；在打机 409 拒绝（X1C 实测）。
+- **闪铸灯控护栏接入**：_snapWithLight「闪铸无灯控」直拍短路退役（注释与 flashforge.js:403 lightControl_cmd 实现不符，黑帧/过曝防线对 A5P/C5P 整机失效）——统一灯控路径，真机验证灯控受柄（A5P luma 137/C5P 131 实锤）。
+- **A1mini 纯 lowBed 回中优先**（曼波点名）：_bedRecenterNow/_isBedMover 方法抽取（30min 节流单一实现），_recheckWithLift 拓竹分支入口滑动床机型先 G28 回中→重拍→仍 lowBed 才走抬 Z 链（原纯 lowBed 直接抬 Z 对 Y 滑动床无效）。
+- **归位加固**：归位失败重试×1+滑动床 G28 绝对归位兜底；抬升单步重拍重试×1（EOF 帧瞬断不浪费已动 Z）。
+- **OVERLUMA 逐机覆盖**：VISUAL_OVERLUMA_MODEL_<型号> 键（205 是 A1mini 标定值，X1C/H2D 曝光特性不同）。
+- **真机巡检战果**（六机全覆盖）：A5P/C5P 闪铸灯控首战全通；P1S 判有件（色域剧变-10+目视白色残留实锤）但闸空=撞板风险窗口→已挂 manual 闸（防撞板，取件后放行）；A1mini/H2D 判定与闸语义全一致；C5P lowBed 实锤（首拍 ROI<30%=每轮软复审根因）+基准 206h 超龄——force 重采涉盲区风险留曼波裁决；P1S 基准 295h/判有件一致。
+- **发现与记档**：生产日志真路径=$HOME/.pm2/logs（记忆 .pm2logs 缺 /logs——此前 error log 检查多为空扫）；C5P 弹窗恢复链×验收放行链互搏循环（024/019 反复恢复-挂闸-放行，givenUp 已空疑似自愈，待观察）；基准老化普遍态（A1mini 像素差 70%/C5P 41%/H2D 52%/P1S 28-54%，判空靠 edge 硬撑）。
+- 测试：v179-visual-strategy-test 8 断言+baseline-recalibration/visual-pose 锚适配（v179 重构语义等价）。全量 80 套 EXIT=0。已部署 health 200。
