@@ -29,6 +29,28 @@ router.get('/fleet', requireUser(), (req, res) => {
   res.json({ machines: require('../services/printerFleet').load() });
 });
 
+// ---------- 耗材台账只读（v177 数据看板消费；台账本体 materialLedger.js，v169 落地） ----------
+// 投影裁剪：candidates 全量槽清单/评分细节不外带，看板只聚合材料×时长×结果口径
+router.get('/material-ledger', requireUser(), (req, res) => {
+  try {
+    const entries = require('../services/materialLedger').read().map((e) => (
+      e.kind === 'decision'
+        ? {
+          kind: e.kind, ts: e.ts, decisionId: e.decisionId, printer: e.printer,
+          materialType: e.task ? e.task.materialType : null,
+          color: e.task ? e.task.color : null,
+          estMinutes: e.task ? e.task.estMinutes : null,
+          quantity: e.task ? e.task.quantity : null,
+          method: e.method,
+        }
+        : { kind: e.kind, ts: e.ts, decisionId: e.decisionId, outcome: e.outcome, actualMinutes: e.actualMinutes, reason: e.reason }
+    ));
+    res.json({ entries });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 温度历史 / AMS 特种槽位隔离 / AMS 手动同步端点已随 D 线拆分（2026-12-05 G 工位）
 // 迁入 routes/printers.js——挂载点统一在 index.js 的 printers 路由组块（原 :id 路由位置）
 

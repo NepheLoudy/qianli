@@ -37,6 +37,19 @@ function normalizeQueryValue(v) {
   return Array.isArray(v) ? v[v.length - 1] : v;
 }
 
+// v177 页内取件码透出（②②批次）：码=一次性强确认凭证（skipVisual 直摘），DM 通道只发
+// 本人——页内同权限口径：仅申请人本人与 reviewer/admin 可见，其余请求者响应里不出码
+// 字段。绝不挂 /api/dispatch/queue（全员可读端点）。
+function withPickupCodes(list, req) {
+  const privileged = !!req.user && ['reviewer', 'admin'].includes(req.user.role);
+  return list.map((r) => {
+    const mine = !!req.user && r.submittedBy === req.user.id;
+    if (!mine && !privileged) return r;
+    const pk = dispatcher.getPickupCodeFor(r.id);
+    return pk ? { ...r, pickupCode: pk.code, pickupCodeExpiresAt: new Date(pk.expiresAt).toISOString() } : r;
+  });
+}
+
 router.get('/', requireUser(), async (req, res) => {
   try {
     const isQuery = RESERVATION_QUERY_KEYS.some((k) => req.query[k] !== undefined);
@@ -47,10 +60,10 @@ router.get('/', requireUser(), async (req, res) => {
         if (req.query[k] !== undefined) queryOpts[k] = normalizeQueryValue(req.query[k]);
       }
       const { records, total, page, pageSize } = reservationStore.query(queryOpts);
-      return res.json({ records: records.map(slimReservation), total, page, pageSize });
+      return res.json({ records: withPickupCodes(records.map(slimReservation), req), total, page, pageSize });
     }
     const reservations = await reservationService.getAllReservations();
-    res.json(reservations.map(slimReservation));
+    res.json(withPickupCodes(reservations.map(slimReservation), req));
   } catch (err) {
     console.error('获取预约列表失败:', err);
     res.status(500).json({ error: err.message });
@@ -598,7 +611,7 @@ router.get('/:id', requireUser(), async (req, res) => {
     if (!reservation) {
       return res.status(404).json({ error: '预约记录不存在' });
     }
-    res.json(reservation);
+    res.json(withPickupCodes([reservation], req)[0]);
   } catch (err) {
     console.error('获取预约失败:', err);
     res.status(500).json({ error: err.message });

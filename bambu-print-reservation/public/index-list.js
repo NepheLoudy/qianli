@@ -10,9 +10,24 @@ async function loadList() {
   window.__records = records; // 行内操作从缓存取单（避免 onclick 内联 JSON 截断）
   loadGivenUp();
   renderHeatmap(records); // v64 热力日历（近 12 周提单密度）
-  const shown = $('onlyPending')?.checked ? records.filter(r => r.status === '待审批') : records;
+  // v177 三档过滤（②①批次，可叠加）：只看待审批 ∧ 只看我的 ∧ 关键字——全在前端过滤
+  //（/api/reservations 数组形态本就全量返回 355+ 条，翻页难在过滤不在数据量）
+  const kw = ($('listSearch')?.value || '').trim().toLowerCase();
+  const shown = records.filter((r) => {
+    if ($('onlyPending')?.checked && r.status !== '待审批') return false;
+    if ($('onlyMine')?.checked && !(ME && r.submittedBy === ME.id)) return false;
+    if (kw) {
+      const hay = `${r.id} ${r.fileName || ''} ${r.applicant || ''} ${r.materialType || ''} ${r.color || ''} ${r.printer || ''} ${r.status || ''}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
   const box = $('list');
-  if (!Array.isArray(shown) || shown.length === 0) { box.innerHTML = `<div class="empty">${$('onlyPending')?.checked ? '暂无待审批单' : '暂无预约记录'}</div>`; return; }
+  const anyFilter = $('onlyPending')?.checked || $('onlyMine')?.checked || !!kw;
+  if (!Array.isArray(shown) || shown.length === 0) {
+    box.innerHTML = `<div class="empty">${anyFilter ? '无匹配单据——试试放宽上方的过滤/搜索条件' : ($('onlyPending')?.checked ? '暂无待审批单' : '暂无预约记录')}</div>`;
+    return;
+  }
   const printers = window.__printers || [];
   // v67 行动分区（第一性原理：按「用户此刻要做什么」分组，不再统一时间流）：
   //   ① 需要行动（等取件 / 放弃池待恢复）——醒目置顶
@@ -107,7 +122,9 @@ async function loadList() {
         ? `<br><span class="detail" style="color:var(--warn)">📦 已确认 · 视觉核对中（板面疑似有件，系统复查后自动放行，最快约 30 分钟）</span>`
         : (receiptDone
           ? `<br><span class="detail">📦 已回执（${esc(r.receipt.by)}）</span>`
-          : '<br><span class="detail" style="color:var(--warn)">📦 等取件</span>'))
+          // v177 取件码页内展示（②②批次）：码只对本人/reviewer 透出（后端 withPickupCodes
+          // 口径），DM 之外的第二通道——飞书回复 /print-pickup <码> 等效页面确认
+          : `<br><span class="detail" style="color:var(--warn)">📦 等取件${r.pickupCode ? ` · 取件码 <b>${esc(r.pickupCode)}</b>（飞书回复 /print-pickup ${esc(r.pickupCode)} 可直接回执）` : ''}</span>`))
       : '';
     // 放弃池显形（2026-10-29）：重试耗尽的单状态仍写「排队中」（人工恢复白名单需要），
     // 列表里看不出它其实已不在队列——R20261029-002 实案曼波误以为在排队等位。
@@ -126,7 +143,7 @@ async function loadList() {
       && (r.history || []).slice(-1).some((h) => (h.note || '').includes('视觉模块工作中'));
     const statusLabel = visuallyChecking ? '识别中' : r.status;
     return `<tr>
-      <td data-label="单号"><b>${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td>
+      <td data-label="单号"><b class="recLink" title="查看详情（可分享链接 ?id=${esc(r.id)}）" onclick="openRecordDetail('${r.id}')">${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td>
       <td data-label="状态"><span class="badge s-${esc(r.status)}${visuallyChecking ? ' s-识别中' : ''}">${esc(statusLabel)}</span>${r.printer ? '<br><span class="detail">' + esc(r.printer) + '</span>' : ''}${receiptTag}${extGateNote}${deadTag}${liveProg}${queueLive}</td>
       <td data-label="发起人">${esc(r.applicant || '?')}${mine ? '<br><span class="detail">(我)</span>' : ''}<br><span class="detail">${esc(r.fileName || '')}</span></td>
       <td data-label="需求">${esc(r.materialType || '?')}${r.color ? '×' + esc(r.color) : ''}${r.isUrgent ? ' ⚡' : ''}${r.quantity > 1 ? ' ×' + r.quantity + '件' : ''}</td>
@@ -623,5 +640,66 @@ async function doRecover(recordId, dlg) {
   dlg.close();
   toast(data.manualOnly ? `📝 ${data.message}` : `✅ ${data.message}`);
   loadList();
+}
+
+/* ================= v177 ②①搜索防抖 + ②③单据详情深链（E-5 中期留档转正） ================= */
+
+/** 搜索框防抖（250ms）：每键触发全表重绘太浪费，15s 自动刷新又要求输入保留——
+ *  控件在卡头不动（loadList 只重绘 #list），value 天然跨刷新存活 */
+var __listSearchTimer = null;
+function onListSearchInput() {
+  if (__listSearchTimer) clearTimeout(__listSearchTimer);
+  __listSearchTimer = setTimeout(loadList, 250);
+}
+
+/** 单据详情弹层（E-5，v177 转正）：点单号拉 /api/reservations/:id 全量详情——
+ *  列表 DTO 截 history（2 条）/切片参数（6 项），这里给全量轨迹与完整参数；
+ *  深链 index.html?id=Rxxx 自动打开（单据可分享/收藏）。纯只读：操作按钮仍在列表行 */
+async function openRecordDetail(id) {
+  const res = await fetch(`/api/reservations/${encodeURIComponent(id)}`).catch(() => null);
+  if (!res || !res.ok) {
+    toast('❌ ' + (res && res.status === 404 ? '预约记录不存在' : res && res.status === 401 ? '请先登录' : '详情加载失败'));
+    return;
+  }
+  const r = await res.json();
+  const params = r.processParams ? Object.entries(r.processParams)
+    .filter(([k, v]) => !['materialExclude', 'materialPrefer'].includes(k) && v !== '' && v !== null && !(Array.isArray(v) && !v.length)) : [];
+  const emb = Object.entries((r.embeddedParams && r.embeddedParams.params) || {});
+  const rules = (r.appliedRules || []).map((x) => esc(x.reason)).join('；');
+  const hist = (r.history || []).slice().reverse()
+    .map((h) => `<div>${esc(fmtLocalTime(h.at, true))} → ${esc(h.to)}${h.note ? `（${esc(h.note)}）` : ''}</div>`).join('');
+  const dlg = document.createElement('dialog');
+  dlg.className = 'recDlg';
+  dlg.innerHTML = `
+    <h3 style="font-size:15px;margin-bottom:4px">${esc(r.id)} <span class="badge s-${esc(r.status)}">${esc(r.status)}</span>${r.isUrgent ? ' ⚡' : ''}</h3>
+    <div class="detail" style="margin-bottom:8px">${esc(r.applicant || '?')} 提交于 ${esc(fmtLocalTime(r.createdAt, true))}${r.printer ? ` · ${esc(r.printer)}` : ''}</div>
+    <table class="detailTbl">
+      <tr><td>文件</td><td>${esc(r.fileName || '')}</td></tr>
+      <tr><td>需求</td><td>${esc(r.materialType || '?')}${r.color ? ' × ' + esc(r.color) : ''}${r.quantity > 1 ? ` × ${r.quantity} 件` : ''}</td></tr>
+      ${r.pickupCode ? `<tr><td>取件码</td><td><b>${esc(r.pickupCode)}</b>（飞书回复 /print-pickup ${esc(r.pickupCode)} 可直接回执）</td></tr>` : ''}
+      ${r.receipt ? `<tr><td>取件回执</td><td>${esc(r.receipt.by)} · ${esc(fmtLocalTime(r.receipt.at, true))}</td></tr>` : ''}
+    </table>
+    ${emb.length ? `<div class="detail" style="margin-top:8px"><b>内嵌切片参数</b>　${emb.map(([k, v]) => esc((PARAM_LABELS[k] || k) + '=' + v)).join(' · ')}</div>` : ''}
+    ${params.length ? `<div class="detail" style="margin-top:8px"><b>工况参数</b>　${params.map(([k, v]) => esc((PARAM_LABELS[k] || k) + '=' + (Array.isArray(v) ? v.join('|') : v))).join(' · ')}</div>` : ''}
+    ${rules ? `<div class="detail" style="margin-top:8px"><b>规则依据</b>　${rules}</div>` : ''}
+    <div style="margin-top:10px"><b style="font-size:13px">完整轨迹（${(r.history || []).length} 条）</b>
+      <div class="detail" style="margin-top:6px;line-height:1.9">${hist || '（无轨迹）'}</div></div>
+    <div class="actions" style="margin-top:12px">
+      ${['已完成', '已取消'].includes(r.status) ? `<button class="mini" onclick="this.closest('dialog').close();reprint('${r.id}')">复刻为新单</button>` : ''}
+      <button class="mini" onclick="this.closest('dialog').close()">关闭</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+}
+
+/** 深链入口（E-5）：/index.html?id=Rxxx——登录就绪后自动打开该单详情弹层；
+ *  打开即清参（replaceState），15s 轮询重绘不会重复弹 */
+function maybeOpenDeepLink() {
+  let id = null;
+  try { id = new URLSearchParams(location.search).get('id'); } catch { /* 无参忽略 */ }
+  if (!id) return;
+  try { history.replaceState(null, '', location.pathname); } catch { /* file:// 等场景忽略 */ }
+  openRecordDetail(id);
 }
 

@@ -854,6 +854,20 @@ function installAcceptance(proto, helpers = {}) {
   };
 
   /**
+   * 取件码按单反查（v177 页内展示批）：返回 {code, expiresAt} 或 null——一单一码，
+   * 过期/已消费即查无。调用纪律：码=一次性强确认凭证（skipVisual 直摘），路由层
+   * 只对申请人本人与 reviewer/admin 透出（/api/dispatch/queue 全员可读，码绝不进那里）。
+   */
+  proto.getPickupCodeFor = function (recordId) {
+    const now = Date.now();
+    for (const [c, v] of this.pickupCodes) {
+      if (v.expiresAt < now) { this.pickupCodes.delete(c); continue; }
+      if (v.recordId === recordId) return { code: c, expiresAt: v.expiresAt };
+    }
+    return null;
+  };
+
+  /**
    * 取件码回执（飞书回复 /print-pickup 码）：校验归属 → 单据落回执 → 清闸放行队列 →
    * 清机端残留（拓竹 clean_print_error / 闪铸清屏弹窗）。清残留失败不影响回执（只记日志）。
    * @param {(id:string)=>string} getBoundOpenId 单据 → 绑定 openId（归属校验，空则不校验）

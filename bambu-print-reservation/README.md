@@ -43,6 +43,7 @@
 
 - **文件格式↔品牌隔离（v53）**：拓竹吃 Bambu Studio 3mf、闪铸吃 FlashPrint/Orca（闪铸 profile）切片产物——切片格式互不兼容，分发匹配按**内嵌机型指纹**隔离（切片文件内嵌 printer_model 优先，扩展名仅兜底），跨品牌机不可见；提交口径两品牌统一 .gcode.3mf（纯 .gcode/.gx/.g 一律 400 拒收，2026-11-06 曼波令终裁）。
 - **纯内网形态（2026-10-14，4A 拔线批）**：打印机区 192.168.2.x 经 4A 上行主网（wan 拔线=无云），机器人（31.57）经静态路由 192.168.2.0/24→192.168.31.98 直连打印机 LAN 端口；拓竹本地端口（8883/990/6000）云模式/LAN 模式均常开（10-07 实测），闪铸需在屏幕开「LAN Only 模式」。主网设备看画面/观察台走本服务代理（/status.html），无需自身加路由。
+- **数据看板（v177 ③1）**：`/dashboard.html`——全量单聚合零后端状态：KPI 条（总单量/完成率/机端失败单/排队中位时长/累计时长）+状态分布+近 12 周趋势（提单蓝柱/完成绿段）+排队时长五桶分布（入队→开打，无入队轨迹按提交起算如实混口径）+失败原因 top（轨迹 type∈{fail,early-fail,reject-material,storage-hold}，人工取消不计）+材料消耗+机队使用+耗材台账摘要（`GET /api/training/material-ledger` 只读投影）。聚合函数集中 dashboard.js AGG 区（dashboard-aggregate-test 14 断言）。预约列表同批升级：三档过滤（只看待审批/只看我的/关键字搜索）+点单号开全量详情弹层（深链 `/index.html?id=Rxxx`）+「等取件」行内取件码（本人∨reviewer 可见）。
 - **状态观察台（v53）**：`/status.html`——机队卡片（状态/进度/温度/AMS 槽位盘）+ 画面（闪铸 MJPEG、拓竹 WebCodecs）+ 指令条（暂停/恢复/腔灯/停止，admin）。机队卡显示态区分（v115）：打完挂取件闸的机器黄标「等取件 📦」，与「空闲/已完成（可接单）」分开——观察台徽章、预约页机队坞、审批台改派下拉三处统一口径。
 
 ## 指令（群内 @对话型机器人 或经网关转发）
@@ -181,7 +182,7 @@ npm run push
 | `POST /api/auth/register`、`/login`、`/logout`、`GET /api/auth/me` | 无/会话 | 注册（首位=admin）、登录发 cookie、登出、当前用户 |
 | `GET /api/auth/users`、`POST /api/auth/users/:id/role` | admin | 用户名册与角色升降 |
 | `POST /api/reservations` | 登录 | multipart：`file`（≤200MB）+ materialType*/color/quantity/assignedPrinter/selection(JSON)；发起人取登录身份；提交即 `applyRules` 定档，硬冲突 400 |
-| `GET /api/reservations`、`GET /api/reservations/:id` | 登录 | 本地存储查询（含参数快照/规则依据/状态轨迹） |
+| `GET /api/reservations`、`GET /api/reservations/:id` | 登录 | 本地存储查询（含参数快照/规则依据/状态轨迹）；v177 起对申请人本人∨reviewer/admin 附带 pickupCode（一次性取件码，页内展示用——绝不进全员可读的 /api/dispatch/queue） |
 | `POST /api/reservations/:id/approve`、`/reject`、`/review` | reviewer+ | 审批动作（仅待审批单可批/驳；通过即入队并回写排队中） |
 | `POST /api/reservations/:id/cancel`、`DELETE /api/reservations/:id` | 本人或 reviewer+ | 取消（排队/分发中/打印中均由 dequeue 兜住） |
 | `POST /api/reservations/:id/reprint` | 登录 | 复刻：已完成单一键带参重提（服务端复制源文件，需求链路重新定档） |
@@ -200,7 +201,7 @@ npm run push
 ## 测试
 
 ```
-npm test    # 全量自动发现 test/*-test.js（当前 76 套，与 push.js 闸门同源）
+npm test    # 全量自动发现 test/*-test.js（当前 77 套，与 push.js 闸门同源）
 ```
 
 覆盖：分发引擎（匹配/持久化/闸门竞态）、预约状态机、标签池与规则库、学习回路三件套（param-model 15 断言含 MLP 反向传播正弦证据/饱和曲线竞技场）、几何链路（体检/摆向/分层）、账号与运营、切片与打印机协议、分页查询（v91，27 项含数组参数防御）与复刻血缘（v91，5 项）。各套清单见 [ONBOARDING.md](ONBOARDING.md) 第 9 节。

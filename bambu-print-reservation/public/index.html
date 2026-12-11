@@ -84,6 +84,14 @@
   .histToggle, .paramToggle { color: var(--accent); cursor: pointer; font-size: 12.5px; user-select: none; }
   .histToggle:hover, .paramToggle:hover { text-decoration: underline; }
 
+  /* ---- 单据详情弹层（E-5 深链页，v177）：点单号/深链 ?id= 打开全量详情 ---- */
+  .recLink { color: var(--accent); cursor: pointer; }
+  .recLink:hover { text-decoration: underline; }
+  dialog.recDlg { width: min(720px, calc(100vw - 40px)); max-height: calc(100vh - 80px); overflow: auto; padding: 18px 22px; }
+  dialog.recDlg .detailTbl { width: 100%; font-size: 13px; border-collapse: collapse; }
+  dialog.recDlg .detailTbl td { border-bottom: 1px solid var(--line); padding: 5px 8px 5px 0; vertical-align: top; }
+  dialog.recDlg .detailTbl td:first-child { color: var(--subtle); white-space: nowrap; width: 72px; letter-spacing: .08em; font-size: 11.5px; }
+
   /* ---- 比例尺 / 预览 / 模型特征 chips ---- */
   .scaleRow { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
   .scaleRow input[type=range] { flex: 1; accent-color: var(--accent); }
@@ -155,7 +163,7 @@
       </div>
     </div>
     <div class="userbox" id="userbox"></div>
-    <nav class="site-nav"><a href="/" class="on">预约中心</a><a href="/approve.html">审批台</a><a href="/train.html">训练台</a><a href="/status.html">观察台</a><a href="/guide.html">说明书</a></nav>
+    <nav class="site-nav"><a href="/" class="on">预约中心</a><a href="/approve.html">审批台</a><a href="/train.html">训练台</a><a href="/status.html">观察台</a><a href="/dashboard.html">数据看板</a><a href="/guide.html">说明书</a></nav>
     <button class="theme-toggle" id="themeToggle" data-no-loading="1" onclick="toggleTheme()" title="切换亮/暗主题"><span id="themeIcon">◐</span></button>
   </div>
 </header>
@@ -280,6 +288,9 @@
       <h2>📋 预约记录 <span class="sub" style="display:inline">(每 15s 自动刷新)</span>
         <label style="display:inline-flex;align-items:center;gap:4px;margin-left:10px;font-size:12px;color:var(--muted)">
           <input type="checkbox" id="onlyPending" onchange="loadList()" style="width:auto">只看待审批</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin-left:10px;font-size:12px;color:var(--muted)">
+          <input type="checkbox" id="onlyMine" onchange="loadList()" style="width:auto">只看我的</label>
+        <input type="search" id="listSearch" placeholder="搜索单号/文件/发起人/材料…" oninput="onListSearchInput()" style="margin-left:10px;width:210px;font-size:12.5px;padding:4px 8px">
       </h2>
       <div class="overview-strip" id="ovStrip" style="margin-bottom:10px">
         <span class="overview-num" id="ovTotal">—</span><span class="overview-cap">近 12 周提单</span>

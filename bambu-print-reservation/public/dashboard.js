@@ -1,0 +1,274 @@
+// dashboard.js · 数据看板（v177 ③1 批次，曼波裁决「全推全做」）
+// 数据源：GET /api/reservations（全量数组）+ GET /api/training/material-ledger（耗材台账投影）
+// 纯前端聚合零后端状态；聚合函数集中在 AGG 区（test/dashboard-aggregate-test.js 抽段 eval 直跑）
+'use strict';
+
+// ==== AGG-BEGIN（node 测试抽段：本区块不引用 DOM/window/fetch） ====
+
+/** 机端失败/异常轨迹判定：受控 type 四类（v168 词表）+ 旧数据无 type 关键词兜底。
+ *  用户取消（type=cancel/note 含「人工取消」/「已被人工取消」）不计——那是人的决定不是机器故障 */
+function dashIsFailEntry(h) {
+  if (!h) return false;
+  const note = String(h.note || '');
+  if (h.type) return ['fail', 'early-fail', 'reject-material', 'storage-hold'].includes(h.type);
+  if (/人工取消|已被人工/.test(note)) return false;
+  return /打印失败|失败重排|拒收|熔断/.test(note) || /失败/.test(String(h.to || ''));
+}
+
+/** 单据失败证据条目列表（一单可多次失败重排——全部返回，去重由聚合层负责） */
+function dashFailEntries(r) {
+  return (r.history || []).filter(dashIsFailEntry);
+}
+
+/** 失败原因归类（人话短标）：从轨迹 note 提关键词——与实际写入文案对齐
+ * （failTask「打印失败重排：<原因>」/ early-fail「早期失败熔断…」/ v112「存储熔断」） */
+function dashFailLabel(note) {
+  const n = String(note || '');
+  if (/断料|耗材用尽|料尽|缺料/.test(n)) return '断料/缺料';
+  if (/口径/.test(n)) return '喷嘴口径不匹配';
+  if (/存储|sdcard|553/i.test(n)) return '存储掉卡/熔断';
+  if (/拒收|材料.*不匹配|不匹配/.test(n)) return '材料不匹配拒收';
+  if (/早期失败|文件级|切片设置/.test(n)) return '文件级失败（切片/文件问题）';
+  if (/幽灵|无回报|假失败/.test(n)) return '机端无回报（幽灵失败）';
+  if (/超时|timeout|Command timeout/i.test(n)) return '指令超时/掉线';
+  if (/温度|热床|喷嘴.*异常/.test(n)) return '温度异常';
+  if (/堵|卡料|回抽/.test(n)) return '堵料/卡料';
+  if (/跌|掉件|模型跌落/.test(n)) return '跌件/模型脱落';
+  return '其他机端异常';
+}
+
+/** 失败原因聚合 top：[{label, n}] 按次数降序（cap=0 不截断） */
+function dashFailBreakdown(records, cap) {
+  const byLabel = {};
+  for (const r of records || []) {
+    const seen = new Set(); // 一单同类多次失败只计一次（按单计数不按轮次）
+    for (const h of dashFailEntries(r)) {
+      const label = dashFailLabel(h.note);
+      if (seen.has(label)) continue;
+      seen.add(label);
+      byLabel[label] = (byLabel[label] || 0) + 1;
+    }
+  }
+  const rows = Object.entries(byLabel).map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n);
+  if (cap && rows.length > cap) {
+    const rest = rows.slice(cap).reduce((s, r) => s + r.n, 0);
+    return rows.slice(0, cap).concat([{ label: '其他', n: rest }]);
+  }
+  return rows;
+}
+
+/** 状态计数：[{status, n}] 按数降序（底层 7 态直读，看板不做「识别中」派生——那是列表展示层） */
+function dashStatusCounts(records) {
+  const by = {};
+  for (const r of records || []) by[r.status || '未知'] = (by[r.status || '未知'] || 0) + 1;
+  return Object.entries(by).map(([status, n]) => ({ status, n })).sort((a, b) => b.n - a.n);
+}
+
+/** 成功率（终态口径）：已完成 /（已完成+已取消+已驳回） */
+function dashSuccessRate(records) {
+  let done = 0, cancelled = 0, rejected = 0;
+  for (const r of records || []) {
+    if (r.status === '已完成') done++;
+    else if (r.status === '已取消') cancelled++;
+    else if (r.status === '已驳回') rejected++;
+  }
+  const terminal = done + cancelled + rejected;
+  return { done, cancelled, rejected, terminal, rate: terminal ? Math.round((done / terminal) * 1000) / 10 : null };
+}
+
+/** 排队等待分钟数：入队→开始打印；无入队轨迹按提交起算（含审批等待，如实混口径）。
+ *  只统计真开过打的单（有「打印中」轨迹）；等待=负值/溢出（时间戳乱序）跳过 */
+function dashWaitMinutes(r) {
+  const hist = r.history || [];
+  const start = hist.find((h) => h.to === '打印中');
+  if (!start) return null;
+  const enq = hist.find((h) => (h.type === 'queue' && !/回滚|失败/.test(String(h.note || ''))) || /已进入打印队列/.test(String(h.note || '')));
+  const t0 = new Date((enq && enq.at) || r.createdAt).getTime();
+  const t1 = new Date(start.at).getTime();
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 < t0) return null;
+  return Math.round((t1 - t0) / 60000);
+}
+
+/** 排队时长分布：5 桶 + 中位数。桶形固定（≤30m / 30m–2h / 2h–6h / 6–24h / >24h） */
+function dashWaitBuckets(records) {
+  const waits = (records || []).map(dashWaitMinutes).filter((m) => m != null).sort((a, b) => a - b);
+  const buckets = [
+    { label: '≤30m', min: 0, max: 30, n: 0 },
+    { label: '30m–2h', min: 30, max: 120, n: 0 },
+    { label: '2h–6h', min: 120, max: 360, n: 0 },
+    { label: '6–24h', min: 360, max: 1440, n: 0 },
+    { label: '>24h', min: 1440, max: Infinity, n: 0 },
+  ];
+  for (const m of waits) {
+    const b = buckets.find((x) => m >= x.min && m < x.max);
+    if (b) b.n++;
+  }
+  const median = waits.length ? waits[Math.floor(waits.length / 2)] : null;
+  return { buckets, median, samples: waits.length };
+}
+
+/** 近 N 周趋势（本地日历周，周一起点——与 v83 热力图同口径）：[{label, total, done}] */
+function dashWeekTrend(records, weeks) {
+  const out = [];
+  const now = new Date(); now.setHours(0, 0, 0, 0);
+  const thisMonday = new Date(now);
+  thisMonday.setDate(thisMonday.getDate() - ((thisMonday.getDay() + 6) % 7));
+  for (let i = (weeks || 12) - 1; i >= 0; i--) {
+    const s = new Date(thisMonday); s.setDate(s.getDate() - i * 7);
+    const e = new Date(s); e.setDate(e.getDate() + 7);
+    const inRange = (r) => { const t = new Date(r.createdAt).getTime(); return Number.isFinite(t) && t >= s.getTime() && t < e.getTime(); };
+    const list = (records || []).filter(inRange);
+    out.push({
+      label: `${s.getMonth() + 1}/${s.getDate()}`,
+      total: list.length,
+      done: list.filter((r) => r.status === '已完成').length,
+    });
+  }
+  return out;
+}
+
+/** 材料聚合（已完成单口径——打完的才谈「消耗」）：[{material, orders, estHours}] 降序 */
+function dashMaterial(records) {
+  const by = {};
+  for (const r of records || []) {
+    if (r.status !== '已完成') continue;
+    const m = String(r.materialType || '未标注').trim() || '未标注';
+    if (!by[m]) by[m] = { material: m, orders: 0, estMinutes: 0 };
+    by[m].orders++;
+    const est = Number(r.estMinutes);
+    if (Number.isFinite(est) && est > 0) by[m].estMinutes += est;
+  }
+  return Object.values(by).sort((a, b) => b.orders - a.orders);
+}
+
+/** 机队使用：[{printer, orders, done, hours}]（打印中单的 printer 归属随单）降序 */
+function dashPrinter(records) {
+  const by = {};
+  for (const r of records || []) {
+    const p = String(r.printer || '').trim();
+    if (!p) continue;
+    if (!by[p]) by[p] = { printer: p, orders: 0, done: 0, estMinutes: 0 };
+    by[p].orders++;
+    if (r.status === '已完成') by[p].done++;
+    const est = Number(r.estMinutes);
+    if (Number.isFinite(est) && est > 0) by[p].estMinutes += est;
+  }
+  return Object.values(by).sort((a, b) => b.orders - a.orders);
+}
+
+/** KPI 总览：全量/终态/完成率/中位等待/近7天/机端失败单数 */
+function dashKpis(records) {
+  const rate = dashSuccessRate(records);
+  const wait = dashWaitBuckets(records);
+  const weekAgo = Date.now() - 7 * 86400000;
+  let last7 = 0, failRecords = 0;
+  for (const r of records || []) {
+    const t = new Date(r.createdAt).getTime();
+    if (Number.isFinite(t) && t >= weekAgo) last7++;
+    if (dashFailEntries(r).length) failRecords++;
+  }
+  return {
+    total: (records || []).length,
+    done: rate.done,
+    rate: rate.rate,
+    medianWaitMin: wait.median,
+    last7,
+    failRecords,
+    hasFailData: (records || []).some((r) => (r.history || []).some((h) => h.type)), // v168 前旧单无 type
+  };
+}
+
+/** 分钟 → 人话时长（90 →「1.5h」，45 →「45m」，null →「—」） */
+function dashFmtHours(min) {
+  const m = Number(min);
+  if (!Number.isFinite(m) || m <= 0) return '—';
+  return m >= 60 ? `${(Math.round(m / 6) / 10).toFixed(1).replace(/\.0$/, '')}h` : `${Math.round(m)}m`;
+}
+
+// ==== AGG-END ====
+
+// ---------- 渲染层（DOM） ----------
+
+var $ = (id) => document.getElementById(id);
+function dashToast(msg) { const t = $('toast'); if (!t) return; t.textContent = msg; t.style.display = 'block'; setTimeout(() => { t.style.display = 'none'; }, 4000); }
+
+/** 聚合横条：rows=[{label, n, extra, tone}]，max 不传自动取最大 n */
+function dashAggRows(rows, max, unitFn) {
+  if (!rows.length) return '<div class="detail">暂无数据</div>';
+  const top = rows.slice(0, 8);
+  const maxV = max || Math.max(...top.map((r) => r.n)) || 1;
+  return top.map((r) => `<div class="aggRow">
+    <span class="aggLabel" title="${esc(r.label)}">${esc(r.label)}</span>
+    <div class="aggTrack"><div class="aggBar ${r.tone || ''}" style="width:${Math.max(1, (r.n / maxV) * 100).toFixed(1)}%"></div></div>
+    <span class="aggVal">${unitFn ? unitFn(r) : r.n}</span>
+  </div>`).join('');
+}
+
+function renderDashboard(records, ledger) {
+  const kpi = dashKpis(records);
+  $('kpiStrip').innerHTML = `
+    <div class="kpi"><span class="kpi-num">${kpi.total}</span><span class="kpi-cap">总单量</span><span class="kpi-sub">近 7 天 +${kpi.last7}</span></div>
+    <div class="kpi"><span class="kpi-num">${kpi.rate != null ? kpi.rate + '%' : '—'}</span><span class="kpi-cap">完成率</span><span class="kpi-sub">已完成 ${kpi.done} / 终态</span></div>
+    <div class="kpi"><span class="kpi-num">${kpi.failRecords}</span><span class="kpi-cap">机端失败单</span><span class="kpi-sub">含失败重排（按单计）</span></div>
+    <div class="kpi"><span class="kpi-num">${dashFmtHours(kpi.medianWaitMin)}</span><span class="kpi-cap">排队中位时长</span><span class="kpi-sub">${kpi.medianWaitMin != null ? '开打前等待' : '暂无已开打单'}</span></div>
+    <div class="kpi"><span class="kpi-num">${dashFmtHours(dashMaterial(records).reduce((s, m) => s + m.estMinutes, 0))}</span><span class="kpi-cap">累计打印时长</span><span class="kpi-sub">已完成单预计口径合计</span></div>`;
+
+  $('statusDist').innerHTML = dashAggRows(dashStatusCounts(records), null, (r) => `${r.n} 单`);
+  $('failDist').innerHTML = dashFailBreakdown(records, 6).length
+    ? dashAggRows(dashFailBreakdown(records, 6), null, (r) => `${r.n} 单`).replace(/aggBar /g, 'aggBar bad ')
+    : '<div class="detail">暂无机端失败记录</div>';
+  const wait = dashWaitBuckets(records);
+  $('waitDist').innerHTML = (wait.samples ? dashAggRows(wait.buckets.map((b) => ({ label: b.label, n: b.n })), null, (r) => `${r.n} 单`).replace(/aggBar /g, 'aggBar ok ') : '<div class="detail">暂无已开打单</div>')
+    + `<div class="detail" style="margin-top:8px">中位等待 ${dashFmtHours(wait.median)}（样本 ${wait.samples} 单）${kpi.hasFailData ? '' : ' · 旧单无类型标注，失败口径按关键词兜底'}</div>`;
+  $('materialDist').innerHTML = dashAggRows(dashMaterial(records).map((m) => ({ label: m.material, n: m.orders, est: m.estMinutes })), null, (r) => `${r.n} 单 · ${dashFmtHours(r.est)}`);
+  $('printerDist').innerHTML = dashAggRows(dashPrinter(records).map((p) => ({ label: p.printer, n: p.orders, est: p.estMinutes })), null, (r) => `${r.n} 单 · ${dashFmtHours(r.est)}`);
+
+  // 周趋势（近 12 周，周一起点；总单蓝柱 + 完成绿段叠加）
+  const weeks = dashWeekTrend(records, 12);
+  const maxW = Math.max(...weeks.map((w) => w.total)) || 1;
+  $('weekCols').innerHTML = weeks.map((w) => `<div class="weekCol" title="${esc(w.label)}：提单 ${w.total} / 完成 ${w.done}">
+    <span class="wkNum">${w.total || ''}</span>
+    <div class="wkBar" style="height:${Math.max(2, (w.total / maxW) * 84)}px">${w.done ? `<div class="wkDone" style="height:${(w.done / Math.max(1, w.total)) * 100}%"></div>` : ''}</div>
+    <span class="wkCap">${esc(w.label)}</span>
+  </div>`).join('');
+
+  // 台账摘要（v169 起有数据；空台账如实显示——数据在积累）
+  const box = $('materialDist');
+  if (ledger && ledger.entries && ledger.entries.length) {
+    const decisions = ledger.entries.filter((e) => e.kind === 'decision');
+    const outcomes = ledger.entries.filter((e) => e.kind === 'outcome');
+    const okOut = outcomes.filter((o) => o.outcome === 'success');
+    const actualOk = okOut.reduce((s, o) => s + (Number(o.actualMinutes) || 0), 0);
+    if (decisions.length) {
+      box.innerHTML += `<div class="detail" style="margin-top:8px;border-top:1px dashed var(--line);padding-top:8px">耗材台账（v169 起）：${decisions.length} 次供料决策 · 实测回联 ${okOut.length} 次成功（合计 ${dashFmtHours(actualOk)}）${outcomes.length - okOut.length ? ` · ${outcomes.length - okOut.length} 次失败/取消` : ''}</div>`;
+    }
+  }
+}
+
+async function loadDashboard() {
+  let records = null;
+  try {
+    const res = await fetch('/api/reservations');
+    if (res.status === 401) { $('appBody').style.display = 'none'; $('authHint2').style.display = 'block'; return; }
+    records = await res.json();
+  } catch { dashToast('❌ 加载失败（网络）'); return; }
+  let ledger = null;
+  try {
+    const res = await fetch('/api/training/material-ledger');
+    if (res.ok) ledger = await res.json();
+  } catch { /* 台账旁路：看板主体不依赖 */ }
+  window.__dashRecords = records;
+  renderDashboard(records, ledger);
+}
+
+(async function init() {
+  try {
+    const res = await fetch('/api/auth/me');
+    const me = res.ok ? await res.json() : null;
+    if (!me) { $('authHint2').style.display = 'block'; return; }
+    $('userbox').innerHTML = `你好，<b>${esc(me.displayName)}</b><span class="role r-${me.role}">${me.role}</span> <a href="/" style="font-size:12.5px">← 预约中心</a>`;
+    $('appBody').style.display = 'block';
+    await loadDashboard();
+    setInterval(loadDashboard, 60000); // 看板 60s 节奏（聚合页不需要 15s 实时）
+  } catch { $('authHint2').style.display = 'block'; }
+})();

@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v170/v170a**（2026-12-06，取件闸 TTL 自动放行退役三线批——曼波令「24h 自动取件也去掉，一切以视觉模块为准，把曝光、板子姿态等问题都继续迭代解决」：L1 sweepReceiptHoldTtl 重写滞留升级巡检[>2h 申请人 DM+plaza+4h 节流，绝不摘闸；receiptTtlHours 默认 24→2 键名保留语义换]；L2 复查/发单两链拍照失败累积 ≥3 轮 DM reviewer 12h 节流[camFailCount 成功轮清零]；L3 闪铸 lowBed 软迭代——_poseContext M114 Z 姿态证据[Z<10mm=板位偏低姿态正常]+_lowBedSoftRetry wideBlock 放宽窗重判[std<40/亮度窗±110/minRow=0]三重护栏[只采信明确结论/判空强制 cautious/件阈值不放宽]+softVerdict 挂 snap 形状不变三消费方采信；v170a announce 简报 https 分流 P0 热修[v160 复活以来假发送实锤修复+静态锚]。visual-pose-test 16 项新建。已部署生产验证全过。锚点待归档）。上一版 v161a（2026-12-06，视觉灰区死循环根治——C5P 实案 evt_101：光照型灰区降级判空+发单链 stableEmpty 拆通道（双向误拒 bug 修复）+双链灰区升级 DM reviewer（绝不静默死等 TTL）。已部署生产验证全过。锚点 2bd7eac）。上一版 v169（2026-12-05，语义层迭代+交互简化+耗材特征回归底层——materialLedger/trayScorer/CF 闸收口/排队实况入单。已部署。锚点 bc20bb1/386a4e7/118afb4/8442459）。上一版 v168（2026-12-05，history 类型化批——词表 19 值+催办按钮+时间轴归组。已部署。锚点 89de274/21db6e2/78b0db8）。v165~v167、v160 系列、v159 系列、v158b 及更早版本条目链见文末各版条目。
+当前最新：**v177**（2026-12-11，纯 SFTP 部署，锚点待归档：②③待续批次全推全做——列表三档过滤+搜索/页内取件码（本人∨reviewer 口径）/E-5 单据详情深链弹层（?id=）/数据看板页 dashboard.html（KPI/趋势/排队分布/失败/材料/机队+台账端点）。测试 77 套全绿。同批补链：DEVLOG 头部指针 v170→v177+v171~v176 五版条目补齐（git log 反查锚点））。上一版 v176（2026-12-11，架构拆分批：acceptance 二拆 visual-chain.js 1870→1101+index.html 前端四模块 2361→357+测试锚适配 8 套，锚点 0e82c9c~b5e27e2）。上一版 v175（2026-12-10，失败原因带真码+E00xx fallback，锚点 55f2d05）。v171~v174（视觉本征判定范式切换/光照守卫/X1C 行列裁剪）条目链见文末各版条目。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2404,3 +2404,50 @@
 - **视觉病根（帧回放实锤）**：①「板被拿走」帧 dChroma **+41.2（+80%）** vs 基准——裸金属底座反光杂乱，而 chroma 通道只提取不消费；②「有件」帧 hotBlocks 12 vs occ=3 但块级在 v160 被拿掉 occupy 权（防跨光照误报）+pixelDiff 20.9% 构图大变——两帧全部判空/灰区放行。修复（visualEvidence.js V2 矩阵）：**chroma 接入判定**（occupy 线 25/empty 线 8，env 可调）+**structuralBurst 交叉守卫**（构图不稳+hotBlocks≥2×occ=结构性变化恢复 occupy 权）+光照降级分支加 chromaCleanSide 守卫（板没了≠光照）+note 区分「板面异常（板被拿走/换板）」与「有件」。
 - **实案回放验证**：无热床帧 → empty:false「色域剧变±25：板面本体变了」；有件帧 → empty:false（structuralBurst）。判空不再可能。
 - 测试：visual-pose 22 项（+2）/灰区 21 项（锚公式升五要素）/dispatcher 锚更新（直发绝迹+recover 闸）。全套 exit=0，health 200。
+
+
+## v171+v172 · 2026-12-07~09 · 顶层归档 `3dbc25d`~`7a420b5` · feat/fix
+**视觉判定范式切换（曼波裁决「不自动重采基准，换更高级的视觉方法」）：本征判定接管，基准降级灰区旁证**
+- v171+v172 主体（`3dbc25d`）：visualIntrinsic.js 无参照本征判定——三通道块网格（Sobel 梯度/亮度行内离群/色域记录），参照系=帧自身统计量，昼夜贴膜自然免疫；基准差分链降级为灰区旁证。13 实案帧回放定标（空板 E20≈1 vs 带件 E20≈5）。
+- v172a（`9588ae9`+`026fd33`）：C5P/H2D 残痕假阳性双实案（件取走残胶痕卡闸）——亮度只认亮侧+edge 降级判空旁证+structuralBurst 色域门控（残痕重构图降级 cautious 判空）。
+- v172b（`e3c944e`）：本征帧二连收口（stableEmptyC 恒 false 45 轮卡死，R20261209-002）+HMS 131090 耗材拒单入码表。
+- v172c（`ccdb4e3`）：P1S「白块」=背景反光误判（曼波裁决「P1S 绝对干净」）→ ROWS_P1S=5-9+EMPTY_TRUST_P1S=0 判空转差分。
+- v172d（`aeb08c8`）：X1C 行裁剪 ROWS=6-9（009 取件回执后复查链误判有件闸挂 4.5h——ROI 上部打印头+背板贴纸污染亮块统计，第三台踩同坑机型）。
+- v172e（`7dd4e72`）：缺料误报归因修正——持闸阻塞的队列报「等待机道释放」不再误报缺料（R20261209-006）。
+- v172f（`7a420b5`）：弹窗点名 DM 改发申请人（曼波裁决「不应该通知的是提交人吗不该通知我的」——通知受众=责任链）。
+- v172g（`a669ab8`）：拓竹速度命令名修正 speed→print_speed（机端不认 speed 静默吞，MQTT 网关 ACK≠固件执行确认，灯对照实验定链路无责）。
+- 全程已部署生产验证。
+
+## v173 · 2026-12-10 · 顶层归档 `95df3e7` · fix
+**光照剧变守卫+external 闸滞留升级补链——P1S 空板假有件夜挂 8h 实案**
+- P1S 空板假有件：基准暗帧 vs 亮帧 brightnessShift +55.6 亮度补偿失效（只抗平移抗不了反差重构）→54% 假有件；守卫=±35 超线大差异降级灰区。
+- 「独立升级链」注释谎言型死功能（external 闸升级从未实现）→补链 DM 相关人；曼波裁决夜间群聊静默不变。
+- 002 黑件案=取件闸滞留非视觉误判（本征抓到了黑件 hotM=10）。
+
+## v174 · 2026-12-10 · 顶层归档 `b38bfce`+`cc230d1`+`ee1d205` · fix
+**X1C 列裁剪 COLS=4-13——008 大符板件卡 20h 实案**
+- 背板贴纸反光带 gx14-17 静态亮区 hotM 9-10 误判有件（v172d 行裁剪后残余通道）——裁剪要行列双查（v172d+本版）。
+- v174b（`cc230d1`）：持闸候补状态白名单补 FAILED 残留态——「缺料 PETG×#161616」误报根因（X1C 挂 external 闸时 FAILED 残留态误入缺料分支）。
+- `ee1d205`：.env.example 补记 VISUAL_INTRINSIC_COLS_X1C。
+
+## v175 · 2026-12-10 · 顶层归档 `55f2d05` · fix
+**失败原因带真码+闪铸 E00xx 段 fallback——「群播报错无原因」实案（A5P E0014 双次）**
+- failTask reason 硬编码「打印机上报失败状态」不带码——修=拼接本次证据（闪铸码+describeFlashforge 人话/HMS 项数/print_error），无证据时明示「疑似人为干扰」；E00xx 段 fallback（E0014 未分类不再 null）。
+
+## v176 · 2026-12-11 · 顶层归档 `0e82c9c`~`b5e27e2` · refactor/docs
+**架构拆分批（v163 蓝图收尾）：acceptance 二拆 + 前端四模块**
+- ①A（`0e82c9c`+`392eaaa`）：视觉判定链 10 方法 ~770 行迁 `dispatch/visual-chain.js`（installVisualChain 原型挂载，helpers storeSafe/notifyUserDm）；acceptance **1870→1101 行**。切分线=v163 蓝图钉死（_snapWithLight 起 _recheckWithLift 止，sweepVisualPending 同域顺迁）。补丁：visual-chain 缺 fs require（迁移未随迁）。
+- ①B（`8460492`）：index.html **2361→357 行**，2009 行内联 JS 迁四模块（纯全局作用域、加载顺序=原相对顺序）：index-core(203)/index-submit(1089)/index-list(627)/index-fleet(101)。顶层 let/const 已转 var（跨 script 可见）。
+- 测试锚适配 8 套（`593c106`~`e6df686`）：读源拼接模式（acceptance+visual-chain / index.html+四模块）+var 转换锚放宽+端点改文件尾。
+- 前端拆分三坑入册：①顶层 let/const 不进 window ②require 路径口诀勿盲套（同目录不加层，规则以目标目录实算）③锚失配三类（读源拼接/var 前缀放宽/端点改文件尾）。
+
+## v177 · 2026-12-11 · 纯 SFTP（锚点待归档） · feat
+**②③待续批次全推全做（曼波裁决）——UI 迭代全档 + 数据看板页**
+- **②①三档过滤+搜索**（②①）：预约列表「只看待审批」旁新增「只看我的」+关键字搜索框（单号/文件/发起人/材料/颜色/打印机/状态，250ms 防抖），前端组合过滤零后端改动；空态文案区分过滤态。
+- **②②页内取件码展示**：acceptance.getPickupCodeFor（按单反查一单一码，过期顺路清理）+routes/reservations.js `withPickupCodes` 透出（列表分页/数组两分支+`:id` 详情端点）——**权限口径=申请人本人∨reviewer/admin**（码=一次性 skipVisual 直摘强凭证，绝不进全员可读的 /api/dispatch/queue）；前端「等取件」行内展示码+飞书 /print-pickup 用法指路。
+- **②③E-5 单据详情深链页（v163 中期留档转正）**：点单号开全量详情弹层（:id 端点全量轨迹+完整参数+取件码/回执+复刻入口）；深链 `index.html?id=Rxxx` 自动打开（打开即 replaceState 清参防轮询重复弹）；终态单可从弹层复刻。
+- **③1 数据看板页**（新页面 `/dashboard.html`，六页 nav 加入口）：KPI 条（总单量/完成率/机端失败单/排队中位时长/累计时长）+状态分布+近 12 周趋势（提单蓝柱/完成绿段）+排队时长五桶分布+失败原因 top6+材料消耗+机队使用+耗材台账摘要。聚合函数集中 dashboard.js AGG 区（纯函数可测）；失败口径=轨迹 type∈{fail,early-fail,reject-material,storage-hold}+旧数据关键词兜底，「人工取消」绝不计机端失败；台账端点 `GET /api/training/material-ledger` 只读投影（candidates 不外带）。
+- 测试：dashboard-aggregate-test（14 断言）+v177-page-ux-test（11 断言）新建；全量 77 套 EXIT=0。
+- 踩坑：新测试命名 `stub-test-v177-page-ux.js` 不被 endsWith('-test.js') 自动发现——**v120 坑二踩**（当时 10 个 stub-test-* 全改名收编过），改名 v177-page-ux-test.js 收编；约定再入册：新增回归测试一律 `*-test.js` 后缀结尾。
+- 文档补链：DEVLOG 头部指针滞后（停在 v170）+v171~v176 五版条目缺失，本版一并补齐（版本锚点自 git log 反查）。
+- 已部署（health 200 + 代码落位验证 + error log 干净 + uptime 稳定）。

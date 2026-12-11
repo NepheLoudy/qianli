@@ -92,7 +92,7 @@ async function printerCtl(id, action, confirmText) {
   preflight();
   loadAnnotator(); // 录入台常显：首屏即给出 3D 标注引导（v56 复查批）
   renderSelSummary();
-  if (ME) { loadList(); loadPrinters(); }
+  if (ME) { loadList(); loadPrinters(); maybeOpenDeepLink(); } // 深链 ?id= 自动开详情（E-5，v177）
   // 5s 轮询（2026-10-22 曼波令「机端↔监测台双向变更都要及时」）：与观察台同节奏，
   // 机端改料/换料、进度变化最快 5s 内可见。
   // 审查修复（v62）：页面隐藏暂停、恢复立即拉一轮——后台标签页不再持续打服务端

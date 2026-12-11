@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>数据看板 · 千里战队3D打印预约中心</title>
+<link rel="stylesheet" href="/styles.css?v=20261201">
+<script src="/common.js?v=20261120"></script>
+<script>
+  function toggleTheme() { const c = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'; document.documentElement.setAttribute('data-theme', c); try { localStorage.setItem('qli-theme', c); } catch (e) {} const i = document.getElementById('themeIcon'); if (i) i.textContent = c === 'light' ? '☀' : '◐'; }
+  (function(){var t=null;try{t=localStorage.getItem('qli-theme')}catch(e){}if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);else if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)document.documentElement.setAttribute('data-theme','light');})();
+</script>
+<style>
+  /* ============ 数据看板（v177 ③1）：复用全站设计令牌 + viz 蓝图纸面 ============ */
+  .kpiStrip { display: flex; flex-wrap: wrap; gap: 18px; align-items: baseline; }
+  .kpiStrip .kpi { display: flex; flex-direction: column; }
+  .kpiStrip .kpi-num { font-size: 30px; font-weight: 600; color: var(--accent); font-family: var(--font-serif, Georgia, serif); }
+  .kpiStrip .kpi-cap { font-size: 11.5px; color: var(--subtle); letter-spacing: .1em; }
+  .kpiStrip .kpi-sub { font-size: 11.5px; color: var(--muted); }
+
+  /* 聚合横条（viz-mae-row 同款视觉，语义直白版） */
+  .aggRow { display: flex; align-items: center; gap: 10px; margin: 4px 0; font-size: 12.5px; }
+  .aggRow .aggLabel { flex: 0 0 150px; text-align: right; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .aggRow .aggTrack { flex: 1; background: var(--surface); border: 1px solid var(--line); height: 16px; position: relative; }
+  .aggRow .aggBar { position: absolute; inset: 0 auto 0 0; background: var(--accent-soft); border-right: 2px solid var(--accent); }
+  .aggRow .aggBar.bad { background: var(--bad-soft); border-right-color: var(--bad); }
+  .aggRow .aggBar.ok { background: var(--ok-soft); border-right-color: var(--ok); }
+  .aggRow .aggVal { flex: 0 0 118px; color: var(--muted); font-size: 12px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } .aggRow .aggLabel { flex-basis: 110px; } }
+  .weekCols { display: flex; align-items: flex-end; gap: 6px; height: 110px; padding-top: 6px; }
+  .weekCol { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; min-width: 0; }
+  .weekCol .wkBar { width: 100%; background: var(--accent-soft); border-top: 2px solid var(--accent); position: relative; }
+  .weekCol .wkDone { position: absolute; inset: auto 0 0 0; background: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .weekCol .wkCap { font-size: 10px; color: var(--subtle); white-space: nowrap; }
+  .weekCol .wkNum { font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="site-header">
+  <div class="head">
+    <div class="brandbar">
+      <div class="brandmark"><b>数据看板<small>PRINT DASHBOARD</small></b></div>
+    </div>
+    <div class="userbox" id="userbox"></div>
+    <nav class="site-nav"><a href="/">预约中心</a><a href="/approve.html">审批台</a><a href="/train.html">训练台</a><a href="/status.html">观察台</a><a href="/dashboard.html" class="on">数据看板</a><a href="/guide.html">说明书</a></nav>
+    <button class="theme-toggle" data-no-loading="1" onclick="toggleTheme()" title="切换亮/暗主题"><span id="themeIcon">◐</span></button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card" id="authHint2" style="display:none">
+    <p style="margin:8px 0">🔐 请先<a href="/" style="color:var(--accent)">登录预约中心</a>——看板数据仅对已登录成员开放。</p>
+  </div>
+</div>
+
+<div class="wrap" id="appBody" style="display:none">
+  <div class="card">
+    <p class="section-label">Overview</p>
+    <h2>📊 打印数据看板 <span class="sub">——全量预约单聚合（每 60s 刷新；v177 ③1 批次落地）</span></h2>
+    <div class="kpiStrip" id="kpiStrip"><div class="kpi"><span class="kpi-num">—</span><span class="kpi-cap">加载中…</span></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">状态分布 <span class="detail" style="font-weight:400">——全量单按状态计数（识别中并入排队）</span></h3>
+      <div id="statusDist"><div class="detail">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">近 12 周趋势 <span class="detail" style="font-weight:400">——每周提单（蓝）/其中完成（绿）</span></h3>
+      <div class="weekCols" id="weekCols"><div class="detail">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">排队时长分布 <span class="detail" style="font-weight:400">——开打前等待：入队→开始打印（无入队轨迹按提交起算）</span></h3>
+      <div id="waitDist"><div class="detail">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">失败/异常分析 <span class="detail" style="font-weight:400">——机端失败与拒收（用户主动取消不计）</span></h3>
+      <div id="failDist"><div class="detail">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">材料消耗 <span class="detail" style="font-weight:400">——按材料：单数 · 预计时长合计（已完成单）</span></h3>
+      <div id="materialDist"><div class="detail">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:14px">机队使用 <span class="detail" style="font-weight:400">——按打印机：派单单数 · 打印时长</span></h3>
+      <div id="printerDist"><div class="detail">加载中…</div></div>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<footer class="site-footer" style="margin-top:40px;padding:26px 0;border-top:1px solid var(--line);text-align:center">
+  <p style="font-size:13px;color:var(--subtle)">千里战队 3D 打印预约中心 · 数据看板 · <a href="/status.html" style="color:var(--accent)">设备观察台</a></p>
+</footer>
+
+<script src="/viz.js?v=20261201"></script>
+<script src="/dashboard.js?v=1"></script>
+</body>
+</html>
