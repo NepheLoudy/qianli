@@ -126,7 +126,9 @@ check('静态锚：切片栏锁死三处接线（probe 用料/colors RGB 表/提
   assert.ok(printRoutes.includes('colorMap: config.colorReference'), 'colors 端点必须带色名↔RGB 表（routes/print.js）');
   assert.ok(idx.includes('materialType: slicedMaterial || body.materialType'), '切片件材料必须随文件锁定');
   assert.ok(idx.includes('quantity: isSlicedFinal ? 1 : body.quantity'), '切片件份数必须固定 1');
-  const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  // v176 前端拆分：预约台 JS 迁 index-*.js 四文件——锚读源=HTML+四模块拼接
+  const front = ['index.html', 'index-core.js', 'index-submit.js', 'index-list.js', 'index-fleet.js']
+    .map((f0) => fs.readFileSync(path.join(__dirname, '../public/', f0), 'utf8')).join('');
   assert.ok(front.includes('renderColorSwatches'), '预约台必须有机端实时色板');
   assert.ok(front.includes('applySlicedLocks'), '切片栏锁死必须接线');
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');

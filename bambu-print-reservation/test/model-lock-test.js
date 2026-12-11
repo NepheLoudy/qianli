@@ -54,7 +54,7 @@ check('probe-model 端点与 fail-closed 链静态锚：路由/指纹/兼容组�
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('无法识别内嵌机型指纹'), '审批链无指纹必须 fail-closed 拦截');
   assert.ok(resv.includes('modelCompatible(embeddedModel, pr.model, config.machineCompatGroups)'), '审批链机型校验必须接兼容组');
-  const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const front = ['index.html', 'index-core.js', 'index-submit.js', 'index-list.js', 'index-fleet.js'].map((f0) => fs.readFileSync(path.join(__dirname, '../public/', f0), 'utf8')).join('');
   assert.ok(front.includes('probeSlicedModel'), '预约台必须接探测锁定');
   assert.ok(/else \{ releaseSlicedLocks\(\); SLICED_PROBE = null/.test(front), 'v98 修复：切回模型直投必须释放表单锁死');
 });
@@ -71,7 +71,7 @@ check('纯 gcode 封死（2026-11-06 曼波令终裁）：提交/probe/复刻三
   assert.ok(fs.readFileSync(path.join(__dirname, '../src/routes/print.js'), 'utf8').includes('不再接受纯 .gcode——请在切片软件'), 'probe-model 必须拒收纯 gcode（routes/print.js）');
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('系统已不再支持该格式'), '复刻链必须拒纯 gcode 存量单');
-  const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const front = ['index.html', 'index-core.js', 'index-submit.js', 'index-list.js', 'index-fleet.js'].map((f0) => fs.readFileSync(path.join(__dirname, '../public/', f0), 'utf8')).join('');
   assert.ok(front.includes('不再接受纯 .gcode'), '预约台文案必须说明纯 gcode 封死');
 });
 

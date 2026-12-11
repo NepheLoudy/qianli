@@ -16,11 +16,13 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const idx = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+const idx = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, '../public/index-list.js'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, '../public/index-fleet.js'), 'utf8');
 const st = fs.readFileSync(path.join(__dirname, '../public/status.html'), 'utf8');
 
 // ---------- 抽取 renderTimeline / renderRejectionGuide（index.html 纯函数段） ----------
-const tlStart = idx.indexOf('const TL_STAGES');
+const tlStart = idx.indexOf('TL_STAGES');
 const tlEnd = idx.indexOf('/** 向导 [重新提交]');
 assert.ok(tlStart > 0 && tlEnd > tlStart, 'index.html 时间轴函数段必须存在（TL_STAGES → renderRejectionGuide）');
 const pageStubs = 'const esc = (s) => String(s == null ? "" : s);\nconst fmtLocalTime = (t) => String(t || "");';

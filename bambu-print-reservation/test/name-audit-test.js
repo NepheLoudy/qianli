@@ -8,8 +8,10 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
-const start = html.indexOf('const SLICE_MATERIAL_WORDS');
+// v176 前端拆分：对账函数段迁 index-submit.js——读源=两文件拼接（indexOf 语义不变）
+  const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8')
+    + fs.readFileSync(path.join(__dirname, '../public/index-submit.js'), 'utf8');
+const start = html.indexOf('SLICE_MATERIAL_WORDS');
 const end = html.indexOf('function confirmSourceMismatch');
 assert.ok(start > 0 && end > start, '对账函数段必须在页面脚本内');
 const factory = new Function(html.slice(start, end) + '\nreturn { parseSliceBase, nameMatchLevel, verifySourceNames };');

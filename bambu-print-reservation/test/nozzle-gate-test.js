@@ -203,7 +203,7 @@ check('静态锚：三道闸接线（提交初审/选机过滤/审批硬校验�
   assert.ok(client.includes('nozzle_diameter'), '机端实装口径解析必须读 print.nozzle_diameter');
   const manager = fs.readFileSync(path.join(__dirname, '../src/printer/manager.js'), 'utf8');
   assert.ok(manager.includes('nozzleDiameters: status.nozzleDiameters'), '状态透出必须带实装口径');
-  const front = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const front = ['index.html', 'index-core.js', 'index-submit.js', 'index-list.js', 'index-fleet.js'].map((f0) => fs.readFileSync(path.join(__dirname, '../public/', f0), 'utf8')).join('');
   assert.ok(front.includes('喷嘴口径不匹配'), '预约台必须红标口径不匹配');
   const approve = fs.readFileSync(path.join(__dirname, '../public/approve.html'), 'utf8');
   assert.ok(approve.includes('切片告警'), '审批台必须红标切片告警');
