@@ -12,7 +12,9 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-const idx = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+// v176 前端拆分：QL 段迁 index-list.js——读源=HTML+list 拼接
+const idx = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, '../public/index-list.js'), 'utf8');
 const cs = fs.readFileSync(path.join(__dirname, '../src/services/chatService.js'), 'utf8');
 
 let pass = 0;
