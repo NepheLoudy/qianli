@@ -209,7 +209,9 @@ t('返回形状契约：字段齐（empty/features/note/cautious/lowBed/confiden
 });
 
 t('acceptance.js v172a 收口锚（本征帧二连判据在位）', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8');
+  // v176 二拆：读源=acceptance+visual-chain 拼接（intrinsicEmptyC/GrayEmpty 在 acceptance，_baselineCandidate 迁 visual-chain）
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8')
+    + fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'visual-chain.js'), 'utf8');
   // v172a（R20261209-002 cautious 45 轮实案）：本征帧无 dEdge → stableEmptyC 恒 false
   // → 二连永不收口。acceptance 侧补本征帧稳定空侧判据（hotM=0 且 hotE20=0）。
   // 语义锚：两处消费链（cautious 链 stableEmptyC + 灰区链 stableEmpty）都有本征分支。
