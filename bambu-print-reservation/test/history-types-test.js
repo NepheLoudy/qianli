@@ -195,7 +195,8 @@ async function main() {
       ['src/services/reservation.js', "store.appendHistory(src.id, `被复刻为新单 ${record.id}`, { type: 'reprint-clone', data: { newId: record.id } })", '复刻血缘→reprint-clone data={newId}'],
     ];
     for (const [file, needle, why] of anchors) {
-      const src = srcOf(file);
+      // v176 二拆：acceptance 视觉链方法迁 visual-chain.js——锚在两文件任一命中即过
+      const src = srcOf(file) + (file.includes('acceptance') ? srcOf('src/services/dispatch/visual-chain.js') : '');
       assert.ok(src.includes(needle), `${file} 缺调用点锚 [${why}]——indexOf=${src.indexOf(needle)}`);
     }
   });
