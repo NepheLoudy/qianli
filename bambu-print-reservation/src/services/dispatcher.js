@@ -422,6 +422,12 @@ class Dispatcher {
 
   bindPrinterEvents() {
     printerManager.on('jobEvent', ({ printer, event, prevState, rawStatus }) => {
+      // v181：打印事件进录像归档索引（print-start/print-end——协作者按窗口对齐录像段）
+      if (event === 'start' || event === 'finish') {
+        try {
+          require('./services/visualRecorder').recordEvent(printer.name || printer.id, `print-${event}`, { event, gcodeState: rawStatus && rawStatus.print && rawStatus.print.gcode_state });
+        } catch (err) { console.warn('[录像索引] 事件落档失败（不阻塞）:', err.message); }
+      }
       const task = this.printing.get(printer.id);
       const external = this.externalBusy.get(printer.id); // v131：机端直打（无系统任务）的占用标记
       if (event === 'finish') {

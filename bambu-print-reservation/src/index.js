@@ -379,6 +379,10 @@ function startServer() {
   // 数据面每日快照（预约/账号/规则/建议四 JSON，保留 14 天；uploads 不备份）
   require('./services/backup').scheduleBackup();
 
+  // v181 全机型视频流监听归档（曼波令）：每机 10 分钟段循环录制（打印窗口档/延时档）
+  // → 本地缓冲 → NAS 推送；index 尾部接线，禁用开关与细节见 visualRecorder.js
+  require('./services/visualRecorder').start();
+
   // 优雅退出（审查修复 v62）：SIGINT 与 SIGTERM 同一套——dispatcher 的 exit hook 只冲刷
   // 不退出，裸注册会抑制默认终止语义（kill <pid> 后进程永远活着）；server.close 遇
   // keep-alive 连接挂着不回调，补 8s 兜底强退

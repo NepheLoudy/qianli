@@ -65,6 +65,19 @@ router.post('/ams-sync', requireUser(), (req, res) => {
   }
 });
 
+// v181 全机型视频流监听归档：录像段索引尾部 200 条 + 本地缓冲/NAS 目录统计（reviewer+）——
+// 板面视觉协作者按 机名/日期/档位(print|timelapse) 定位录像段。NAS 统计走 ssh du（10s 超时，
+// NAS 掉线回 ok:false 不挂端点）；录像本体在 NAS（visual-archive/<机名>/<日期>/），本地仅缓冲。
+router.get('/visual-archive/segments', requireUser('reviewer'), async (req, res) => {
+  try {
+    const summary = await require('../services/visualRecorder').getArchiveSummary();
+    res.json(summary);
+  } catch (err) {
+    console.error('录像归档索引读取失败:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // v124 AMS 特种槽位隔离（曼波令）：观察台设置某机的隔离槽清单——自动分发永不碰，
 // 仅提单「特种耗材开关」手动指定可入。GET=机队坞/观察台渲染，POST=admin 全量覆盖
 router.get('/:id/special-slots', requireUser(), (req, res) => {
