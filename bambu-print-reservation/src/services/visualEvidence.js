@@ -652,7 +652,25 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
   if (occupiedHit) {
-    empty = false;
+    // v180 轮2（曼波令「继续修视觉模块，一投生产就坏」——H2D 2026-12-13 玻璃透光实案，
+    // 回放矩阵轮1基线 FAIL 行）：环境重构型假有件降级——整帧系统性差异（回放逐行带
+    // 分析：透光帧 vs 216h 老基准全帧 50-70% 均匀差异=曝光/环境整体重构，非局部透光区）
+    // +色域稳定（|dChroma|<chromaEmp 板面本体色未变——真件实证色域剧变 P1S -10/A1mini
+    // +10.6）+非结构性 burst（structuralBurstReal 已排除）→「有件」证据不可信，降级
+    // **cautious 判空**（走二连确认链+每轮重验+残件闸，绝不直摘）。撞板守卫：低色差真件
+    // 由二连期间的块级/色块复验+有件复验兜底；误降级的最坏结局=cautious 二连慢一拍，
+    // 不是撞板（判定不对称原则：误判空需过二连，误有件卡闸）。
+    const envReconstruct = Math.abs(dChroma) < chromaEmp
+      && pixelDiff != null && pixelDiff > 30
+      && !structuralBurstReal
+      && dDarkEff < dDarkBlobEff; // 暗通道未独立超线（深色件 pixelDiff 大+色域可能稳定——暗件场景绝不降级）
+    if (envReconstruct) {
+      empty = true;
+      cautious = true;
+      console.warn(`[视觉] ${printerName || '?'} 环境重构型假有件降级：像素 ${pixelDiff}% 整帧重构（曝光/透光/光照）+色域稳定（dChroma ${dChroma}——板面本体在）——降级 cautious 判空走二连（真件由色域剧变通道兜底）`);
+    } else {
+      empty = false;
+    }
   } else if (emptyOk) {
     empty = true;
     // v159b/v159g：两类场景必 cautious——①构图大变（pixelDiff>15%，块级已弃用，

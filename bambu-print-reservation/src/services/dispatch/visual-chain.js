@@ -502,6 +502,31 @@ function installVisualChain(proto, helpers = {}) {
    * @param opts.printerId 调用方已知机 id（门态/闸态精确查；缺省按机名查）
    * @returns {Promise<{ok:boolean, reason:string}>}
    */
+  /**
+   * v180 轮3 基准老化治理闭环（曼波令「避免拆东墙补西墙」——基准老化是差分链假阳性的
+   * 放大器，216h 老基准实案：H2D 玻璃透光帧整帧重构假有件）：摘闸成功后若基准超龄
+   * （aged>72h，baselineFeatures 标记）→ 异步「顺手重采」——此刻板面刚被视觉确认板空，
+   * 是全帧库最干净的重采窗口。守卫链（暗帧/带件/cautious 拒）全跑，失败只日志不阻塞
+   * 摘闸主链。v171w 退役的「候选复核入库」闭环以更简单的形态重启（无队列态，摘闸即采）。
+   */
+  proto._rebaselineIfAged = async function (printerId, printerName) {
+    try {
+      const ve = require('../visualEvidence');
+      if (!ve.hasBaseline(printerName)) return; // 首采走标准端点，不在此处理
+      const base = await ve.baselineFeatures(printerName);
+      if (!base || !base.aged) return;
+      const snap = await this._snapBestView(printerId, printerName, 'rebaseline');
+      if (!snap.ok) { console.warn(`[基准治理] ${printerName} 重采拍照失败（下轮摘闸再试）：${snap.error}`); return; }
+      const guard = await this._guardBaselineCapture(printerName, snap.path, null, { printerId }).catch(() => ({ ok: false, reason: '守卫链异常' }));
+      if (!guard.ok) { console.warn(`[基准治理] ${printerName} 守卫拒收（不覆盖老基准——下轮再试）：${guard.reason}`); return; }
+      const { saved } = this._commitBaseline(printerName, snap.path);
+      plaza.append({ event: '基准自动重采', title: `🔄 ${printerName} 基准超龄，摘闸时板面刚确认板空——已自动重采新基准（守卫链全过）` });
+      console.log(`[基准治理] ✅ ${printerName} 基准已自动重采 → ${saved}（老化放大器根治）`);
+    } catch (err) {
+      console.warn(`[基准治理] ${printerName} 重采失败（不阻塞）：${err.message}`);
+    }
+  };
+
   proto._guardBaselineCapture = async function (printerName, snapPath, preVerdict = null, opts = {}) {
     const forced = Boolean(opts && opts.forced);
     const firstBaseline = Boolean(opts && opts.firstBaseline);

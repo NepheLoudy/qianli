@@ -233,6 +233,21 @@ function installMatching(proto, helpers = {}) {
         // v99 排队池语义：指定机在「等取件回执」态 = 本单排队等待（非故障滞留）——
         // 闸摘（确认取件/视觉验收放行）后下一轮匹配自动开打。日志节流同滞留口径
         const now = Date.now();
+        // v180（闸后等待状态刷新，H2D R标.stl 挂两天实案）：板上件滞留期间排队单轨迹
+        // 停在入队那一刻，用户看不到「为什么不动」——闸后等待超 4h 补一条滞留轨迹。
+        // 每任务只刷一次（_stallNoted 内存态防重，不进 statePayload，同 _rejectionNoted 契约）
+        if (!task._holdSinceAt) task._holdSinceAt = now; // 首次进入闸后等待时刻（滞留计时锚，env 同款 VISUAL_OCCUPIED_ESCALATE_MS）
+        const stallMs = Number(process.env.VISUAL_OCCUPIED_ESCALATE_MS || 4 * 60 * 60 * 1000);
+        if (!task._stallNoted && now - task._holdSinceAt > stallMs) {
+          task._stallNoted = true;
+          try {
+            if (reservationStore.get(task.recordId)) {
+              storeSafe(() => reservationStore.appendHistory(task.recordId,
+                `仍在等待「${task.assignedPrinter}」板面清空——板上件滞留（视觉每轮自动复核中，取件后自动开打）`,
+                { type: 'queue-hold' }), 'queue-hold-stall');
+            }
+          } catch { /* external/镜像单跳过 */ }
+        }
         if (!task._holdWaitLoggedAt || now - task._holdWaitLoggedAt > 10 * 60 * 1000) {
           task._holdWaitLoggedAt = now;
           console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」等待取件回执放行——本单排队中，闸摘后自动开打`);

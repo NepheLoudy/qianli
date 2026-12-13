@@ -557,6 +557,7 @@ function installAcceptance(proto, helpers = {}) {
         this._bedRecenterIfEligible(pid, printerName,
           verdict.features && verdict.features.pixelDiff).catch(() => {});
         st.lastAcceptFor = null; // v160f：cautious 判空不算「已验收」——允许同单重试
+        st.occupiedStreakAt = null; // v180：判空+cautious=板上无件定论，滞留计时清零（连判未达标时条目仍在，须显式归零）
         st.grayStreak = (st.grayStreak || 0) + 1;
         const dEdgeC = verdict.features ? verdict.features.dEdge : null;
         // v160f.1：判据与模块判空语义对齐——occupiedHit 只测正向（件只加边缘），
@@ -578,6 +579,8 @@ function installAcceptance(proto, helpers = {}) {
           this._externalWatchState.delete(pid);
           plaza.append({ event: 'cautious 稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮判空+cautious（edge 稳定在空板侧）——判定已取走，闸自动放行` });
           console.log(`[分发] ✅ cautious 连判放行：${printerName}——${out.recordId} 闸摘（cautious ${st.grayStreak} 轮 edge 稳定），队列继续`);
+          // v180 轮3：摘闸顺手重采超龄基准（同发单验收放行分支）
+          this._rebaselineIfAged(pid, printerName).catch((err) => console.warn(`[基准治理] 异常（不阻塞）: ${err.message}`));
         } else {
           console.log(`[视觉验收] ${printerName} 判空+cautious（${verdict.note}）——闸保持，下轮 queue-sweep 再验（cautious 第 ${st.grayStreak} 轮）`);
           // v162：连判轮次进单据轨迹——用户能看到视觉模块在推进（第 N/2 轮），不是卡死
@@ -596,6 +599,7 @@ function installAcceptance(proto, helpers = {}) {
         return;
       }
       if (verdict.empty === true && !verdict.cautious) {
+        st.occupiedStreakAt = null; // v180：判空=滞留周期结束（下方闸已非本单提前 return 时条目不删，显式归零防旧锚误升级）
         // v158b：摘闸前归属复核——闸已被换（manual- 运维闸/他单）则放弃自动放行
         if (this.receiptHold.get(pid) !== rid0) {
           console.warn(`[视觉验收] ${printerName} 板空但闸已非本单（${this.receiptHold.get(pid) || '无'}）——运维意图优先，放弃自动放行`);
@@ -605,12 +609,15 @@ function installAcceptance(proto, helpers = {}) {
         this._externalWatchState.delete(pid);
         plaza.append({ event: '发单触发验收放行', title: `${printerName} 板面判定干净（${verdict.note}）——取件闸自动放行，新单立即开打` });
         console.log(`[分发] ✅ 发单触发验收放行：${printerName}——${out.recordId} 闸摘，队列继续`);
+        // v180 轮3：摘闸=板空刚被确认——基准超龄时顺手重采（异步不阻塞，守卫链把关）
+        this._rebaselineIfAged(pid, printerName).catch((err) => console.warn(`[基准治理] 异常（不阻塞）: ${err.message}`));
       } else if (verdict.empty === false) {
         // v163 轮3（C 线 C8）：有件分支清零 grayStreak——「连续 2 轮稳定」的声明语义
         // 要求三处分支口径对齐（空累加/有件清零/灰区按 note 判定），原实现有件不清
         // =「累计 2 轮」而非「连续 2 轮」
         st.grayStreak = 0;
         st.camFailCount = 0; // v170：能出判定=相机通道正常，异常轮清零
+        if (!st.occupiedStreakAt) st.occupiedStreakAt = Date.now(); // v180：首次判有件时刻（滞留升级锚——判空/判空cautious 分支清零，_gateSet 换闸删条目=新周期）
         // v148（审查 P2 修正）：板上的件是**上一单**的——提醒发给上一单确认人（可查），
         // 不发给新单申请人（他不该被要求去取别人的件）
         const prevRec = this._acceptancePrevRecord(pid);
@@ -629,6 +636,16 @@ function installAcceptance(proto, helpers = {}) {
             notifyUserDm(prevRec.receipt.byId,
               `📦 取件提醒：你在 ${printerName} 确认过的件经摄像头判定**还在板上**——有新单排队等这块板，请尽快取件（取走后新单验收自动开打）。`, 'accept-prev-warn');
           }
+        }
+        // v180（有件滞留升级，H2D R标.stl 挂两天实案）：板上件长期无人取时验收链反复
+        // 判「有件——闸保持」但零升级触达。首判有件超 4h 且距上次升级超 4h → plaza
+        // 滞留播报叫人取件；不重复 DM（确认人催取是 1h 节流的另一路，v155j 不动）
+        const occEscMs = Number(process.env.VISUAL_OCCUPIED_ESCALATE_MS || 4 * 60 * 60 * 1000);
+        const occNow = Date.now();
+        if (occNow - st.occupiedStreakAt > occEscMs && (!st.lastOccupiedEscalateAt || occNow - st.lastOccupiedEscalateAt > occEscMs)) {
+          st.lastOccupiedEscalateAt = occNow;
+          plaza.append({ event: '板面滞留', title: `⏳ ${printerName} 板上件滞留超 4h 无人取——排队单被闸挡住，请取件（视觉确认板空后自动开打）` });
+          console.warn(`[视觉验收] ${printerName} 板上件滞留超 4h 无人取（排队单 ${recordId} 被闸挡住）——plaza 滞留升级已播报`);
         }
         // v178 P0（审查工位A）：有件分支清去重键——原实现不清，本分支 DM 承诺的
         // 「取走后新单验收自动开打」永远无法发生（去重键挡住同单重入，闸静默挂到 2h

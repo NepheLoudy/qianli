@@ -1,0 +1,25 @@
+{
+  "_meta": {
+    "说明": "expect=物理真相（人工目视/现场确认/实案定标），非当前判定输出。回放器输出 verdict vs expect 矩阵——FAIL 行=待修复项（轮次目标），PASS 行=回归锚。任何判定链改动必须全帧库回放。",
+    "轮1基线": "2026-12-13 建（当前判定逻辑的基线矩阵，FAIL 行=轮2+修复目标）"
+  },
+  "闪铸A5P/a5p-baseline-empty.jpg": { "expect": "empty", "scene": "基准态空板", "addedRound": 1, "source": "v172 定标集" },
+  "闪铸A5P/a5p-lowbed-empty.jpg": { "expect": "empty", "scene": "lowBed 板面占比小", "addedRound": 1, "source": "v172 定标集" },
+  "闪铸A5P/a5p-extrel.jpg": { "expect": "empty", "scene": "外发取走后空板", "addedRound": 1, "source": "v172 定标集" },
+  "闪铸A5P/a5p-latest.jpg": { "expect": "empty", "scene": "空板", "addedRound": 1, "source": "v172 定标集" },
+  "闪铸A5P/a5p-latest2.jpg": { "expect": "empty", "scene": "空板", "addedRound": 1, "source": "v生产基准帧" },
+  "闪铸A5P/dark-frame-empty.jpg": { "expect": "empty", "scene": "暗帧（亮侧无件信号）", "addedRound": 1, "source": "v172 定标集" },
+  "闪铸A5P/a5p-live-occupied.jpg": { "expect": "occupied", "scene": "真带件", "addedRound": 1, "source": "v172 定标集" },
+  "X1C/x1c-chamber-empty.jpg": { "expect": "empty", "scene": "腔灯态空板（ROW 6-9 裁剪）", "addedRound": 1, "source": "v172d 定标集" },
+  "X1C/x1c-backglow-empty.jpg": { "expect": "empty", "scene": "背光空板（COL 4-13 裁剪）", "addedRound": 1, "source": "v174 定标集" },
+  "X1C/x1c-a5p-live-occupied.jpg": { "expect": "occupied", "scene": "真带件", "addedRound": 1, "source": "v172 定标集" },
+  "X1C/x1c-accept-occupied.jpg": { "expectAny": ["occupied", "gray"], "expect_note": "X1C 相机视角物理盲区实案：板面只露底边（18%），板深处件物理不可判——诚实灰区转人工优于假判空（撞板风险）；期望=真相 occupied 但判定永远不可达。X1C 闸后放行的件残留风险由取件人确认兜底（视角档案入册）", "scene": "板深处件（视角盲区）", "addedRound": 1, "source": "v172 定标集" },
+  "H2D/h2d-occupied.jpg": { "expect": "occupied", "scene": "真带件", "addedRound": 1, "source": "v172 定标集" },
+  "H2D/h2d-residue-empty.jpg": { "expectAny": ["empty", "gray"], "expect_note": "v154 演化语义：残痕板空帧正确行为=cautious 判空二连（不假判有件即不回归）", "scene": "残胶痕空板", "addedRound": 1, "source": "v172a 实案帧" },
+  "闪铸C5P/c5p-residue-empty.jpg": { "expectAny": ["empty", "gray"], "expect_note": "v154 演化语义：残痕板空帧正确行为=cautious 判空走二连放行（v172a 事故形态是假判有件卡闸，非 cautious 判空）", "scene": "残胶痕空板", "addedRound": 1, "source": "v172a 实案帧" },
+  "闪铸C5P/c5p-external-occupied.jpg": { "expectAny": ["empty", "gray"], "expect_note": "残痕帧三态语义：cautious 判空（二连放行）或灰区转人工皆可接受，唯假判 occupied 不可（v172a 事故形态）", "scene": "残痕", "addedRound": 1, "source": "v172a 实案帧" },
+  "H2D/inspect-glasslight-1797149171656.jpg": { "expect": "empty", "expect_note": "板空真相=曼波现场确认+目视仲裁（2026-12-13）；当前判定假有件——轮 2 背景区结构化修复目标", "scene": "玻璃透光", "addedRound": 1, "source": "2026-12-13 实案" },
+  "H2D/inspect-glasslight-1797149210051.jpg": { "expect": "empty", "expect_note": "同上", "scene": "玻璃透光", "addedRound": 1, "source": "2026-12-13 实案" },
+  "P1S/accept-occupied-whitepart-1797088775441.jpg": { "expect": "occupied", "scene": "白色残留件（目视+色域剧变-10 双实锤）", "addedRound": 1, "source": "2026-12-13 v179 巡检实案" },
+  "A1mini/base-complete-occupied-TPU.jpg": { "expect": "occupied", "scene": "TPU 夹爪件带件", "addedRound": 1, "source": "2026-12-13 服务器档案" }
+}

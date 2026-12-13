@@ -835,6 +835,9 @@ router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
     let verdict = null;
     try { verdict = await ve.analyzeBedPlate(fleet.name, snap.path); } catch (err) { verdict = { error: err.message }; }
     if (!verdict && snap.softVerdict) verdict = snap.softVerdict;
+    // v180 门态标注（v179 疏漏补）：门开时画面含舱外景物，本征/差分结论都不可信
+    // （v170p 门态护栏同源语义——验收链有护栏，巡检端点此前漏挂）
+    out.doorOpen = st.doorOpen === true ? true : (st.doorOpen === false ? false : null);
     out.verdict = verdict ? {
       empty: verdict.empty, cautious: verdict.cautious || false, lowBed: verdict.lowBed || false,
       note: verdict.note || null, intrinsic: verdict.intrinsic || null,
@@ -843,6 +846,9 @@ router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
         dBright: verdict.features.dBright, dDark: verdict.features.dDark,
       } : null,
     } : null;
+    if (out.doorOpen === true && out.verdict) {
+      out.verdict.doorOpenCaveat = '门开——画面含舱外景物，本帧判定不可信（v170p 同源）';
+    }
     if (snap.softVerdict && verdict !== snap.softVerdict) out.softVerdict = { empty: snap.softVerdict.empty, note: snap.softVerdict.note };
     // ③ 基准状态（老化面）
     const bFile = ve.baselinePath(fleet.name);
