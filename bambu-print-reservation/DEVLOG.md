@@ -2486,7 +2486,7 @@
 - **运维实况**（12-13）：019 曼波取消→024 辛弘毅 1 分钟自动接单✓；H2D 清闸→003 自动开打✓；基准重采窗口验证（H2D 打印中机头入画守卫拒/X1C cautious 拒/C5P lowBed 拒——守卫链全线正确）；C5P/P1S 未连接（现场物理操作，待自愈）。
 
 
-## v181 · 2026-12-14 · 全机型视频流监听归档批（锚点待归档） · feat
+## v181 · 2026-12-14 · 全机型视频流监听归档批（锚点 7d329f9） · feat
 **高质量录像+全延时+NAS 归档+协作者交付（曼波令「高质量录像，全延时+打印前后30min，存 NAS，交付板面视觉架构同学」）**
 - NAS 通道打通：qianli@192.168.31.153:2222 公钥免密（本机台账指路+公钥中转——服务器公钥由本机推 NAS authorized_keys），/mnt/nas_data/visual-archive/ 20TB 阵列。
 - recorder 模块（visualRecorder.js 661 行）：两档录像（print=打印中+结束后30min 尾随，RTSP 机 -c copy 原生码流零损失/MJPEG 机 CRF20；timelapse=空闲 4fps CRF28）+三通道（H2D/X1C RTSPS 直连；P1S/A1mini/闪铸=本地 MJPEG 代理+X-API-Token）+10min 分段+NAS scp 推送循环（推完删本地/失败退避）+ffmpeg 并发≤6+单机连败退避+段看门狗+全程不开灯（灯常闭共存）。关键实证：ffmpeg mpjpeg 解复用器时间戳脱钩——唯一通路=-f mjpeg 强制 raw+帧率自校准（F←600×F/墙钟）。
