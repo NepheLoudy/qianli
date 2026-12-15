@@ -4,6 +4,38 @@
 > 系统：bambu-print-reservation（:3001）v181+；NAS：qianli-NAS（192.168.31.153）。
 > 上线日期：2026-12-14 起（历史快照序列另见 §6）。
 
+## 0. 监听渠道与文件路径全集（v181.1 交接补充）
+
+### 0.1 监听渠道（系统侧如何采集六机画面）
+
+| 机 | 通道 | 采集方式（recorder 实际连接串） |
+| --- | --- | --- |
+| H2D / X1C | RTSPS 322 直连 | `ffmpeg -rtsp_transport tcp -i rtsps://bblp:<accessCode>@<主机>:322/streaming/live/1`（accessCode 在服务器 `.env` 的 `PRINTER_ACCESS_CODES`） |
+| P1S / A1mini | 6000 TLS JPEG 流 → **本地代理** | `ffmpeg -f mjpeg -framerate F -headers "X-API-Token: <TOKEN>\r\n" -i http://127.0.0.1:3001/api/printers/<id>/camera/mjpeg`（F 帧率自校准，Bambu 起步 0.5） |
+| 闪铸 A5P / C5P | 8080 MJPEG → **本地代理** | 同上（代理端点内部处理 streamCtrl 开关流） |
+
+- **本地代理端点**：`GET /api/printers/:id/camera/mjpeg`（需 `X-API-Token` 头，server 内部闭环）——统一认证/协议差异/闪铸 streamCtrl，recorder 只吃 localhost。
+- **灯策略**：全程**不开灯**（灯常闭政策与视觉判定链共存）——空闲段自然光/夜间近黑帧属正常；打印态机器自带照明，`print` 档可见。
+- **NAS 通道**：`qianli@192.168.31.153:2222`（SSH，密钥免密——服务器与本机均已配）。**密码不使用**（台账密码链已断，公钥是唯一且够用的通道）。
+
+### 0.2 文件路径全集
+
+| 位置 | 路径 | 内容 |
+| --- | --- | --- |
+| **NAS（权威归档）** | `qianli@31.153:/mnt/nas_data/visual-archive/<机名>/<日期>/<HH-MM>_<档位>.mp4` | 全部录像段（10min 分段） |
+| 服务器缓冲 | 服务器 `C:/qianli/visual-buffer/<机名>/<日期>/*.mp4`（推完 NAS 即删）+ `index.jsonl` | 录像暂存+推送状态+打印事件（print-start/print-end） |
+| 服务器快照（历史单帧） | 服务器 `C:/home/qianli/bambu-data/snapshots/<机名>/*.jpg`（accept/watch/recheck/inspect 等 tag） | 2026-11-23 起约 6000+ 帧 |
+| 判定特征档案 | 服务器 `.../snapshots/_samples/<机名>.features.jsonl` | 3500+ 条（特征+verdict） |
+| 判定回归帧库 | 仓库 `test/fixtures/replay/`（labels.json=人工真值权威）+ 回放器 `test/visual-replay-test.js` | 19 帧人工标注+六机基准帧 |
+| 判定代码 | `src/services/visualEvidence.js`（判定主链）/ `visualIntrinsic.js`（本征）/ `dispatch/visual-chain.js`（拍照链+守卫）/ `visualRecorder.js`（录像） | — |
+| 关键配置 | 服务器 `.env`：`VISUAL_ARCHIVE_ENABLED/VISUAL_BUFFER_DIR/VISUAL_NAS_*/VISUAL_MAX_FFMPEG`（录像）+ `VISUAL_INTRINSIC_ROWS_*/COLS_*/EMPTY_TRUST_*/VISUAL_LOWBED_ROI_*`（per-机型判定参数） | .env.example 有全键说明 |
+
+### 0.3 快速上手（协作者三步）
+
+1. **拉录像**：`scp -P 2222 -r qianli@192.168.31.153:/mnt/nas_data/visual-archive/<机名>/<日期> .`（免密已配的机器直接用；首次配密钥找曼波）
+2. **对齐打印窗口**：`GET /api/printers/visual-archive/segments`（X-API-Token）或单据 history（「开始打印 →机名」轨迹时刻）
+3. **帧真值锚点**：`test/fixtures/replay/labels.json`（19 帧人工标注）+ §6 历史快照序列
+
 ## 1. NAS 目录结构
 
 ```

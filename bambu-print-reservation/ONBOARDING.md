@@ -48,7 +48,7 @@ npm start          # 或 node src/index.js，默认 http://localhost:3001
 ### 2.3 跑测试
 
 ```bash
-npm test           # 全量自动发现 test/*-test.js（当前 79 套，断言数见各文件尾部）
+npm test           # 全量自动发现 test/*-test.js（当前 82 套，断言数见各文件尾部）
 node test/param-model-test.js   # 单跑一套
 ```
 
@@ -286,6 +286,10 @@ test/                  ← 测试全部独立可跑（npm test 自动发现，�
 | auto-slice-test / param-fit-test / slice-artifacts-test / printer-*-test / flashforge-client-test / rtsps-test / ams-filament-test / spatial-sanitize-test / source-pairing-test | 切片与打印机协议 |
 | engine3mf-test / printer-upload-channel-test / gcode-meta-test / model-lock-test / nozzle-gate-test / color-dispatch-test | 工程 3mf 自解析 / 上传通道分流（FTPS 优先）/ gcode 机型指纹 / 切片件机型锁 / 喷嘴闸（v97）/ 颜色分发降级（v98） |
 | storage-hold-test / name-audit-test | v112 存储熔断停派+恢复巡检 / v111 源文件名称对账（切片名剥尾对照+多模型兼容） |
+| v177-page-ux-test（11）/ v178-audit-fix-test（15）/ v179-visual-strategy-test（8） | v177~v179 批回归锚（取件码透出口径/审查修复/巡检端点与回中协议静态锚） |
+| visual-replay-test（19 帧） | **视觉判定回归帧库回放器**（labels.json 人工真值——判定链改动的全帧库矩阵，记录模式入闸） |
+| visual-recorder-test（19） | 视频流归档 recorder 纯逻辑（两档切换/推送循环/护栏） |
+| index-list-runtime-smoke-test（6） | **运行时冒烟**（new Function 包载源码真跑交互函数——静态锚测不出作用域错误） |
 | split-integrity-test / route-shadow-test | v167 拆分完整性（静态引用防线+运行时挂载 53 方法）/ v166 路由组遮蔽自检（方法敏感） |
 | capabilities-test | v167e 命令×品牌×状态 SUPPORT 矩阵一致性（15 命令） |
 | history-types-test / history-render-test | v168 history 类型化（词表 19 值冻结锚+18 调用点静态锚）/ 前端消费（STAGE_BY_TYPE 归组 26 项含视觉文案回归锚） |

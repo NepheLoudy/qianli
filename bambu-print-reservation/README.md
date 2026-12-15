@@ -201,7 +201,7 @@ npm run push
 ## 测试
 
 ```
-npm test    # 全量自动发现 test/*-test.js（当前 79 套，与 push.js 闸门同源）
+npm test    # 全量自动发现 test/*-test.js（当前 82 套，与 push.js 闸门同源）
 ```
 
 覆盖：分发引擎（匹配/持久化/闸门竞态）、预约状态机、标签池与规则库、学习回路三件套（param-model 15 断言含 MLP 反向传播正弦证据/饱和曲线竞技场）、几何链路（体检/摆向/分层）、账号与运营、切片与打印机协议、分页查询（v91，27 项含数组参数防御）与复刻血缘（v91，5 项）。各套清单见 [ONBOARDING.md](ONBOARDING.md) 第 9 节。
@@ -209,6 +209,10 @@ npm test    # 全量自动发现 test/*-test.js（当前 79 套，与 push.js �
 ## 参数智能层（2026-10-30 v60/v61：几何特征 × 工况 → 切片参数的多变量学习）
 
 规则库管**显式工艺因果与安全硬约束**（材料排除/绝缘禁 CF/耐温档），数值工艺参数（层高/墙/壳/填充/支撑/孔补偿/温差/裙边）由学习模型预测——三族 LOFO 竞技场：**kNN 案例推理**（相似专家案例加权融合，可审计「参考了哪几条」）+ **加权岭回归**（多变量，工况 one-hot 进 X）+ **多层神经网络**（mlp.js 手写多任务共享底座+5 网络集成+置换重要性，纯 JS 零依赖）。每参数按留一家族（LOFO）MAE 与中位数基线比，严格优于基线才上岗，学不会的诚实回退；置信度门控（<0.55 回退）；样本权重消费打印 outcome（失败×0.3）与录入 confidence，仅质量打标 clean 的样本进拟合（v121，打标走训练台/`POST /api/training/samples/:id/quality`，reviewer+）。训练→candidate→admin 采纳（**shadow 只建议 / active 真修正** 双模式）。模块：`featureVector.js`（统一向量空间，spec 随模型冻结）+ `paramModel.js` + `mlp.js` + `paramModelStore.js`；API `POST /api/training/param-model/fit|adopt|mode|deactivate|preview`、`GET …/audit`；UI 在 train.html「🧠 参数智能层」。学习范式定位与双链路完整解读见 [TRAINING-ARCHITECTURE.md](TRAINING-ARCHITECTURE.md)。
+
+## 视频流监听归档（2026-12-14 v181：高质量打印窗+全延时录像存 NAS）
+
+六机画面流全程归档（板面视觉模型训练数据底座）：**print 档**（打印中+结束后 30min 尾随——H2D/X1C RTSP 原生码流 `-c copy` 零损失、MJPEG 机 CRF20 原生帧率）+ **timelapse 档**（空闲 4fps CRF28），10 分钟分段 mp4。存储：服务器缓冲 `C:/qianli/visual-buffer/` → scp 推 NAS `qianli@192.168.31.153:2222`（公钥免密）`/mnt/nas_data/visual-archive/<机名>/<日期>/`（20TB）。三通道：H2D/X1C=RTSPS 直连；P1S/A1mini/闪铸=本地 MJPEG 代理（/api/printers/:id/camera/mjpeg + X-API-Token）。打印事件索引（jobEvent start/finish→index.jsonl）+ 段清单端点 `GET /api/printers/visual-archive/segments`（reviewer+）。模块 `src/services/visualRecorder.js`；**协作者交付文档 [VISUAL-ARCHIVE.md](VISUAL-ARCHIVE.md)**（NAS 结构/两档语义/六机帧流特性/ffmpeg 命令）。关键实证：ffmpeg mpjpeg 解复用器时间戳脱钩——MJPEG 通道唯一通路=`-f mjpeg -framerate F` raw 解复用+帧率自校准。判定回归帧库（19 帧人工真值）在 `test/fixtures/replay/`（visual-replay-test 回放矩阵）。
 
 ## 耗材匹配特征回归底层（2026-12-05 v169：数据管道 + 评分器插槽）
 
