@@ -69,10 +69,13 @@ const HMS_HEX = {
   // —— 打印中类（断料/堵料/跌件/热异常/AI 检测——有消耗）——
   // 0200-000X 断料族（2026-11-29 H2D 断料暂停实案，曼波现场核对 131073=耗材用完）：
   // 报文十进制 131073/131074/131078 = 0x00020001/0002/0006——describeHmsDecimal 按高/低
-  // 16 位拆出「0002-000X」键；wiki 展示形态「0200-0001」作同义别名一并收录
-  '0002-0001': { phase: 'during', desc: '耗材用尽（AMS 断料暂停）', action: '人工续料后在机器屏幕点恢复即可继续打' },
-  '0002-0002': { phase: 'during', desc: '耗材用尽（AMS 断料族）', action: '人工续料后恢复打印' },
-  '0002-0006': { phase: 'during', desc: '耗材用尽（AMS 断料族/料盘空）', action: '人工换料盘后恢复打印' },
+  // 16 位拆出「0002-000X」键；wiki 展示形态「0200-0001」作同义别名一并收录。
+  // v183 降级文案：'0002-000X' 是「级别-ID」半截尾巴键（非全码），同尾巴可能对应断料
+  // 也可能对应炒面/卡料（全码才能区分）——desc 不再咬死「耗材用尽」，改按现场为准；
+  // '0200-000X' 旧 wiki 形态键（11-29 实锤过的全形态）保留原断料文案不动。
+  '0002-0001': { phase: 'during', desc: '耗材/挤出异常（断料或炒面卡料——半截码无法区分，以现场为准）', action: '到机端看屏幕完整 HMS 码：若为断料换料续打；若为炒面/卡料取消重打' },
+  '0002-0002': { phase: 'during', desc: '耗材/挤出异常（断料或炒面卡料——半截码无法区分，以现场为准）', action: '到机端看屏幕完整 HMS 码：若为断料换料续打；若为炒面/卡料取消重打' },
+  '0002-0006': { phase: 'during', desc: '耗材/挤出异常（断料或炒面卡料——半截码无法区分，以现场为准）', action: '到机端看屏幕完整 HMS 码：若为断料换料续打；若为炒面/卡料取消重打' },
   // 0002-0012（报文 131090 = 0x00020012，R20261209-003 H2D 实案 + 曼波现场确认「耗材
   // 设置错误被拒」）：AMS 指定槽的耗材类型/颜色与切片文件不符，机端开打前自拒
   // （progress=0 秒拒形态，早期失败熔断命中）。打印人侧动作=改切片用料或换 AMS 槽料。
@@ -113,6 +116,56 @@ const HMS_HEX = {
   '07FF-8016': { phase: 'during', desc: '挤出机出料不正常', action: '查喷嘴；缺陷可接受可续打' },
   '07FF-8001': { phase: 'during', desc: 'AMS 剪料失败/切刀卡住', action: '拉出切刀把手后重试' },
 };
+
+// ---------- v183 拓竹 HMS 全码表（16 位四段「模块-部件-级别-ID」全码，官方 wiki 核实） ----------
+// 实锤背景（2026-12-15 X1C 现场）：报文 hms 条目 {attr, code} 双字段，attr=高 32 位
+// （模块+部件）、code=低 32 位（级别+ID），拼起来就是 16 位全码——
+// {attr:201326848, code:65540} → 0x0C000100 + 0x00010004 → 0C00-0100-0001-0004
+// （官方=Micro LiDAR 镜头脏）。但部分固件/机型只给 code 低 32 位（131073=0x00020001
+// 只有级别+ID），两种形态都要兼容——全码路径仅当 attr 真含模块号（高 16 位≠0）才走。
+// ⚠ 旧 HMS_HEX 表里的 '0002-000X' 半截键是「级别-ID」尾巴，不是全码——查不到真正
+// 语义，只作降级文案（见 DEC_0200_FALLBACK_WHITELIST 注释）。
+const FULL_HMS = {
+  // X1C 现场实案（2026-12-15）：Micro LiDAR/工具头镜头脏——油烟/有机蒸气附着影响 AI 检测精度
+  '0C00-0100-0001-0004': { phase: 'during', desc: 'Micro LiDAR/工具头镜头脏（油烟/有机蒸气附着，影响 AI 检测精度）', action: '断电后用无水酒精棉签轻擦工具头镜头左侧 LiDAR 透镜；清洁校准板贴纸；持续报则联系售后' },
+  // AMS 1 槽 1-4 耗材用尽（官方 wiki：0700-2X00-0002-0001 族，X=槽号）
+  '0700-2000-0002-0001': { phase: 'during', desc: 'AMS 1 槽 1 耗材用尽', action: '给该槽换料后点恢复' },
+  '0700-2100-0002-0001': { phase: 'during', desc: 'AMS 1 槽 2 耗材用尽', action: '给该槽换料后点恢复' },
+  '0700-2200-0002-0001': { phase: 'during', desc: 'AMS 1 槽 3 耗材用尽', action: '给该槽换料后点恢复' },
+  '0700-2300-0002-0001': { phase: 'during', desc: 'AMS 1 槽 4 耗材用尽', action: '给该槽换料后点恢复' },
+  // 外挂料盘耗材用尽/未检测到（官方原文；左/右挤出机通用，等效码族三条都收）
+  '07FE-2000-0002-0001': { phase: 'during', desc: '外挂料盘耗材用尽/未检测到（左/右挤出机）', action: '检查外挂盘是否装料、料传感器摆臂是否卡滞；装料后点恢复' },
+  '07FE-2000-0002-0002': { phase: 'during', desc: '外挂料盘耗材用尽/未检测到（左/右挤出机）', action: '检查外挂盘是否装料、料传感器摆臂是否卡滞；装料后点恢复' },
+  '07FF-2000-0002-0002': { phase: 'during', desc: '外挂料盘耗材用尽/未检测到（左/右挤出机）', action: '检查外挂盘是否装料、料传感器摆臂是否卡滞；装料后点恢复' },
+  // 挤出电机过载（官方原文「可能堵头或者有耗材卡在工具头内」——含热端卡扣未到位/翘边
+  // 剐蹭/耗材变形/PVA 未烘干/热端温度偏低/挤出机堵塞，非耗材耗尽）
+  '0300-0900-0002-0001': { phase: 'during', desc: '挤出电机过载（堵头或耗材卡在工具头——炒面/翘边剐蹭/卡料均触发，非耗材耗尽）', action: '检查挤出机与工具头是否卡料、热端温度是否正确；清理后恢复；炒面件建议取消重打' },
+  // 热床定位异常（板面有凸起/喷嘴脏）
+  '0300-0D00-0002-0001': { phase: 'before', desc: '热床定位异常（板面有凸起/喷嘴脏）', action: '检查打印板是否放平/清洁喷嘴后重发' },
+};
+
+/** v183：HMS 全码字符串——attr(高 32 位：模块+部件) + code(低 32 位：级别+ID) 拼
+ *  16 位四段 '模块-部件-级别-ID'（如 0C00-0100-0001-0004），供文案展示全码。
+ *  attr 高 16 位（模块号）为 0 时说明报文不含模块号（半截形态）→ 返回 null 不误拼。 */
+function hmsFullCode(attr, code) {
+  const a = Number(attr) >>> 0;
+  const c = Number(code) >>> 0;
+  if (((a >>> 16) & 0xffff) === 0) return null;
+  const seg = [
+    (a >>> 16) & 0xffff, a & 0xffff, // attr：模块 + 部件
+    (c >>> 16) & 0xffff, c & 0xffff, // code：级别 + ID
+  ].map((v) => v.toString(16).padStart(4, '0').toUpperCase());
+  return seg.join('-');
+}
+
+/** v183：HMS 全码查询——attr/code 各 32 位拼出四段全码查 FULL_HMS 表。
+ *  仅当 attr 高 16 位（模块号）非 0（报文真含模块号）才走全码路径；
+ *  attr 为 0 或只有低 16 位（半截形态）时返回 null，回退旧逻辑。 */
+function describeHmsFull(attr, code) {
+  const full = hmsFullCode(attr, code);
+  if (!full) return null;
+  return FULL_HMS[full] || null;
+}
 
 // ---------- 闪铸 Flashforge（Creator 5 HTTP/IFS 通道，社区固件文档） ----------
 const FLASHFORGE_CODES = {
@@ -158,7 +211,9 @@ function describeHms(attr, code) {
  *  131073 = 0x00020001 → describeHms(0x0002, 0x0001)；同时兼容 wiki 展示形态。
  *  v178 P1（审查工位D P1-1）：0200 段强拼 fallback 原对任意未收录码生效——会把
  *  03xx/07xx 段的未收录码误归 AMS 段，phase 判定（before/during 重排决策）跟着错。
- *  收紧为白名单：仅已现场核对的断料族三值（曼波 2026-11-29 实锤 131073/74/78）。 */
+ *  收紧为白名单：仅已现场核对的断料族三值（曼波 2026-11-29 实锤 131073/74/78）。
+ *  v183：白名单命中走 '0002-000X' 降级文案（半截码无法区分断料 vs 炒面卡料——
+ *  同尾巴全码可能完全不同语义，HMS_HEX 表里三条 '0002-000X' 已同步降级）。 */
 const DEC_0200_FALLBACK_WHITELIST = new Set([131073, 131074, 131078]);
 function describeHmsDecimal(v) {
   const n = Number(v) || 0;
@@ -189,4 +244,4 @@ function describeText(code) {
   return `${code}（${d.desc}｜${d.phase === 'before' ? '打印前' : d.phase === 'during' ? '打印途中' : d.phase === 'human' ? '人因' : '待核对'}）`;
 }
 
-module.exports = { describe, describeText, describeHms, describeHmsDecimal, describeFlashforge, DEC_CODES, HMS_HEX, SEG_FALLBACK, FLASHFORGE_CODES };
+module.exports = { describe, describeText, describeHms, describeHmsDecimal, describeHmsFull, hmsFullCode, describeFlashforge, DEC_CODES, HMS_HEX, FULL_HMS, SEG_FALLBACK, FLASHFORGE_CODES };

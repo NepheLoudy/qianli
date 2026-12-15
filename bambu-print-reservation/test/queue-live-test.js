@@ -56,10 +56,18 @@ check('QL 行为：机不在列表（join 不中）不渲染', () => {
   assert.strictEqual(qlFns.queueLiveBrief(null), null);
 });
 
-check('QL 行为：HMS 断料码 131073（v155i 实案）给「耗材用尽」人话，不复述原始码', () => {
-  const r = qlFns.queueLiveBrief({ name: 'H2D', status: '打印中', hms: [{ code: 131073 }], progress: 30, nozzleTemp: 220 });
-  assert.ok(r.fault.includes('耗材用尽'), '断料码必须给人话');
+check('QL 行为 v183：HMS 半截码 131073 降级为「耗材/挤出异常，以现场为准」——不再单押断料', () => {
+  // 曼波 2026-12-15 纠正「哪是断料啊，是炒面后手动停机」：0002-0001 是级别-ID 尾巴，
+  // 0700 断料 / 0300-0900 挤出过载（炒面卡料）同尾——半截码不给定论
+  const r = qlFns.queueLiveBrief({ name: 'X1C', status: '打印中', hms: [{ code: 131073 }], progress: 30, nozzleTemp: 220 });
+  assert.ok(r.fault.includes('以现场为准'), '半截码必须降级: ' + r.fault);
+  assert.ok(!r.fault.includes('耗材用尽（AMS'), '不得单押断料');
   assert.ok(!r.fault.includes('131073'), '不得复述原始码');
+});
+
+check('QL 行为 v183：HMS 全码 attr/code 双字段命中 LiDAR 镜头脏（X1C 2026-12-15 实值）', () => {
+  const r = qlFns.queueLiveBrief({ name: 'X1C', status: '打印中', hms: [{ attr: 201326848, code: 65540 }], progress: 10, nozzleTemp: 200 });
+  assert.ok(r.fault.includes('LiDAR'), '全码应命中镜头脏: ' + r.fault);
 });
 
 check('QL 行为：未知 HMS 码走段级人话兜底（不甩原始码）', () => {
@@ -133,10 +141,11 @@ assert.ok(errEnd > errStart, 'printerErrLine 段终点锚必须存在');
 const errFns = new Function('require', 'Date', cs.slice(errStart, errEnd) + '\nreturn { printerErrLine };')
   ((p) => require(path.join(__dirname, '../src/services/errorCodes')), Date);
 
-check('CS 行为：活动打印 + HMS 断料码 → 人话 + 行动建议（v155i 实案形态）', () => {
+check('CS 行为：活动打印 + HMS 断料码 → 人话 + 行动建议（v155i 实案形态；v183 起降级文案）', () => {
   const out = errFns.printerErrLine({ status: '打印中', hms: [{ code: 131073 }], printError: 0 });
-  assert.ok(out.includes('耗材用尽'), '断料人话必须出现');
-  assert.ok(out.includes('续料') || out.includes('换料'), 'HMS 翻译必须带行动建议（action 人话才拼）');
+  // v183：'0002-000X' 半截码无法区分断料 vs 炒面卡料——文案改「以现场为准」+ 看完整码
+  assert.ok(out.includes('以现场为准'), '半截码必须给降级人话: ' + out);
+  assert.ok(out.includes('续打') || out.includes('换料') || out.includes('重打'), '降级文案必须带行动建议');
 });
 
 check('CS 行为：空闲机残留码不报（活跃闸——v62 二次修口径）', () => {
@@ -150,9 +159,16 @@ check('CS 行为：故障有在打痕迹 + printError 口径码 → 精确翻译
   assert.ok(!out.includes('no-retry'), '机读 action 码（no-retry）不得拼进人话');
 });
 
-check('CS 行为：HMS 超 24h 不报、新鲜 HMS 报', () => {
+check('CS 行为：HMS 超 24h 不报、新鲜 HMS 报（v183 起降级文案）', () => {
   assert.strictEqual(errFns.printerErrLine({ status: '打印中', hms: [{ code: 131073, ts_unix: '20200101000000' }], printError: 0 }), '', '超 24h 历史 HMS 不当活跃故障');
-  assert.ok(errFns.printerErrLine({ status: '打印中', hms: [{ code: 131073, ts_unix: freshTs }], printError: 0 }).includes('耗材用尽'), '新鲜 HMS 正常报');
+  assert.ok(errFns.printerErrLine({ status: '打印中', hms: [{ code: 131073, ts_unix: freshTs }], printError: 0 }).includes('以现场为准'), '新鲜 HMS 正常报（v183 降级文案）');
+});
+
+check('CS 行为：HMS 全码（v183）→ LiDAR 镜头脏人话 + 全码展示（X1C 实案形态）', () => {
+  const out = errFns.printerErrLine({ status: '打印中', hms: [{ attr: 201326848, code: 65540 }], printError: 0 });
+  assert.ok(out.includes('LiDAR'), '全码命中必须给 LiDAR 人话: ' + out);
+  assert.ok(out.includes('0C00-0100-0001-0004'), '文案必须附带 16 位全码');
+  assert.ok(out.includes('酒精'), '全码命中必须带清洁行动建议');
 });
 
 check('CS 行为：未知 HMS 码 → 原始码 + 看屏引导（任务卡「翻译或原始码」口径）', () => {

@@ -466,7 +466,12 @@ class Dispatcher {
         if (hmsVal > 0) {
           const hAttr = Number(hmsTail && hmsTail.attr) || 0;
           const hCode = Number(hmsTail && hmsTail.code) || 0;
-          if (hAttr > 0 && hCode > 0) {
+          // v183 全码优先：attr 高 32 位真含模块号时拼 16 位四段全码查 FULL_HMS
+          // （0C00-0100-0001-0004=LiDAR 镜头脏类——半截码查不到真正语义）；
+          // 键文案用全码字符串；attr 高 16 位为 0（半截形态）返回 null 走旧逻辑
+          hmsDesc = ec.describeHmsFull(hAttr, hCode);
+          if (hmsDesc) hmsKeyText = ec.hmsFullCode(hAttr, hCode) || '';
+          if (!hmsDesc && hAttr > 0 && hCode > 0) {
             hmsDesc = ec.describeHms(hAttr, hCode);
             if (hmsDesc) hmsKeyText = `${(hAttr & 0xffff).toString(16).padStart(4, '0')}-${(hCode & 0xffff).toString(16).padStart(4, '0')}`;
           }

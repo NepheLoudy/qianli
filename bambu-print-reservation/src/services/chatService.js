@@ -57,7 +57,15 @@ function printerErrLine(printer) {
   const tail = Array.isArray(printer.hms) && printer.hms.length ? printer.hms[printer.hms.length - 1] : null;
   if (tail && hmsFresh(tail)) {
     const decVal = Number(tail.code) || Number(tail.attr) || 0;
-    // 单字段十进制拆位仅限大于 0xffff 的位图形态（v155i 实案 131073）；小值 code 走拆位会被 0200 断料段 fallback 误命中
+    // v183 全码优先：attr 高 32 位真含模块号时拼 16 位四段全码查 FULL_HMS
+    // （0C00-0100-0001-0004=LiDAR 镜头脏类），命中时文案附带全码；attr 高 16 位为 0
+    // （半截形态）返回 null 走旧逻辑——单字段十进制拆位仅限大于 0xffff 的位图形态
+    // （v155i 实案 131073）；小值 code 走拆位会被 0200 断料段 fallback 误命中
+    const fullDesc = ec.describeHmsFull(tail.attr, tail.code);
+    if (fullDesc) {
+      const fullCode = ec.hmsFullCode(tail.attr, tail.code) || '';
+      return `${fullDesc.desc}（HMS 全码 ${fullCode}）${fullDesc.action && /[一-龥]/.test(fullDesc.action) ? `（${fullDesc.action}）` : ''}`;
+    }
     const d = ec.describeHms(tail.attr, tail.code) || (decVal > 0xffff ? ec.describeHmsDecimal(decVal) : null);
     if (d) return `${d.desc}${d.action && /[一-龥]/.test(d.action) ? `（${d.action}）` : ''}`;
     return `HMS ${tail.code || tail.attr}（具体原因看打印机屏幕）`;
