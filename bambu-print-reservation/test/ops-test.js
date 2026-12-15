@@ -368,6 +368,7 @@ check('createSampleFromReservation:预约单→训练样本(3mf 内嵌参数/源
 check('buildAmsMapping:指定槽/自动匹配/无清单三径,外挂虚拟料位 254/255 编码', () => {
   const { buildAmsMapping } = require('../src/services/dispatcher');
   const printer = {
+    nozzles: [{}, {}], // v182 分型语义：双喷嘴=AMS+外挂同池（本用例验证两源编码并存）
     ams: [
       { slot: 'AMS 0', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 0 },
       { slot: 'AMS 2', type: 'PLA', colorHex: 'F72323', amsId: 0, trayId: 2 },

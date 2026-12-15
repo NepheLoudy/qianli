@@ -75,15 +75,28 @@ check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错拒收（v161b
   specialSlotsStore.set('H2D', []);
   // v142 外挂盘排除：左喷嘴外挂（external:true amsId 254）绝不进自动映射——
   // 林心怡实案（PLA 黑件色距最近命中外挂左盘→左喷嘴→外挂无料卡死）
+  // **v182 语义反转（曼波裁决 2026-12-15「外挂正常匹配+喷嘴隔离」）**：外挂盘与 AMS
+  // 同池，色 exact 命中外挂=正确行为（当年事故根源=外挂无料的占位条目；现防线=type
+  // 非空才进候选+断料 HMS 兜底）；H2D 双喷嘴机端按 ams_id 分料道天然喷嘴隔离
   const fm = buildAmsMapping(
     { color: '', materialExclude: [] },
-    { name: 'H2D', ams: [
+    { name: 'H2D', nozzles: [{}, {}], ams: [
       { slot: 'AMS 0·槽2', type: 'PLA', colorHex: 'C12E1F', amsId: 0, trayId: 2, remain: 74 },
       { slot: '外挂料盘·左', type: 'PLA', colorHex: '161616', external: true, amsId: 254, trayId: 0, remain: null },
     ] },
     { filaments: [{ type: 'PLA', colorHex: '161616' }] },
   );
-  assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 0, slot_id: 2 }], '黑色件映射到 AMS 红 74% 槽（同耗材降级）而非外挂左盘');
+  assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 254, slot_id: 0 }], '黑色件色 exact 命中外挂左盘（v182 外挂正常匹配）');
+  // v182 单喷嘴互斥：X1C 型（nozzles<2）外挂在位时 AMS 槽临时排除（料道二选一）
+  const fmSingle = buildAmsMapping(
+    { color: '', materialExclude: [] },
+    { name: 'X1C', nozzles: [{}], ams: [
+      { slot: 'AMS 0·槽1', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 1 },
+      { slot: '外挂料盘·右', type: 'PETG-CF', colorHex: '161616', external: true, amsId: 255, trayId: 0 },
+    ] },
+    { filaments: [{ type: 'PETG-CF', colorHex: '161616' }] },
+  );
+  assert.deepStrictEqual(fmSingle.amsMapping2, [{ ams_id: 255, slot_id: 0 }], '单喷嘴+外挂在位→PETG-CF 命中外挂（AMS 排除）');
   // v143c 曼波纠正：remain=-1/0 是「未知」不是「空」——X1C AMS 2/3 PETG remain=-1
   // 实际有料被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除
   const fm2 = buildAmsMapping(

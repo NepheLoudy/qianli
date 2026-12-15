@@ -2494,3 +2494,11 @@
 - 端点 GET /api/printers/visual-archive/segments（reviewer+）：段清单+缓冲统计+NAS du。
 - 交付文档 **VISUAL-ARCHIVE.md**（协作者版）：NAS 结构/两档语义/六机帧流特性表（训练采样注意）/索引接口/ffmpeg 拼接命令。
 - 验证：模块测试 19/19+E2E 冒烟 4/4+全量 82 套 EXIT=0+部署后首段实证（NAS 侧 5 段 mp4 落位，print/timelapse 档位语义全对，中文机名未乱码）。
+
+
+## v182 · 2026-12-15 · 外挂供料通道正常化（分型语义）批（锚点待归档） · feat
+**外挂料盘正常匹配+分型互斥（曼波裁决「H2D 与 X1C 处理逻辑完全不一样——双喷嘴外挂独享喷嘴可参与匹配（注意喷嘴隔离），单喷嘴机 AMS/外挂混合装载时依据当前装载状态临时排除其一」+「外挂不该特种而是正常匹配」）**
+- 映射层（pure.js buildAmsMapping）：v142/v145b 的外挂条件排除退役——**分型规则**：【双喷嘴机（nozzles≥2，H2D）】外挂独享左喷嘴（ams_id 254/255 机端按 ams_id 分料道天然喷嘴隔离）与 AMS 槽同池参与匹配；【单喷嘴机（nozzles<2，X1C 类）】AMS 与外挂料道二选一——外挂盘在位（type 非空）=外挂激活、AMS 槽临时排除，外挂取走 AMS 自动恢复。v142 原事故防线保留：外挂盘 type 非空才进候选+断料 HMS 暂停兜底；materialExclude/特种槽隔离/prefTray 指定优先级照常。
+- 实案驱动：H2D 左外挂装填 PETG-CF+X1C 换外挂 PETG-CF 后，曼波 PETG-CF 双单（R20261215-002/003）卡待审批——根因=提交时选机失败（外挂护栏→PETG-CF 无候选）fail-closed。
+- 锚反转+新增（special-slots-test/ops-test）：v142「映射 AMS 红槽」锚反转为「色 exact 命中外挂左盘」；新增单喷嘴互斥断言（外挂在位→AMS 排除）；ops 桩补 nozzles（双喷嘴同池语义）。全量 82 套 EXIT=0。
+- **实弹验证**：审批 R20261215-002→X1C——开打帧 ams_mapping2=[{ams_id:255,slot_id:0}] **外挂右盘映射正确下发+机端受理开打**；R20261215-003→H2D 持闸候补验收二连中。选机层（amsCoversColors 不排外挂）+映射层（v182 同池）双层级贯通。

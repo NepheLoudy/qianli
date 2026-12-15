@@ -305,8 +305,17 @@ function buildAmsMapping(task, printer, fileMeta) {
   const _allTrays = (printer.ams || []).filter((t) => t.type
     && trayAllowed(t, task.materialExclude)
     && !specialSlots.includes(t.slot));
-  const hasAmsTray = _allTrays.some((t) => !t.external);
-  const trays = hasAmsTray ? _allTrays.filter((t) => !t.external) : _allTrays;
+  // v182（曼波裁决 2026-12-15，分型语义——H2D 与 X1C 处理逻辑完全不一样）：
+  // 【双喷嘴机（H2D，nozzles≥2）】外挂独享一个喷嘴（ams_id 254/255=左/右喷嘴，机端
+  //   按 ams_id 分料道天然喷嘴隔离）→外挂盘与 AMS 槽**同池参与匹配**（料型/色决定）。
+  // 【单喷嘴机（X1C 类，nozzles<2）】AMS 与外挂料道二选一（机端单料道）——**按当前
+  //   装载状态互斥**：外挂盘在位（type 非空）=外挂激活，AMS 槽临时排除；外挂取走后
+  //   AMS 自动恢复。混合装载时绝不混池选槽。
+  // v142 原事故（外挂无料被命中→左喷嘴卡死）的当代防线：外挂盘 type 非空才进候选
+  // （无料盘无 RFID 条目）+断料 HMS 暂停兜底（v125 链）。prefTray 手动指定优先级不变。
+  const extTrays = _allTrays.filter((t) => t.external);
+  const singleNozzle = !Array.isArray(printer.nozzles) || printer.nozzles.length < 2;
+  const trays = singleNozzle && extTrays.length ? extTrays : _allTrays;
   // v169 槽位评分器（特征回归底层，shadow 默认）：对过硬闸的候选槽跑一次评分——
   // 结果随台账 basis 落档供对拍，shadow 模式下**不影响选槽结果**（现行 autoMapEntry
   // 规则不动）；active 模式（TRAY_SCORER_MODE=active）由曼波裁决后另行接线。
