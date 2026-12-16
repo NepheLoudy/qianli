@@ -261,6 +261,68 @@ async function loadDashboard() {
   } catch { /* 台账旁路：看板主体不依赖 */ }
   window.__dashRecords = records;
   renderDashboard(records, ledger);
+  renderHeatmapCard(records);
+}
+
+// ---------- v184 活跃热力：按本地日聚合 → Viz.heatmap + hover 当日摘要 + 点击展开当日单 ----------
+function dashLocalDay(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function renderHeatmapCard(records) {
+  const card = $('heatmapCard');
+  if (!card) return;
+  const byDay = {};
+  const recsByDay = {};
+  for (const r of records || []) {
+    const day = r.createdAt ? dashLocalDay(r.createdAt) : null;
+    if (!day) continue;
+    byDay[day] = (byDay[day] || 0) + 1;
+    (recsByDay[day] = recsByDay[day] || []).push(r);
+  }
+  window.__dashByDay = byDay;
+  // 列高亮（当前周/选中日列）由 CSS :nth-child 处理太脆，直接按列算
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const dow = (today.getDay() + 6) % 7;
+  const end = new Date(today.getTime() + (6 - dow) * 86400000);
+  const start = new Date(end.getTime() - (12 * 7 - 1) * 86400000);
+  const total = Object.values(byDay).reduce((s, v) => s + v, 0);
+  const weekStart = new Date(); weekStart.setHours(0, 0, 0, 0); weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
+  const thisWeek = Object.entries(byDay).filter(([d]) => new Date(d + 'T00:00:00') >= weekStart).reduce((s, [, c]) => s + c, 0);
+  card.innerHTML = `
+    <div class="viz-heatmap-wrap" id="heatmapSvgWrap">${Viz.heatmap(byDay, { cell: 11 })}</div>
+    <div class="hmSummary"><span>12 周合计 <b>${total}</b> 单</span><span>观察周 <b>${thisWeek}</b> 单</span><span>单日峰值 <b>${Math.max(0, ...Object.values(byDay))}</b> 单</span></div>
+    <div class="hmDayDetail" id="hmDayDetail" style="display:none"></div>
+  `;
+  Viz.heatmapBind(document.getElementById('heatmapSvgWrap'), recsByDay, {
+    tipFormatter: (day, recs) => {
+      const counts = {};
+      for (const r of recs) counts[r.status] = (counts[r.status] || 0) + 1;
+      const order = ['已完成', '打印中', '识别中', '排队中', '待审批', '已取消', '已拒绝'];
+      const users = {};
+      for (const r of recs) users[r.applicant || '?'] = (users[r.applicant || '?'] || 0) + 1;
+      const statusHtml = Object.keys(counts).length
+        ? `<div class="tipStatus">${order.filter((s) => counts[s]).concat(Object.keys(counts).filter((s) => !order.includes(s))).map((s) => `<span class="st-${esc(s)}">${esc(s)} ${counts[s]}</span>`).join('')}</div>`
+        : '<div class="detail">当天无单据</div>';
+      const userHtml = recs.length ? `<div class="tipUsers">${Object.entries(users).sort((a, b) => b[1] - a[1]).map(([u, n]) => `${esc(u)} ${n}`).join(' · ')}</div>` : '';
+      return `<b>${day.slice(5)}</b> · ${recs.length} 单${statusHtml}${userHtml}${recs.length ? '<div class="tipMore">▸ 点击展开当日单据</div>' : ''}`;
+    },
+    onDayClick: (day) => {
+      const box = document.getElementById('hmDayDetail');
+      if (!box) return;
+      if (window.__hmSelDay === day) { window.__hmSelDay = null; box.style.display = 'none'; markSel(); return; }
+      window.__hmSelDay = day;
+      const recs = window.__dashRecords.filter((r) => dashLocalDay(r.createdAt) === day);
+      box.innerHTML = `<div class="hmDayHead">${day} · ${recs.length} 单 <button class="mini ghost" onclick="window.__hmSelDay=null;document.getElementById('hmDayDetail').style.display='none';markSel()">✕ 收起</button></div>
+        <table class="hmDayTable"><thead><tr><th>单号</th><th>状态</th><th>发起人</th><th>文件</th><th>需求</th><th>机台</th></tr></thead><tbody>${recs.map((r) => `<tr><td><b>${esc(r.id)}</b><br><span class="detail">${esc(fmtLocalTime(r.createdAt, true))}</span></td><td><span class="badge s-${esc(r.status)}">${esc(r.status)}</span></td><td>${esc(r.applicant || '?')}</td><td>${esc(r.fileName || '')}</td><td>${esc(r.materialType || '?')}${r.color ? '×' + esc(r.color) : ''}${r.isUrgent ? ' ⚡' : ''}</td><td>${esc(r.printer || '—')}</td></tr>`).join('')}</tbody></table>`;
+      box.style.display = 'block';
+      markSel();
+    },
+  });
+  function markSel() {
+    document.querySelectorAll('#heatmapSvgWrap rect.viz-hm').forEach((r) => r.classList.toggle('sel', r.dataset.day === window.__hmSelDay));
+  }
 }
 
 (async function init() {

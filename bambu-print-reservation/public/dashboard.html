@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>数据看板 · 千里战队3D打印预约中心</title>
-<link rel="stylesheet" href="/styles.css?v=20261201">
+<link rel="stylesheet" href="/styles.css?v=20261216">
 <script src="/common.js?v=20261120"></script>
 <script>
   function toggleTheme() { const c = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'; document.documentElement.setAttribute('data-theme', c); try { localStorage.setItem('qli-theme', c); } catch (e) {} const i = document.getElementById('themeIcon'); if (i) i.textContent = c === 'light' ? '☀' : '◐'; }
@@ -61,6 +61,13 @@
     <div class="kpiStrip" id="kpiStrip"><div class="kpi"><span class="kpi-num">—</span><span class="kpi-cap">加载中…</span></div></div>
   </div>
 
+  <!-- v184：活跃热力迁入看板（原预约中心「▸ 活跃热力图」折叠块迁至此；hover 当日摘要/点击展开当日单） -->
+  <div class="card">
+    <p class="section-label">Activity</p>
+    <h2>🔥 近 12 周提单热力 <span class="sub">——每格一天 · hover 当日摘要 · 点击展开当日单据</span></h2>
+    <div class="viz-card viz-grid" id="heatmapCard"></div>
+  </div>
+
   <div class="grid2">
     <div class="card">
       <h3 style="margin:0 0 8px;font-size:14px">状态分布 <span class="detail" style="font-weight:400">——全量单按状态计数（识别中并入排队）</span></h3>
@@ -94,7 +101,7 @@
   <p style="font-size:13px;color:var(--subtle)">千里战队 3D 打印预约中心 · 数据看板 · <a href="/status.html" style="color:var(--accent)">设备观察台</a></p>
 </footer>
 
-<script src="/viz.js?v=20261201"></script>
-<script src="/dashboard.js?v=1"></script>
+<script src="/viz.js?v=20261216"></script>
+<script src="/dashboard.js?v=20261216"></script>
 </body>
 </html>

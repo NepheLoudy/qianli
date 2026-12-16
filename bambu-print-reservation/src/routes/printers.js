@@ -57,9 +57,9 @@ router.get('/history', requireUser(), (req, res) => {
 
 // AMS 手动同步（v82 曼波令「ams 数据同步能力差」）：向全部在线拓竹机发 pushall 触发
 // 全量重推（料盘/温度/任务），换料后不用等自然轮询；闪铸 HTTP 轮询本就准实时无需此操作
-router.post('/ams-sync', requireUser(), (req, res) => {
+router.post('/ams-sync', requireUser(), async (req, res) => {
   try {
-    res.json({ results: printerManager.refreshAllAms() });
+    res.json({ results: await printerManager.refreshAllAms() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

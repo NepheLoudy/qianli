@@ -311,18 +311,18 @@ class PrinterManager {
   }
 
   /** 全机队 AMS 同步（v82）：逐在线拓竹机发 pushall 触发全量重推（闪铸 HTTP 轮询无此需要） */
-  refreshAllAms() {
+  async refreshAllAms() {
     const results = [];
-    for (const [printerId, client] of Object.entries(this.clients || {})) {
+    await Promise.all(Object.entries(this.clients || {}).map(async ([printerId, client]) => {
       const p = this.printerStates[printerId] || {};
-      if (p.brand !== 'bambu' || !client) continue;
+      if (p.brand !== 'bambu' || !client) return;
       try {
-        client.refreshPushAll();
+        await client.refreshPushAll();
         results.push({ id: Number(printerId), name: p.name, ok: true });
       } catch (err) {
         results.push({ id: Number(printerId), name: p.name, ok: false, error: err.message });
       }
-    }
+    }));
     return results;
   }
 

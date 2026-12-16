@@ -116,6 +116,9 @@ function syncLoadsToSelection() {
   if (anns.some((a) => a.tool === 'hole_rim')) syncAdd('hole_comp_z', '__bool_on');
   if (anns.some((a) => a.tool === 'support_need')) syncAdd('overhang_heavy', '__bool_on');
   renderLoadSummary(loads);
+  // v184：标注折算改的是 checkbox 程序态（不冒事件），组计数与 D 徽标在此手动同步
+  if (typeof updateGroupCounts === 'function') updateGroupCounts();
+  if (typeof updateSecBadges === 'function') updateSecBadges();
 }
 /** 载荷工况只读摘要（手勾区已退役） */
 function renderLoadSummary(loads) {
@@ -337,7 +340,9 @@ async function loadTaxonomy() {
   const box = $('taxonomy');
   for (const g of TAXONOMY.groups) {
     const div = document.createElement('div');
-    div.className = 'group';
+    // v184 大类默认折叠（曼波令）：手填分块折叠后，组标题计数徽标给「里面选了多少」的仪表读数；
+    // load 组保持原样不加（它本就永久 display:none，手勾已退役）
+    div.className = g.id === 'load' ? 'group' : 'group collapsed';
     div.id = 'group_' + g.id;
     // 载荷组永久隐藏（2026-10-15 曼波令）：手勾与 3D 标注重叠，彻底退役——
     // 全部由 3D 标注驱动折算（load_* 数据机制保留，仅 UI 不现）
@@ -359,14 +364,16 @@ async function loadTaxonomy() {
       const desc = f.id === 'load_type' ? '<div class="typedesc" id="loadTypeDesc"></div>' : '';
       return `<div><div class="gtitle" title="${(f.tooltip || '').replace(/"/g, '&quot;')}">${f.title}</div><div class="opts">${optHtml}</div>${desc}</div>`;
     }).join('');
-    div.innerHTML = `<div class="gtitle" title="${(g.tooltip || '').replace(/"/g, '&quot;')}" onclick="toggleGroup('${g.id}')">${g.title}</div><div class="gdesc">${g.tooltip || ''}</div>${opts}`;
+    div.innerHTML = `<div class="gtitle" title="${(g.tooltip || '').replace(/"/g, '&quot;')}" onclick="toggleGroup('${g.id}')">${g.title}<span class="gCount" id="gcount_${g.id}"></span></div><div class="gdesc">${g.tooltip || ''}</div>${opts}`;
     box.appendChild(div);
   }
+  updateGroupCounts(); // v184：初始计数（默认全空 → 徽标隐藏）
   // 事件委托:勾选 chip 视觉态 .on 跟随 checkbox 实际状态(此前缺这步,点选永远无反馈)
   box.addEventListener('change', (e) => {
     const label = e.target.closest('.opt');
     if (label) label.classList.toggle('on', e.target.checked);
     updateLoadTypeDesc();
+    updateGroupCounts(); // v184：组内勾选变化同步标题计数
     collectSelection(); preflight(); saveSelMemory(); renderSelSummary();
   });
   // 标尺滑块实时联动
@@ -374,6 +381,7 @@ async function loadTaxonomy() {
     if (e.target.type === 'range') {
       document.getElementById('scaleVal_' + e.target.dataset.field).textContent = e.target.value;
       updateLoadTypeDesc();
+      updateGroupCounts(); // v184：非 0 标尺计入已选，滑动同步计数
       collectSelection(); preflight(); saveSelMemory(); renderSelSummary();
     }
   });
@@ -382,6 +390,19 @@ async function loadTaxonomy() {
 /** 组折叠（2026-10-08 展示优化）：默认全开（不破坏「默认不勾」动线），组标题点击收起/展开 */
 function toggleGroup(groupId) {
   document.getElementById('group_' + groupId).classList.toggle('collapsed');
+}
+
+/** v184 大类已选计数（曼波令「大类默认折叠」）：勾选 chip 数 + 非 0 标尺数
+ *  （与 collectSelection「非 0 才收集」同一口径），写入组标题徽标；0 时隐藏徽标 */
+function updateGroupCounts() {
+  document.querySelectorAll('#taxonomy .group').forEach((g) => {
+    const badge = document.getElementById('gcount_' + g.id.replace(/^group_/, ''));
+    if (!badge) return;
+    let n = g.querySelectorAll('.opt input:checked').length;
+    g.querySelectorAll('input[type=range][data-field]').forEach((r) => { if (Number(r.value) !== 0) n++; });
+    badge.textContent = n ? '已选 ' + n : '';
+    badge.style.display = n ? '' : 'none';
+  });
 }
 
 /** 受力类型 ↔ 方向对应指引（多选多对应） */
@@ -410,6 +431,10 @@ function selectionLabels() {
 
 /** 已选 N 项 chips 摘要 + 一键清空——勾多了之后一眼看全自己选了什么 */
 function renderSelSummary() {
+  // v184 钩子：本函数是勾选态变化的中枢（手勾/恢复记忆/清空/体检预勾全走这），
+  // 组计数与区块 D 徽标随刷新（程序化勾选不冒事件，委托兜不到，只能挂中枢）
+  if (typeof updateGroupCounts === 'function') updateGroupCounts();
+  if (typeof updateSecBadges === 'function') updateSecBadges();
   const box = $('selSummary');
   const sel = collectSelection();
   const items = [];
@@ -679,6 +704,7 @@ function applySlicedLocks() {
   q.readOnly = true;
   $('quantityHint').textContent = '切片件固定 1 份——多份请回切片器排盘，或打完用「复刻」';
   renderColorSwatches();
+  if (typeof updateSecBadges === 'function') updateSecBadges(); // v184：材料/份数被锁成内嵌值（探测异步回包），徽标在此刷新
 }
 
 function releaseSlicedLocks() {
@@ -803,6 +829,7 @@ function updateSlicedColorName() {
 }
 
 function preflight() {
+  if (typeof updateSecBadges === 'function') updateSecBadges(); // v184：换文件清机名/清空等程序赋值链经此刷新区块徽标
   const hint = $('conflictHint');
   const sel = collectSelection();
   // 使用场景必填（2026-10-18 曼波令）：置顶组未勾选即禁提交（3mf 直通单同样要求——

@@ -188,7 +188,11 @@
   }
 
   // ---------- 6. 热力日历（近 N 周按天） ----------
-  /** days: Map/对象 'YYYY-MM-DD' → count；weeks=12 */
+  /**
+   * 热力日历（近 N 周按天）。v184：格子 hover 放大 + HTML tooltip（替代原生 <title>），
+   * 点击展开当日单据（onDayClick 回调）；数据键为本地日历日 'YYYY-MM-DD'。
+   * opts: weeks / cell / onDayClick(key, evt) / tipFormatter(key) → tooltip HTML
+   */
   function heatmap(countByDay, opts = {}) {
     const weeks = opts.weeks || 12;
     const cell = opts.cell || 9;
@@ -210,12 +214,59 @@
         const key = day.getFullYear() + '-' + String(day.getMonth() + 1).padStart(2, '0') + '-' + String(day.getDate()).padStart(2, '0');
         const c = Number((countByDay || {})[key]) || 0;
         const future = day > today;
-        cells += `<rect x="${w * (cell + gap)}" y="${d * (cell + gap)}" width="${cell}" height="${cell}" rx="2" class="viz-hm viz-hm-l${future ? 'x' : level(c)}"><title>${key} · ${c} 单</title></rect>`;
+        cells += `<rect x="${w * (cell + gap)}" y="${d * (cell + gap)}" width="${cell}" height="${cell}" rx="2" class="viz-hm viz-hm-l${future ? 'x' : level(c)}" data-day="${key}"><title>${key} · ${c} 单</title></rect>`;
       }
     }
     const W = weeks * (cell + gap) - gap;
     const H = 7 * (cell + gap) - gap;
     return svgWrap(W, H, cells, 'viz-heatmap');
+  }
+  /**
+   * v184：给热力图容器挂 hover 放大 + HTML tooltip + 点击回调（渲染后每次调用；
+   * 事件只绑一次，重渲染后只换闭包里的记录表，避免 15s 轮询重复挂监听）
+   */
+  function heatmapBind(box, recordsByDay, opts = {}) {
+    const svg = box.querySelector('.viz-heatmap');
+    if (!svg) return;
+    const tip = box.querySelector('.viz-hm-tip') || (() => {
+      const t = document.createElement('div');
+      t.className = 'viz-hm-tip';
+      box.appendChild(t);
+      return t;
+    })();
+    // 记录表放在 svg 上，handler 读 svg.__recs（重渲染后由本次调用刷新）
+    svg.__recs = recordsByDay || {};
+    svg.__tipFmt = opts.tipFormatter || null;
+    if (!svg.dataset.bound) {
+      svg.dataset.bound = '1';
+      if (opts.onDayClick) {
+        svg.addEventListener('click', (e) => {
+          const rect = e.target.closest('rect.viz-hm');
+          if (rect) opts.onDayClick(rect.dataset.day, e);
+        });
+      }
+      const hide = () => { tip.style.display = 'none'; svg.querySelectorAll('rect.viz-hm.hover').forEach((r) => r.classList.remove('hover')); };
+      svg.addEventListener('mousemove', (e) => {
+        const rect = e.target.closest('rect.viz-hm');
+        if (!rect) { hide(); return; }
+        const day = rect.dataset.day;
+        const recs = svg.__recs[day] || [];
+        const n = recs.length;
+        // 月份/星期标签行：每列第 0 行上方留白由 CSS padding-top 提供，这里画月名
+        tip.innerHTML = svg.__tipFmt
+          ? svg.__tipFmt(day, recs, rect)
+          : `<b>${day}</b> · ${n} 单`;
+        tip.style.display = 'block';
+        const br = box.getBoundingClientRect();
+        const rr = rect.getBoundingClientRect();
+        let x = rr.left - br.left + rr.width / 2;
+        tip.style.left = x + 'px';
+        tip.style.top = (rr.top - br.top - 8) + 'px';
+        svg.querySelectorAll('rect.viz-hm.hover').forEach((r) => r.classList.remove('hover'));
+        rect.classList.add('hover');
+      });
+      svg.addEventListener('mouseleave', hide);
+    }
   }
 
   // ---------- 7. 队列 ETA 时间带（泳道版） ----------
@@ -366,7 +417,9 @@
   }
 
   // ---------- 异步按钮自动 loading（交互底层）：任何 button 点击即转圈锁定 2.5s——
-// 双击防重 + 状态反馈二合一；页面重渲染时按钮 DOM 被替换，无残留
+// 双击防重 + 状态反馈二合一；页面重渲染时按钮 DOM 被替换，无残留。
+// 与手动进度逻辑的协同：onclick 若同步把按钮 disabled 或标记 data-no-loading（文案接管，
+// 如「⏳ 同步中…」），微任务里撤回转圈——转圈会把文字隐形，有信息量的文案不该被盖住
 if (typeof document !== 'undefined' && !window.__vizBtnWired) {
   window.__vizBtnWired = true;
   document.addEventListener('click', (e) => {
@@ -374,6 +427,7 @@ if (typeof document !== 'undefined' && !window.__vizBtnWired) {
     if (!b || b.disabled || b.classList.contains('btn-loading') || b.hasAttribute('data-no-loading')) return;
     if (b.form && b.type === 'submit') return; // 表单提交按钮由浏览器原生流程管
     b.classList.add('btn-loading');
+    queueMicrotask(() => { if (b.disabled || b.hasAttribute('data-no-loading')) b.classList.remove('btn-loading'); });
     setTimeout(() => b.classList.remove('btn-loading'), 2500);
   }, true);
 }
@@ -482,7 +536,7 @@ if (typeof document !== 'undefined' && !window.__vizBtnWired) {
   }
 
   window.Viz = {
-    esc, sparkline, gauge, donut, barDiff, scatter, heatmap, timeline, printerBay, maeBars, countUp, confetti, pcaScatter, radar,
+    esc, sparkline, gauge, donut, barDiff, scatter, heatmap, heatmapBind, timeline, printerBay, maeBars, countUp, confetti, pcaScatter, radar,
     _fmt: { fmtTemp, fmtMins },
   };
 })();

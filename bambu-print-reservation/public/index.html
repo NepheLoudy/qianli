@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>千里战队3D打印预约中心</title>
-<link rel="stylesheet" href="/styles.css?v=20261201">
+<link rel="stylesheet" href="/styles.css?v=20261216">
 <script src="/common.js?v=20261120"></script>
 <script>
   /* 主题（亮/暗）持久化——UI 层，与业务逻辑无关 */
@@ -28,15 +28,15 @@
   /* ---- 提单勾选组（taxonomy）---- */
   .group { border: 1px dashed var(--line); padding: 12px 16px; margin-top: 14px; background: var(--surface); }
   .group > .gtitle { font-size: 14px; font-weight: 500; margin-bottom: 4px; cursor: help; user-select: none; }
-  .group > .gtitle::after { content: '▾'; float: right; color: var(--subtle); font-size: 11px; transition: transform .15s; }
-  .group.collapsed > .gtitle::after { content: '▸'; }
+  .group > .gtitle::after { content: '▾'; float: right; color: var(--subtle); font-size: 11px; transition: transform var(--t-micro); }
+  .group.collapsed > .gtitle::after { transform: rotate(-90deg); } /* v184 箭头改旋转过渡（原 ▾/▸ 切字） */
   .group.collapsed > :not(.gtitle) { display: none; }
   .group > .gdesc { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
   .opts { display: flex; flex-wrap: wrap; gap: 8px; }
   .opt {
     display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px;
     padding: 5px 12px; border: 1px solid var(--line); cursor: pointer; user-select: none;
-    background: var(--card-bg); color: var(--text); transition: border-color .12s, color .12s, background .12s;
+    background: var(--card-bg); color: var(--text); transition: border-color var(--t-micro), color var(--t-micro), background var(--t-micro);
   }
   .opt:hover { border-color: var(--accent); }
   .opt.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
@@ -141,7 +141,7 @@
     font: 600 14px var(--font-serif, Georgia, serif); letter-spacing: .06em;
     padding: 13px 20px; cursor: pointer;
     box-shadow: 0 10px 28px rgba(0, 0, 0, .3);
-    transition: transform .12s, box-shadow .16s, filter .16s;
+    transition: transform var(--t-micro), box-shadow var(--t-base), filter var(--t-base);
   }
   #fabSubmit:hover { filter: brightness(1.07); transform: translateY(-2px); box-shadow: 0 14px 34px rgba(0, 0, 0, .34); }
   #fabSubmit:active { transform: translateY(2px); box-shadow: 0 4px 12px rgba(0, 0, 0, .3); }
@@ -151,6 +151,41 @@
     0% { border-color: var(--accent); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
     70% { box-shadow: 0 0 0 16px transparent; }
     100% { border-color: var(--line); }
+  }
+
+  /* v184 ---- 提单表单折叠区块（曼波令）：工业仪表盘——细线框 + 等宽数字徽标，无圆角无阴影 ---- */
+  .sec { margin-top: 14px; }
+  .secHead {
+    display: flex; align-items: center; gap: 10px;
+    border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    background: var(--surface); padding: 8px 12px;
+    font-size: 14px; cursor: pointer; user-select: none;
+    transition: background var(--t-micro);
+  }
+  .secHead:hover { background: var(--accent-soft); }
+  .secHead .secName { font-weight: 500; }
+  .secHead .secBadge {
+    margin-left: auto;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11.5px; color: var(--muted);
+    border: 1px solid var(--line); background: var(--card-bg);
+    padding: 1px 8px; letter-spacing: .02em;
+    max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .secHead .secArrow { color: var(--subtle); font-size: 11px; transition: transform var(--t-slow) var(--ease-out); }
+  .sec.collapsed .secHead .secArrow { transform: rotate(-90deg); }
+  /* 折叠动画：grid-template-rows 1fr→0fr（内层 overflow:hidden + min-height:0 是 0fr 收拢的前提） */
+  .secBody { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--t-slow) var(--ease-out); }
+  .sec.collapsed .secBody { grid-template-rows: 0fr; }
+  .secInner { overflow: hidden; min-height: 0; }
+  .secInner > :first-child { margin-top: 12px; }
+  /* 工况大类已选计数徽标（v184：默认折叠后标题栏给「组里选了多少」的仪表读数，0 时 JS 隐藏） */
+  .gCount {
+    float: right; margin: 1px 18px 0 8px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px; color: var(--accent);
+    border: 1px solid var(--line); background: var(--card-bg);
+    padding: 0 6px; line-height: 1.6;
   }
 </style>
 </head>
@@ -190,89 +225,114 @@
   <div id="appBody" style="display:none">
     <div class="card">
       <p class="section-label">Printers</p>
-      <h2>🖨️ 打印机 <span class="sub" style="display:inline">(每 15s 刷新)</span></h2>
+      <h2>🖨️ 打印机 <span class="sub" style="display:inline">(每var(--t-micro) 刷新)</span></h2>
       <div id="printerList"><div class="empty">加载中…</div></div>
     </div>
 
     <div class="card submit-card" id="submitCard">
       <p class="section-label">Submit</p>
       <h2>📝 提交预约</h2>
-      <div class="row">
-        <div><label>材料类型（可空——留空则按需求标签自动反推可用材料）</label><input type="text" id="materialType" list="materialList" placeholder="如 PLA / PETG / PLA-CF，不知道就留空" oninput="preflight()"><datalist id="materialList">
-          <option>PLA</option><option>PLA-CF</option><option>PLA-Aero</option><option>PETG</option><option>PETG-CF</option><option>ABS</option><option>ASA</option><option>PA</option><option>PA-CF</option><option>PC</option><option>TPU</option><option>PVA</option>
-        </datalist></div>
-        <div><label>颜色（多色件用 + 列全，如 白色+黑色，需勾选「多色打印」）</label><input type="text" id="color" list="colorList" placeholder="点选或输入，如 黑色 或 白色+黑色" oninput="colorHintCheck()"><datalist id="colorList"></datalist><div id="colorSwatchBox" style="display:none;margin-top:6px"></div><div class="hint" id="colorHint"></div></div>
-        <div><label>份数</label><input type="number" id="quantity" value="1" min="1" max="99"><div class="hint" id="quantityHint"></div></div>
-        <div id="assignedPrinterBox"><label>指定打印机（STEP/STL 模型直投可留空自动匹配；<b>切片文件锁定内嵌机型</b>，审批时须指定同型号机）</label><input type="text" id="assignedPrinter" list="printerNameList" placeholder="如 X1C-01，模型直投可留空"><datalist id="printerNameList"></datalist></div>
+      <!-- v184 提单表单分四折叠区块（曼波令）：默认全展开、折叠态 sessionStorage 记忆（v184.sec.A~D）、
+           标题栏摘要徽标实时刷新（JS 块见 index-fleet.js 之后）；所有 input 的 id/oninput/onclick
+           原样未动，仅 DOM 位置重组；conflictHint 留在区块外（折叠态下提交闸门提示必须可见） -->
+      <div class="sec" id="secA">
+        <div class="secHead" onclick="toggleSec('A')"><span class="secName">① 材料与数量</span><span class="secBadge" id="secBadgeA">未指定 × 1</span><span class="secArrow">▾</span></div>
+        <div class="secBody"><div class="secInner">
+          <div class="row">
+            <div><label>材料类型（可空——留空则按需求标签自动反推可用材料）</label><input type="text" id="materialType" list="materialList" placeholder="如 PLA / PETG / PLA-CF，不知道就留空" oninput="preflight()"><datalist id="materialList">
+              <option>PLA</option><option>PLA-CF</option><option>PLA-Aero</option><option>PETG</option><option>PETG-CF</option><option>ABS</option><option>ASA</option><option>PA</option><option>PA-CF</option><option>PC</option><option>TPU</option><option>PVA</option>
+            </datalist></div>
+            <div><label>颜色（多色件用 + 列全，如 白色+黑色，需勾选「多色打印」）</label><input type="text" id="color" list="colorList" placeholder="点选或输入，如 黑色 或 白色+黑色" oninput="colorHintCheck()"><datalist id="colorList"></datalist><div id="colorSwatchBox" style="display:none;margin-top:6px"></div><div class="hint" id="colorHint"></div></div>
+            <div><label>份数</label><input type="number" id="quantity" value="1" min="1" max="99"><div class="hint" id="quantityHint"></div></div>
+          </div>
+        </div></div>
       </div>
-      <!-- v124 特种耗材面板（曼波令）：AMS 未录入的特种料——机端料型只能占位，自动分发
-           已把这些槽隔离（观察台 🧪 标记）；提单侧手动指定槽位是唯一入口 -->
-      <div class="preview" id="specialTrayPanel" style="display:none">
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:0">
-          <input type="checkbox" id="specialTrayToggle" onchange="onSpecialTrayToggle()" style="width:auto">🧪 特种耗材（AMS 未录入的料）——手动指定 AMS 槽位
-        </label>
-        <div id="specialTrayBox" style="display:none;margin-top:10px">
-          <label>指定 AMS 槽位（锁定机型机队的当前装料——🧪特种 即观察台已隔离的槽）</label>
-          <select id="specialTraySelect"></select>
-          <div class="hint" style="margin-top:6px">指定的槽将按你选的槽供料（材料校验跳过）——确认机端该槽装的就是你要的特种料</div>
-        </div>
+      <div class="sec" id="secB">
+        <div class="secHead" onclick="toggleSec('B')"><span class="secName">② 指定机与供料</span><span class="secBadge" id="secBadgeB">自动匹配</span><span class="secArrow">▾</span></div>
+        <div class="secBody"><div class="secInner">
+          <div class="row">
+            <div id="assignedPrinterBox"><label>指定打印机（STEP/STL 模型直投可留空自动匹配；<b>切片文件锁定内嵌机型</b>，审批时须指定同型号机）</label><input type="text" id="assignedPrinter" list="printerNameList" placeholder="如 X1C-01，模型直投可留空"><datalist id="printerNameList"></datalist></div>
+          </div>
+          <!-- v124 特种耗材面板（曼波令）：AMS 未录入的特种料——机端料型只能占位，自动分发
+               已把这些槽隔离（观察台 🧪 标记）；提单侧手动指定槽位是唯一入口 -->
+          <div class="preview" id="specialTrayPanel" style="display:none">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:0">
+              <input type="checkbox" id="specialTrayToggle" onchange="onSpecialTrayToggle()" style="width:auto">🧪 特种耗材（AMS 未录入的料）——手动指定 AMS 槽位
+            </label>
+            <div id="specialTrayBox" style="display:none;margin-top:10px">
+              <label>指定 AMS 槽位（锁定机型机队的当前装料——🧪特种 即观察台已隔离的槽）</label>
+              <select id="specialTraySelect"></select>
+              <div class="hint" style="margin-top:6px">指定的槽将按你选的槽供料（材料校验跳过）——确认机端该槽装的就是你要的特种料</div>
+            </div>
+          </div>
+        </div></div>
       </div>
-      <div class="row">
-        <div><label>模型 / 切片文件 *（.stl/.step/.stp 走需求链路+<b>3D 工况标注</b>：载荷/支撑/受弯在 3D 视图点选，自动定档；.obj 手勾工况；<b>切片直通=.3mf（拓竹/闪铸皆可）</b>——机型按文件内嵌指纹锁定；2026-11-06 起不再接受纯 .gcode，请导出 .gcode.3mf。<b>✅ 可多选：切片 3mf + STEP/STL 源文件一起选，系统自动分流配对入库</b>）</label><input type="file" id="file" accept=".stl,.step,.stp,.3mf,.obj" multiple></div>
+      <div class="sec" id="secC">
+        <div class="secHead" onclick="toggleSec('C')"><span class="secName">③ 模型文件</span><span class="secBadge" id="secBadgeC">未选文件</span><span class="secArrow">▾</span></div>
+        <div class="secBody"><div class="secInner">
+          <div class="row">
+            <div><label>模型 / 切片文件 *（.stl/.step/.stp 走需求链路+<b>3D 工况标注</b>：载荷/支撑/受弯在 3D 视图点选，自动定档；.obj 手勾工况；<b>切片直通=.3mf（拓竹/闪铸皆可）</b>——机型按文件内嵌指纹锁定；2026-11-06 起不再接受纯 .gcode，请导出 .gcode.3mf。<b>✅ 可多选：切片 3mf + STEP/STL 源文件一起选，系统自动分流配对入库</b>）</label><input type="file" id="file" accept=".stl,.step,.stp,.3mf,.obj" multiple></div>
+          </div>
+          <div class="preview" id="slicedNotice" style="display:none">📦 <b>切片产物审批直通模式</b>——3mf（拓竹）/ gcode（闪铸）的切片参数已内嵌文件，无需工况定档；<b>下方工况勾选与 3D 标注为选填</b>（填了用于入库训练样本/后续拟合，不改变直通切片参数）。注意：3mf 只能去拓竹机、gcode 只能去闪铸机，选错品牌会被自动匹配忽略</div>
+          <div class="preview" id="modelPanel" style="display:none"></div>
+        </div></div>
       </div>
-      <div class="preview" id="slicedNotice" style="display:none">📦 <b>切片产物审批直通模式</b>——3mf（拓竹）/ gcode（闪铸）的切片参数已内嵌文件，无需工况定档；<b>下方工况勾选与 3D 标注为选填</b>（填了用于入库训练样本/后续拟合，不改变直通切片参数）。注意：3mf 只能去拓竹机、gcode 只能去闪铸机，选错品牌会被自动匹配忽略</div>
-      <div class="preview" id="modelPanel" style="display:none"></div>
-      <div class="workbench" id="anno3dBox" style="display:none">
-        <div class="wbHead"><span class="wbBadge">3D</span><b>工况标注工坊</b><span class="detail">——选中工具后点击模型表面落点：标注几何链路看不出来、只有人知道的复杂特征（受弯位置、接触面、外观面、载荷…）。拖拽旋转 / 滚轮缩放，点标注点可编辑删除。</span></div>
-        <div id="anno3dHint" style="display:none;margin-top:6px;font-size:12px;color:var(--amber)"></div>
-        <div id="toolRow" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
-        <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-          <button class="mini" id="placeBtn" onclick="togglePlacementMode()">⬇ 放置平面</button>
-          <button class="mini" id="placeResetBtn" onclick="resetPlacementMode()" style="display:none">↺ 复位放置</button>
-          <span class="detail">同切片软件·Place on Face：点一个面，该面朝下贴盘（悬停绿高亮 / Esc 取消）</span>
-        </div>
-        <button class="mini" id="clearSelBtn" onclick="clearSel()" title="取消选中标注，恢复放置模式">✕ 取消选中</button>        <div id="loadTypeRow" style="display:none;margin-top:6px;font-size:12px;color:var(--muted)">载荷工况标注——受力类型：
-          <select id="loadTypeSel" onchange="updateLoadBtnColor()" style="padding:3px 6px">
-            <option value="compression">受压</option>
-            <option value="tension">受拉</option>
-            <option value="shear">剪切</option>
-            <option value="bending">弯曲</option>
-            <option value="torsion">扭转</option>
-            <option value="contact">滚压/点接触</option>
-          </select>
-          方向：<select id="loadDirSel" style="padding:3px 6px">
-            <option value="">按面自动（压入）</option>
-            <option value="X">+X</option><option value="-X">−X</option>
-            <option value="Y">+Y</option><option value="-Y">−Y</option>
-            <option value="Z">+Z</option><option value="-Z">−Z</option>
-          </select>
-          载荷性质：<select id="loadNatureSel" style="padding:3px 6px">
-            <option value="static">静载</option>
-            <option value="fatigue">动载疲劳</option>
-            <option value="impact">冲击</option>
-            <option value="vibration">振动</option>
-          </select>
-          载荷量级：<select id="loadMagnitudeSel" style="padding:3px 6px">
-            <option value="light">轻载</option>
-            <option value="medium" selected>中载</option>
-            <option value="heavy">重载</option>
-          </select>
-          <button class="mini" onclick="flipLastLoad()">⇆ 翻转上一箭头</button>（箭头即力方向，自动换算工况勾选）
-        </div>
-        <div id="annoCanvasWrap" style="position:relative;margin-top:8px">
-          <canvas id="annoCanvas" style="width:100%;height:400px;display:block;background:#0c1016;border:1px solid var(--line2);border-radius:4px;cursor:crosshair"></canvas>
-          <div id="annoOverlay" style="position:absolute;inset:0;pointer-events:none"></div>
-        </div>
-        <div class="mfNotes" id="annoList"></div>
-        <div id="selPanel" style="display:none;margin-top:8px;padding:8px;background:#fbfcfe;border:1px solid var(--line);border-radius:6px;font-size:12px"></div>
+      <div class="sec" id="secD">
+        <div class="secHead" onclick="toggleSec('D')"><span class="secName">④ 3D 工况标注（选填）</span><span class="secBadge" id="secBadgeD">选填</span><span class="secArrow">▾</span></div>
+        <div class="secBody"><div class="secInner">
+          <div class="workbench" id="anno3dBox" style="display:none">
+            <div class="wbHead"><span class="wbBadge">3D</span><b>工况标注工坊</b><span class="detail">——选中工具后点击模型表面落点：标注几何链路看不出来、只有人知道的复杂特征（受弯位置、接触面、外观面、载荷…）。拖拽旋转 / 滚轮缩放，点标注点可编辑删除。</span></div>
+            <div id="anno3dHint" style="display:none;margin-top:6px;font-size:12px;color:var(--amber)"></div>
+            <div id="toolRow" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
+            <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <button class="mini" id="placeBtn" onclick="togglePlacementMode()">⬇ 放置平面</button>
+              <button class="mini" id="placeResetBtn" onclick="resetPlacementMode()" style="display:none">↺ 复位放置</button>
+              <span class="detail">同切片软件·Place on Face：点一个面，该面朝下贴盘（悬停绿高亮 / Esc 取消）</span>
+            </div>
+            <button class="mini" id="clearSelBtn" onclick="clearSel()" title="取消选中标注，恢复放置模式">✕ 取消选中</button>        <div id="loadTypeRow" style="display:none;margin-top:6px;font-size:12px;color:var(--muted)">载荷工况标注——受力类型：
+              <select id="loadTypeSel" onchange="updateLoadBtnColor()" style="padding:3px 6px">
+                <option value="compression">受压</option>
+                <option value="tension">受拉</option>
+                <option value="shear">剪切</option>
+                <option value="bending">弯曲</option>
+                <option value="torsion">扭转</option>
+                <option value="contact">滚压/点接触</option>
+              </select>
+              方向：<select id="loadDirSel" style="padding:3px 6px">
+                <option value="">按面自动（压入）</option>
+                <option value="X">+X</option><option value="-X">−X</option>
+                <option value="Y">+Y</option><option value="-Y">−Y</option>
+                <option value="Z">+Z</option><option value="-Z">−Z</option>
+              </select>
+              载荷性质：<select id="loadNatureSel" style="padding:3px 6px">
+                <option value="static">静载</option>
+                <option value="fatigue">动载疲劳</option>
+                <option value="impact">冲击</option>
+                <option value="vibration">振动</option>
+              </select>
+              载荷量级：<select id="loadMagnitudeSel" style="padding:3px 6px">
+                <option value="light">轻载</option>
+                <option value="medium" selected>中载</option>
+                <option value="heavy">重载</option>
+              </select>
+              <button class="mini" onclick="flipLastLoad()">⇆ 翻转上一箭头</button>（箭头即力方向，自动换算工况勾选）
+            </div>
+            <div id="annoCanvasWrap" style="position:relative;margin-top:8px">
+              <canvas id="annoCanvas" style="width:100%;height:400px;display:block;background:#0c1016;border:1px solid var(--line2);border-radius:4px;cursor:crosshair"></canvas>
+              <div id="annoOverlay" style="position:absolute;inset:0;pointer-events:none"></div>
+            </div>
+            <div class="mfNotes" id="annoList"></div>
+            <div id="selPanel" style="display:none;margin-top:8px;padding:8px;background:#fbfcfe;border:1px solid var(--line);border-radius:6px;font-size:12px"></div>
+          </div>
+          <div id="taxonomy"></div>
+          <div class="hint" id="loadSummary"></div>
+          <div class="convention" id="convention"></div>
+          <div class="selSummary" id="selSummary"></div>
+        </div></div>
       </div>
-      <div id="taxonomy"></div>
-      <div class="hint" id="loadSummary"></div>
       <div class="hint" id="conflictHint"></div>
-      <div class="convention" id="convention"></div>
-      <div class="selSummary" id="selSummary"></div>
       <div class="actions">
-        <button class="primary" id="submitBtn" onclick="submitReservation()">提交预约</button>
+        <button class="primary" id="submitBtn" data-no-loading onclick="submitReservation()">提交预约</button>
         <span class="hint" id="submitHint"></span>
       </div>
     </div>
@@ -285,7 +345,7 @@
 
     <div class="card">
       <p class="section-label">Reservations</p>
-      <h2>📋 预约记录 <span class="sub" style="display:inline">(每 15s 自动刷新)</span>
+      <h2>📋 预约记录 <span class="sub" style="display:inline">(每var(--t-micro) 自动刷新)</span>
         <label style="display:inline-flex;align-items:center;gap:4px;margin-left:10px;font-size:12px;color:var(--muted)">
           <input type="checkbox" id="onlyPending" onchange="loadList()" style="width:auto">只看待审批</label>
         <label style="display:inline-flex;align-items:center;gap:4px;margin-left:10px;font-size:12px;color:var(--muted)">
@@ -318,6 +378,7 @@
     /** 定位缺失控件：滚动到它 + 高亮脉冲 + 聚焦 */
     function focusControl(el) {
       if (!el) return;
+      if (window.expandSecOf) window.expandSecOf(el); // v184：控件所在折叠区块先展开再定位
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.classList.remove('fab-missing');
       void el.offsetWidth;
@@ -341,7 +402,9 @@
       const sceneOn = document.querySelectorAll('.opt.on[data-field="scene_usage"]').length;
       if (!sceneOn) {
         const first = document.querySelector('.opt[data-field="scene_usage"]');
-        focusControl(first ? first.closest('.group') || first : null);
+        const grp = first ? first.closest('.group') : null;
+        if (grp) grp.classList.remove('collapsed'); // v184：目标大类组折叠时先展开（区块展开由 focusControl 内 expandSecOf 兜）
+        focusControl(grp || first);
         if (window.toast) window.toast('🧭 先勾选「使用场景」——FAB 会带你到那里');
         return;
       }
@@ -352,15 +415,83 @@
   })();
 </script>
 <script src="/annotator.js?v=25"></script>
-<script src="/index-core.js?v=1"></script>
-<script src="/index-submit.js?v=1"></script>
-<script src="/index-list.js?v=1"></script>
-<script src="/index-fleet.js?v=1"></script>
+<script src="/index-core.js?v=20261216"></script>
+<script src="/index-submit.js?v=20261216"></script>
+<script src="/index-list.js?v=20261216"></script>
+<script src="/index-fleet.js?v=20261216"></script>
+<script>
+  // v184 提单表单折叠区块（曼波令）：#submitCard 四大分块可折叠，默认全展开；
+  // 折叠态 sessionStorage（v184.sec.A~D）跨刷新恢复；标题栏摘要徽标等宽数字（工业仪表盘）。
+  // 徽标刷新双通道：本块 input/change 事件委托（打字/点选即时）+ index-submit.js 的
+  // renderSelSummary / syncLoadsToSelection / preflight / applySlicedLocks 钩子
+  // （程序赋值链——切片锁材料、换文件清空、3D 标注联动等不冒事件，靠钩子兜）。
+  (function () {
+    var SECS = { A: 'secA', B: 'secB', C: 'secC', D: 'secD' };
+    function setSecState(k, collapsed) {
+      var el = document.getElementById(SECS[k]);
+      if (el) el.classList.toggle('collapsed', collapsed);
+      try { sessionStorage.setItem('v184.sec.' + k, collapsed ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
+    }
+    window.toggleSec = function (k) {
+      if (!SECS[k]) return;
+      var el = document.getElementById(SECS[k]);
+      if (el) setSecState(k, !el.classList.contains('collapsed'));
+    };
+    /** 控件所在折叠区块全部展开（FAB jumpToSubmit 定位前调用，防「滚了但看不见」） */
+    window.expandSecOf = function (el) {
+      var p = el;
+      while (p && p !== document.body) {
+        if (p.classList && p.classList.contains('sec') && p.classList.contains('collapsed')) {
+          setSecState(p.id.slice(3), false); // id 形如 secA → 键 A
+        }
+        p = p.parentElement;
+      }
+    };
+    /** 标题栏摘要徽标：A 材料·颜色×份数 / B 指定机或自动匹配(+特种槽) / C 文件名 / D 已选工况计数 */
+    window.updateSecBadges = function () {
+      var set = function (id, text) { var el = document.getElementById(id); if (el) el.textContent = text; };
+      var mt = document.getElementById('materialType');
+      var color = document.getElementById('color');
+      var qty = document.getElementById('quantity');
+      if (mt && color && qty) {
+        var seg = [mt.value.trim(), color.value.trim()].filter(Boolean).join(' · ');
+        set('secBadgeA', (seg || '未指定') + ' × ' + (qty.value || '1'));
+      }
+      var ap = document.getElementById('assignedPrinter');
+      var tog = document.getElementById('specialTrayToggle');
+      var tray = document.getElementById('specialTraySelect');
+      var b = (ap && ap.value.trim()) ? '指定 ' + ap.value.trim() : '自动匹配';
+      if (tog && tog.checked && tray && tray.value) b += '｜🧪 ' + tray.value;
+      set('secBadgeB', b);
+      var file = document.getElementById('file');
+      var fl = file ? file.files : null;
+      set('secBadgeC', (fl && fl.length) ? (fl.length > 1 ? fl[0].name + ' 等 ' + fl.length + ' 件' : fl[0].name) : '未选文件');
+      var n = 0;
+      if (typeof collectSelection === 'function') {
+        try { n = Object.keys(collectSelection()).length; } catch (e) { /* TAXONOMY 未就绪按 0 计 */ }
+      }
+      set('secBadgeD', n ? '已选 ' + n + ' 项' : '选填');
+    };
+    // 折叠态恢复（无记录 = 默认展开）
+    for (var k in SECS) {
+      var st = null;
+      try { st = sessionStorage.getItem('v184.sec.' + k); } catch (e) { /* 隐私模式全展开 */ }
+      if (st === '1') setSecState(k, true);
+    }
+    // 摘要徽标实时刷新：委托到 #submitCard（taxonomy 的 change/input 也冒泡至此）
+    var card = document.getElementById('submitCard');
+    if (card) {
+      card.addEventListener('input', updateSecBadges);
+      card.addEventListener('change', updateSecBadges);
+    }
+    updateSecBadges();
+  })();
+</script>
 <!-- v176 前端拆分：原 2009 行内联块迁 index-core/submit/list/fleet.js（加载顺序=原相对顺序） -->
 <footer class="site-footer" style="margin-top:60px;padding:26px 0;border-top:1px solid var(--line);text-align:center">
   <p style="font-size:13px;color:var(--subtle)">千里战队 3D 打印预约中心 · CQU QIANLI ROBOTICS · <a href="/status.html" style="color:var(--accent)">设备观察台</a> · <a href="https://team.cquqianli.cn" target="_blank" rel="noopener" style="color:var(--accent)">战队官网</a></p>
 </footer>
-<script src="/viz.js?v=20261201"></script>
+<script src="/viz.js?v=20261216"></script>
 <script src="/status-dock.js?v=1"></script>
 <script src="/fleet-dock.js?v=1"></script>
 </body>
