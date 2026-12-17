@@ -44,7 +44,7 @@ module.exports = {
       pm2Name: 'knowledge-tracker',
       deployDir: '/c/qianli/opt/knowledge-tracker/server',
       deploy: 'npm run push（根目录）',
-      role: '所有对话/指令的唯一入口：@对话、基础指令、论坛帖子记录（千里论坛群 #话题 帖子，2026-10-08 v125 起仅记帖子不再全量；#小贴士 全群特例——任意群命中都落表，2026-10-12 v128 起）与自动回答、抽奖（一个工作表=一个指令=一个奖池）、DDL 播报与逾期确认（含负责人群整合播报：逾期+临期跨群汇总 @贺韵洁（2026-12-01 人事变动接替章子赫），每天 10:00 独立定时先于 12:05 各群常规卡，2026-10-13 拆分）、会议提醒、项目表；专项指令转发各服务。',
+      role: '所有对话/指令的唯一入口：@对话、基础指令、论坛帖子记录（千里论坛群 #话题 帖子，2026-10-08 v125 起仅记帖子不再全量；#小贴士 全群特例——任意群命中都落表，2026-10-12 v128 起）与自动回答、抽奖（一个工作表=一个指令=一个奖池）、DDL 播报与逾期确认（播报群 owner/dkyj=电控/hw=硬件/sj/xy，2026-12-17 v144 硬件电控拆群：dkyj 与 hw 共享 dkyjcontributers 字段按成员部门过滤；含负责人群整合播报：逾期+临期跨群汇总 @贺韵洁（2026-12-01 人事变动接替章子赫），每天 10:00 独立定时先于 12:05 各群常规卡，2026-10-13 拆分）、会议提醒、项目表；专项指令转发各服务。',
       listening: [
         '全部消息事件（gateway 转发）；群聊需 @机器人，私聊直接对话',
         'p2p：DDL 逾期确认回复（12 小时时效，超时次日播报重问）→ 值日分支（指令/图片，duty-bot 未接管时落回常规流；图片/文件双线：duty 照片凭证 + 发票采集观察转发 approval-bot，2026-09-25 v112 起）→ 基础指令（白名单）→ 对话',
@@ -60,7 +60,7 @@ module.exports = {
       windows: [
         { m: 'GET', p: '/api/hub/policy', d: '定制项全景（审批群/值日策略源/回答表范围/播报群）' },
         { m: 'GET', p: '/api/hub/workload', d: '团队负载全景（工单+项目+被@三源评分聚合；运维台「团队负载」看板数据源；组别系数：宣运×0.25、重装/步兵/哨兵×1.2，每被@一次+0.01；ticket-bot/网关不可用各自降级标注）' },
-        { m: 'GET', p: '/api/priority/status', d: '项目优先级自动评估（只读：每条项目当前评分/建议档位；评分=时效压力+本人挤压度+卡点）' },
+        { m: 'GET', p: '/api/priority/status', d: '项目优先级自动评估（只读：每条项目当前评分/建议档位；评分=时效压力+本人挤压度+卡点+立项时间A分量，2026-12-17 v144）' },
         { m: 'POST', p: '/api/priority/refresh', d: '手动触发优先级重算（默认每天 09:40 自动跑，人工手改的条目 7 天内不让位）', kind: 'action',
           params: [
             { key: 'force', type: 'checkbox', d: '忽略当日已重算标记强制执行' },
@@ -154,7 +154,7 @@ module.exports = {
       pm2Name: 'ticket-bot',
       deployDir: '/c/qianli/opt/ticket-bot',
       deploy: 'npm run push',
-      role: '工单域：播报到组别群、@接单确认、搬运看板、结单提醒、未结单按负责人组别分桶 API；接单→审批任务自动通过；工单撤回/拒绝等终态自动撤回各群接单提醒卡（2026-09-27）。',
+      role: '工单域：播报到组别群（2026-12-17 v100 硬件/电控拆群：硬件组→独立硬件群，电控组→老 dkyj 群；看板硬件人员列拆为 hwcontributers）、@接单确认、搬运看板、结单提醒、未结单按负责人组别分桶 API；接单→审批任务自动通过；工单撤回/拒绝等终态自动撤回各群接单提醒卡（2026-09-27）。',
       listening: ['gateway 工单域例外直连：/ticket-* 指令、@机器人+「接单」', '审批事件（接单联动）', 'GET /api/tickets/policy（定制窗口：路由/审批节点/多人单窗口/组长全景只读）'],
       commands: ['接单/接单N（群内 @机器人）', '工单指令（/ticket-*）'],
       permissions: ['架构铁律唯一例外：允许消费工单域消息事件'],
@@ -223,7 +223,7 @@ module.exports = {
       localRun: { script: 'src/index.js', cwd: '', env: {} },
       quickActions: [
         { id: 'install', label: 'npm install', cmd: 'npm install', cwd: '' },
-        { id: 'test', label: '全量 stub 测试（25 套）', cmd: 'npm run test', cwd: '' },
+        { id: 'test', label: '全量 stub 测试（27 套，2026-12-17 审查批 state-store 入闸）', cmd: 'npm run test', cwd: '' },
         { id: 'table-check', label: '表格字段校验', cmd: 'npm run table:check', cwd: '' },
         { id: 'plaza-tables', label: '动态广场建表（幂等）', cmd: 'node scripts/create-plaza-tables.js', cwd: '' },
       ],
