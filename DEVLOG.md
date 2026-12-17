@@ -1515,7 +1515,7 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 - 插曲：ticket-bot 首次 push 前的本地提交曾夹带 .env.bak（GitHub Push Protection 拦截）——未上远端即 amend 抹除，密钥未泄露；.gitignore 两仓同批加 .env.bak* 防复发。ticket-pm 工作区 LOGIC-MAP 联动提交 f0104d2 领先顶层，本批随顶层收编。
 - 伴随入库：docs/调用策略-备份.md 守护文件滚动同步（v4.14 判活/v4.15 勤务通道教训/v4.16 付费个人 API 禁入自动化，与 pool-listener 现行文件 mtime 同刻 12-17 18:53，属守卫链正常回写）。
 
-## v186 · 2026-12-17 · 随本提交落地 · fix
+## v186 · 2026-12-17 · 4c91476 · fix
 
 **全工作区审查批（曼波令「全 qianli 及其子仓库审查→debug→迭代→文档 git 维护」）——三只读审查工位并行扫七仓，P0×3+P1×5+P2×9 全部修复，六仓部署上线**
 
