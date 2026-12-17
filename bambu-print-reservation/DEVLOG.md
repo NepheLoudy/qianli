@@ -2512,3 +2512,13 @@
 - 消费点：`dispatcher.js` 群播暂停链三级翻译（全码→双字段→十进制拆键）；`chatService.js` `/print-status` 人话行同口径；**前端 `public/index-list.js` `QL_HMS_HEX` 同步降级+新增 `QL_HMS_FULL` 全码优先查**（工位报告的任务书外盲区——排队实况与群播口径不一致）。
 - 测试：`error-codes-hms-test` 12/12、`queue-live-test` 22/22（旧「131073→耗材用尽」锚反转为降级语义+新增 LiDAR 全码用例）。全量 EXIT=0。已部署（health=200）。
 - 坑：前端拼全码键 hex 默认小写——`.toUpperCase()` 后才命中大写表键。
+
+## v184 · 2026-12-16 · cf556eb（顶层归档） · feat
+
+**UI/交互全量迭代批——热力图迁看板 + 提单表单分区折叠 + 动效令牌统一**
+
+- 热力图（曼波令「hover 放大+显示当日内容，迁移到数据看板」）：Viz.heatmap 格子挂 data-day；heatmapBind hover 放大 1.35x + HTML tooltip 当日摘要 + 点击展开当日明细；从原挂载点迁移至数据看板区。
+- 提单表单四区块折叠 + 摘要徽标：未折叠区块计数徽标化，降低表单视觉密度；动效令牌三档归一（motion tokens）；交互态补全（hover/active/focus）+ loading 协同。
+- 顺手修 v82 遗留 refreshAllAms 崩溃。
+- 全量测试 EXIT=0，已部署（health=200）； bambu 无独立 git（纯 SFTP 部署），版本锚点=顶层仓库归档提交 cf556eb（5d96514 docs 回填）。
+- （注：本条目 2026-12-17 v185 联动批补记——当时头部指针先行更新而文末条目漏写，sync-check 捕获后补齐。）
