@@ -1503,7 +1503,7 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 - **教训入档（行尾漩涡第二课）**：编辑工具沿用 worktree 行尾写回——approval-bot README（index=LF/worktree=CRLF）与 netlog .env.example 两起整文件 EOL 翻转入库（621/119 行无内容噪音），当批还原；入库前先 `git ls-files --eol` 核对 index vs worktree 已是硬流程
 - 澄清：pm-robot v143 实锚=b56e072（DEVLOG 记「随本提交落地」无哈希，自洽）；本批个别子仓提交消息引用的「356459a」系审计工位误报哈希（不存在），以本条为准
 
-## v185 · 2026-12-17 · 随本提交落地 · feat
+## v185 · 2026-12-17 · f7ebd58 · feat
 
 **硬件/电控拆群 + 立项时间入算——ticket-bot v100 + pm-robot v144 联动（曼波拆群需求，新硬件群 webhook b4dedac4/chat_id oc_839e56e3）**
 
