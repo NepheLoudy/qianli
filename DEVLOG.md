@@ -1528,7 +1528,7 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 - 测试：七仓全绿（ticket 11 套/pm 17 套/duty 27 套/approval 13 套/gateway 3 桩/netlog 3 桩 162 断言；bambu 82 套未动未跑，静态审计三数字同源）。
 - gitlink：ticket 92ff00d 不变/pm b18a6be/approval 812281a/duty cbb9f41。
 
-## v187 · 2026-12-18 · 随本提交落地 · feat
+## v187 · 2026-12-18 · 3120cbb · feat
 
 **迭代批（evt_036 backlog 落地）——钉行映射热改窗口+registry 交叉校验工具化+两仓语义成文**
 
