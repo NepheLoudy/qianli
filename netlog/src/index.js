@@ -795,7 +795,14 @@ function main() {
   // 启动即尝试补发历史积压（断网期间积压但通知未送达的，配置就绪重启后送达）
   engine.flushBacklog().catch((err) => console.warn(`[netlog] 启动补发积压未完成（保留待下轮）: ${err.message}`));
   engine.tick().catch((err) => console.error(`[netlog] 首轮探测异常: ${err.message}`));
-  setInterval(() => engine.tick().catch((err) => console.error(`[netlog] 探测轮异常: ${err.message}`)), CONFIG.intervalMs);
+  // 重入闸（2026-12-17 审查 P2-2）：探针叠加最坏逼近 60s 轮距，极端劣化下双 tick 交叉
+  // 可致复活状态机重入（双 login/重复 revive_success）——上一轮未结束本轮跳过
+  let tickRunning = false;
+  setInterval(() => {
+    if (tickRunning) { console.warn('[netlog] 上一轮探测未结束，本轮跳过'); return; }
+    tickRunning = true;
+    engine.tick().catch((err) => console.error(`[netlog] 探测轮异常: ${err.message}`)).finally(() => { tickRunning = false; });
+  }, CONFIG.intervalMs);
   // 路由器无线状态观测（v14）：独立低频循环；首拍立即对齐一次基线
   if (routerWatch.summary().enabled) {
     routerWatch.tick().catch((err) => console.error(`[netlog] routerWatch 首拍异常: ${err.message}`));

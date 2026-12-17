@@ -39,8 +39,12 @@ let dirty = false;
 // 原子写（2026-10-30 审查批 P2）：先写 .tmp 再 rename 替换，进程强杀落在写中间也不会截断正式文件
 function flushStats(cb) {
   const tmp = `${FILE}.tmp`;
-  fs.writeFile(tmp, JSON.stringify(stats), () => {
-    fs.rename(tmp, FILE, () => { if (cb) cb(); });
+  fs.writeFile(tmp, JSON.stringify(stats), (err) => {
+    if (err) { console.warn('[usage] tmp 写入失败（本轮统计下次 dirty 触发重写）:', err.message); if (cb) cb(); return; }
+    fs.rename(tmp, FILE, (err2) => {
+      if (err2) console.warn('[usage] rename 失败:', err2.message);
+      if (cb) cb();
+    });
   });
 }
 setInterval(() => {
@@ -102,8 +106,13 @@ pruneFunLists();
 function stampFunHit(key) { stats.funHits[key] = Date.now(); }
 
 function isFunFeature(feat) {
-  const hit = STATIC_FUN_FEATURES.has(feat) || stats.funFeats[feat] === 1 || stats.funCmds[feat] === 1;
-  if (hit && stats.funFeats[feat] === 1) stampFunHit(feat);
+  const staticHit = STATIC_FUN_FEATURES.has(feat);
+  const featHit = stats.funFeats[feat] === 1;
+  const cmdHit = stats.funCmds[feat] === 1;
+  const hit = staticHit || featHit || cmdHit;
+  // TTL 续期（2026-12-17 审查 P1-2：原只对 funFeats 命中续期——持续在用的 '/触发词'
+  // 90 天后被当无命中清出 funCmds，此后命中反灌正经活跃，违背「90 天无命中才过期」口径）
+  if (hit) stampFunHit(feat);
   return hit;
 }
 

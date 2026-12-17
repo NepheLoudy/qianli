@@ -53,7 +53,10 @@ process.prependListener('SIGTERM', () => {
 
 function signature(day) {
   const userCount = Object.values(day.users || {}).reduce((s, u) => s + (u.c || 0), 0);
-  const raw = JSON.stringify({ t: day.total || 0, u: userCount, f: day.feats || {} });
+  // 活跃人数（写表字段之一）入签名原料（2026-12-17 审查 P2-1）：单人发 3 条 vs 三人各发 1 条
+  // 命中数相同则旧签名相同被跳过，表里活跃人数停留旧值
+  const activeUsers = Object.keys(day.users || {}).length;
+  const raw = JSON.stringify({ t: day.total || 0, u: userCount, a: activeUsers, f: day.feats || {} });
   return crypto.createHash('md5').update(raw).digest('hex').slice(0, 12);
 }
 
