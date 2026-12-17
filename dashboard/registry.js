@@ -59,6 +59,11 @@ module.exports = {
       ],
       windows: [
         { m: 'GET', p: '/api/hub/policy', d: '定制项全景（审批群/值日策略源/回答表范围/播报群）' },
+        { m: 'GET', p: '/api/hub/user-map', d: '硬件/电控手动钉行映射全景（来源/条数/合法组别，2026-12-18 热改迭代）' },
+        { m: 'POST', p: '/api/hub/user-map', d: '写手动钉行映射（{map:{姓名/open_id:组别名}}，写文件即时生效，播报下轮按新钉行归属；组别值校验+归一化容错）', kind: 'action',
+          params: [
+            { key: 'map', type: 'textarea', d: 'JSON 对象，如 {"商世博":"硬件组"}' },
+          ] },
         { m: 'GET', p: '/api/hub/workload', d: '团队负载全景（工单+项目+被@三源评分聚合；运维台「团队负载」看板数据源；组别系数：宣运×0.25、重装/步兵/哨兵×1.2，每被@一次+0.01；ticket-bot/网关不可用各自降级标注）' },
         { m: 'GET', p: '/api/priority/status', d: '项目优先级自动评估（只读：每条项目当前评分/建议档位；评分=时效压力+本人挤压度+卡点+立项时间A分量，2026-12-17 v144）' },
         { m: 'POST', p: '/api/priority/refresh', d: '手动触发优先级重算（默认每天 09:40 自动跑，人工手改的条目 7 天内不让位）', kind: 'action',

@@ -47,8 +47,16 @@ for dv in "$ROOT/DEVLOG.md" \
   fi
 done
 
+# ⑤ registry 交叉校验（2026-12-18 迭代批：dir/port/windows 端点/套数声明 vs 各仓实现；
+#    不带 --pm2 免 SSH——pm2 名核对跑 node tools/registry-check.js --pm2 单独做）
+if node "$ROOT/tools/registry-check.js" >/dev/null 2>&1; then
+  echo "· [registry] 交叉校验全过（dir/port/windows 端点/套数）"
+else
+  echo "⚠ [registry] 交叉校验有漂移——跑 node tools/registry-check.js 看明细"; fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
-  echo "✅ 全绿：origin 欠账 / gitlink 锚点 / DEVLOG 指针 一致性全部通过"
+  echo "✅ 全绿：origin 欠账 / gitlink 锚点 / DEVLOG 指针 / registry 交叉校验 全部通过"
 else
   echo "❌ 存在漂移项如上——按 AGENTS「npm push 五连」收尾后重跑"
 fi
