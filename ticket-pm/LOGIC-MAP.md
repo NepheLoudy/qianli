@@ -75,7 +75,7 @@ feishu-gateway（事件接入 + 路由分工，不在本工作区）
 
 **公示即绑定 `bindAssignedTicket`**（仅指定负责人分支，播报成功后执行）：
 - 写源表「补充负责人」= 指定负责人（幂等）；
-- 按负责人组别合并写看板人员字段（机械→owner，电控/硬件→dkyjcontributers，视觉→sjcontributers，宣运→xycontributers，未识别→owner；merge 不清空其它组别）。
+- 按负责人组别合并写看板人员字段（机械→owner，电控→dkyjcontributers，硬件→hwcontributers（2026-12-17 拆群，部门名归一化「硬件梯队」等效），视觉→sjcontributers，宣运→xycontributers，未识别→owner；merge 不清空其它组别）。
 - **只做绑定**——状态推进和审批自动通过等本人确认后才触发。
 
 组别→群映射关系（`GROUP_ROUTES`，`parseRouteTargets` 支持 `值=chat_id|webhook_url` 新格式与旧格式）：`config.broadcast.routes`；`collectTargets` 按值匹配并按 chatId/webhook 去重，一条工单可并行分发多个组群。
@@ -186,7 +186,7 @@ p2p 消息：  ① DDL逾期确认(handleP2PReply) → handled? 终止
 
 1. 防重：`.broadcast-state.json` 记 `lastBroadcastDate`，同日跳过。**标记在至少一群送达后才落盘**——全败当天可 `/test-broadcast` 重跑；部分成功用各群 `/test-ddl` 补发（它不受标记限制）。
 2. 频控错误指数退避重试 ≤3 次；`deliveredGroups` 跨重试持久，重试只补失败群；同 webhook / 同 chatId 去重防一卡多发。
-3. 逐群（`broadcastGroups`：owner / dkyj / sj / xy 四群，各对应项目表一个人员字段）：只播该字段有人的项目，树形层级渲染逾期（@）/ 2日内（@）/ 本周概览 / 意外暂停；另向**负责人群**（`LEADER_WEBHOOK_URL`/`LEADER_CHAT_ID`，v106 起）发一张整合卡（跨四群全量逾期/紧急汇总，供管理层一眼看全局）。
+3. 逐群（`broadcastGroups`：owner / dkyj=电控 / hw=硬件（2026-12-17 拆群，与 dkyj 共享 dkyjcontributers 字段，按成员部门过滤——groupMembershipService 双重兜底：PM_USER_GROUPS → 通讯录归一化 → 兜底归电控老群）/ sj / xy）：只播该字段（过滤后）有人的项目，树形层级渲染逾期（@）/ 2日内（@）/ 本周概览 / 意外暂停；另向**负责人群**（`LEADER_WEBHOOK_URL`/`LEADER_CHAT_ID`，v106 起）发一张整合卡（跨群全量逾期/紧急汇总，filter=all 不过滤，供管理层一眼看全局）。各栏内排序（v142 起按优先级评分）同分同 DDL 距离时立项早者排前（v144，2026-12-17）。
 4. **未结单工单分栏**（跨项目）：
    - 主链路：`ticketCloseService.getGroupedBuckets()` → ticket-bot `/api/tickets/unclosed-by-group`（10s 超时，冷缓存余量），按群取 `groupedTickets[chatId]`，各组只看到自己负责人的工单；
    - 分栏内容：结单分桶（加急/7日内，列负责人姓名）+ **等回执分桶**（`waiting`，回执结单节点上其余全部——无负责人/未填理想结单时间/超 7 日，2026-09-17 起，等回执=没做完不允许漏播）+ **无人接单分桶**（`unclaimed`，超 6h 无人响应，只列标题与发布时长不 @，分栏头部带接单引导「@工单机器人 发接单N」——群内问询与组长私聊升级由 ticket-bot 超时检查承担）+ **已指派待确认分桶**（`unconfirmed`，2026-10-15：公示即绑定后超 24h 未确认，列负责人姓名与滞留时长不 @，头部带确认引导「@工单机器人 发接单N / 私聊回接单」——私聊追问由 ticket-bot 确认追问承担；此前该状态两头不进、DDL 完全不可见）；
@@ -200,7 +200,7 @@ p2p 消息：  ① DDL逾期确认(handleP2PReply) → handled? 终止
 **卡片版式与优先级自动评估（2026-12-03 看板设计迭代；同日审查批 v143 修复）**：
 
 - 卡片：项目行不再展示「优先级」行；截止日期并入首行（`· 截止 YYYY-MM-DD`）；子项目行只留项目名（组名以父行为准不逐行重复，`groupLabel` 对已带「组」结尾的组别名不再叠加成「XX组组」）；**各分栏内项目按优先级评分降序**（`projectService.sortTreeByPriority`，同分按 DDL 近者优先）。
-- 优先级自动评估（`server/src/services/priorityService.js`，cron `runPriorityRefresh` 默认每天 09:40，先于 10:00 负责人卡）：项目表 `priority` 单选按「时效压力 T(0~65) + 本人挤压度 P(0~30，名下迫近逾期/进行中件数，取成员最大值) + 卡点 K(0~9，waiting/未收尾子项目)」重算并 `batch_update` 写回（100 条/片）。滞回升降档（升 70/36、保 60/30）防抖；逾期 ≥3 天兜底至少 medium。**人工优先**：状态文件（`PRIORITY_STATE_FILE`，默认项目根 `.priority-state.json`，生产外迁 hub-data）记录算法上次写入值，发现被人工改过 → 该条锁 7 天（`PRIORITY_MANUAL_HOLD_DAYS`）不评估不写，期满以人工值为新基准；首轮接管只升不降。**写表分片中途失败**（v143 P1-1 修复）：`batchUpdateRecords` 抛错带 `writtenCount`，`applyAutoPriorities` 据此落「片粒度意图基准」——只有确认写入飞书的片按目标值记基准，未写入条目保持旧基准，次日不会把失败批次半成品误判为人工手改锁 7 天；当日标记不落（次日自动重试）。开关 `PRIORITY_AUTO_ENABLED`。窗口：`GET /api/priority/status`（只读）、`POST /api/priority/refresh`（X-API-Token，`{force,dryRun}`，运维台定制中心为 action 表单）。
+- 优先级自动评估（`server/src/services/priorityService.js`，cron `runPriorityRefresh` 默认每天 09:40，先于 10:00 负责人卡）：项目表 `priority` 单选按「时效压力 T(0~65) + 本人挤压度 P(0~30，名下迫近逾期/进行中件数，取成员最大值) + 卡点 K(0~9，waiting/未收尾子项目) + 进度压力 A(0~10，2026-12-17 v144 立项时间入算——立项时间=表 createdAt：有 DDL 未逾期按时间消耗比 p>0.5→2/p>0.8→5，已逾期不叠 A 防双重计压；无 DDL 按立项年龄 14/30/60 天递进 3/7/10；开关 PRIORITY_AGING_ENABLED，默认开)」重算并 `batch_update` 写回（100 条/片）。滞回升降档（升 70/36、保 60/30）防抖；逾期 ≥3 天兜底至少 medium；无 DDL 且立项 ≥30 天（PRIORITY_AGED_NO_DDL_FLOOR_DAYS）兜底至少 medium（v144）。**人工优先**：状态文件（`PRIORITY_STATE_FILE`，默认项目根 `.priority-state.json`，生产外迁 hub-data）记录算法上次写入值，发现被人工改过 → 该条锁 7 天（`PRIORITY_MANUAL_HOLD_DAYS`）不评估不写，期满以人工值为新基准；首轮接管只升不降。**写表分片中途失败**（v143 P1-1 修复）：`batchUpdateRecords` 抛错带 `writtenCount`，`applyAutoPriorities` 据此落「片粒度意图基准」——只有确认写入飞书的片按目标值记基准，未写入条目保持旧基准，次日不会把失败批次半成品误判为人工手改锁 7 天；当日标记不落（次日自动重试）。开关 `PRIORITY_AUTO_ENABLED`。窗口：`GET /api/priority/status`（只读）、`POST /api/priority/refresh`（X-API-Token，`{force,dryRun}`，运维台定制中心为 action 表单）。
 - **pruneTree 父项目兜底（v143 P1-2 修复）**：父项目名下子项目全被滤（如 pending 意外暂停/无 DDL 的进行中）且非全终态时，原逻辑直接吞掉父项目——in_progress 且 DDL 在播报窗口内的父项目整条消失。修复：此情况降级为叶子行播报（不打 🧟，僵尸标注仍只认「子全终态」）。
 - **DDL 看板数据口径（v143）**：`getDDLAlerts` 剔除 died、pending 单列（行透出 `status`）、随行 `priorityScore` 并按评分降序返回；widget DDLBoard 优先级列显示「档位(分数)」、紧急徽章「临近」档对齐播报 ≤7 天、统计卡排除 pending、播报说明改 12:05；ProjectTable 状态类型/文案/选项补 waiting（待认领）与 died（已截止）。
 
