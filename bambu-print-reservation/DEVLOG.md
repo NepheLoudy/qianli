@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v185b**（2026-12-18，分发链口径统一——candidateTrays 单一真源（v182 互斥+特种槽隔离），选机层 matching.js 两处接入+两用例全绿。全量 EXIT=0 已部署。上一版 v185（三实案连修批）。
+当前最新：**v185c**（2026-12-19，材料覆盖三池归一——提交初审/自动选机/分发映射统一走 pure.candidateTrays（R20261219-001 实案：X1C AMS 装 PETG+外挂 PETG-CF，PETG-CF 件被自动审批判「无料」卡待审批）。全量闸过已部署，补审后 001@X1C、002@P1S 双单实弹开打。上一版 v185b（candidateTrays 单一真源接入选机层）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2544,3 +2544,13 @@
 - **matching.js 两处接入**：require 加 candidateTrays；L177 amsCoversColors 改 `const trays = candidateTrays(printer, { exclude: trayOpts.exclude });`（删除内联特种隔离死代码）；L439 findTray 同款改池子。
 - **测试**：candidateTrays 真源语义冒烟（单喷嘴互斥/双喷嘴全池/特种隔离三场景）；special-slots-test 静态锚改验 matching 引用真源函数；dispatcher-test 新增两用例——v185b 005 第二形态（PETG 需求对 AMS PLA+外挂 TPU 单喷嘴机不选）+ 特种槽选机层不可见（v124 缺位补齐）。
 - 全量 82 套 EXIT=0，已部署（health=200）。git 改动 4 文件（pure.js/matching.js/dispatcher-test.js/special-slots-test.js）。
+
+## v185c · 2026-12-19 · 材料覆盖三池归一（提交初审/自动选机/分发映射同源） · fix
+
+**曼波指令「x1c 这种外挂、ams 双输入单喷嘴的互相隔离也没在正常工作，有人给 x1c 交了个 petgcf 件为什么不给通过」。**
+
+- **根因**：同一个「这台机有哪些料可用」系统里有三套池子——①提交初审 `precheckSlicedSubmission` 内联过滤=AMS∪外挂并集；②自动选机 `machineLearning._cover`=「有 AMS 就只看 AMS、外挂只对纯外挂机算数」（v143/v145b 旧口径）；③分发映射 `buildAmsMapping`/选机 `matching`=v182 分型互斥（单喷嘴机外挂在位→只看外挂，v185b 抽成 `pure.candidateTrays`）。X1C 当时 AMS 1/2/3=PETG、外挂=PETG-CF：PETG-CF 件过初审、**被②判「同型号机均无 PETG-CF 有料供料槽」转人工**、③其实有料。12-15/12-17 同类单能过是因为那几天 X1C 的 AMS 槽是空的（走纯外挂机分支）——AMS 一上料外挂就对审批层隐形。v182 当时漏改②，属 005 型口径分叉的第三个落点。
+- **修复**：②改走 `pure.candidateTrays`（v155n 闪铸空料名外挂豁免保留）；①同走真源（此前并集口径会放行「初审过→分发层拒收」的反向单）；`reservation.approveReservation` 自动选机候选补传 `nozzles`（candidateTrays 分型判据——此前候选对象没这个字段）。选机失败文案改「AMS 空槽/被外挂互斥/料型不符」。
+- **测试**：tray-scorer-test +4（单喷嘴 AMS PETG+外挂 PETG-CF：PETG-CF 覆盖通过/PETG 被互斥 fail-closed；双喷嘴 AMS+外挂同池两需求都覆盖；候选缺 nozzles 按单喷嘴从严）；precheck-test +2（同场景初审放行/拦）；special-slots 静态锚改验 `candidateTrays(st)`。全量闸过，已部署。
+- **实弹**：R20261219-001（拨弹盘中心 PETG-CF，X1C 切片）补审走同一自动选机路径（`POST /:id/approve {dispatch:{auto:true}}`）→ 选机 X1C → 外挂 PETG-CF 开打 RUNNING；部署后新单 R20261219-002（拨爪打印件 PETG-CF，P1S 切片）提交当秒自动通过 → P1S 外部闸经视觉 cautious 二连自动摘除 → 外挂 PETG-CF（`ams_mapping:[254]`）开打 RUNNING。
+- 坑：手写 `checks.push` 结尾 `});` 少方括号致 precheck-test 整文件 SyntaxError——基线对照（git stash）才确认是自己引入。

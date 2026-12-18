@@ -211,6 +211,7 @@ class ReservationService {
           held: holdHas(p.id), // v105：取件闸持闸标记
           state: candStateOf(p), // v113：ready/held/busy（选机内排序+文案）
           ams: p.ams || [], // v143：材料覆盖检查数据源（有料槽匹配文件用料）
+          nozzles: p.nozzles || null, // v185c：candidateTrays 分型判据（单/双喷嘴决定外挂互斥）
         })),
         store.list(),
         // v101 修复（P0，R20261108-001 实案）：此处裸写 embeddedParams 引用未定义变量——
@@ -878,18 +879,18 @@ function precheckSlicedSubmission(input = {}) {
     // 2026-12-05 D 线拆分：唯一权威实现抽到 dispatch/pure（零真机依赖，require 不连
     // 生产打印机），此处直接复用；原手抄副本已删除——双份口径不复存在，改一处即全局
     // 生效（test/dispatcher-test.js 有口径断言）
-    const materialMatch = require('./dispatch/pure').materialMatch;
+    // v185c：初审料池同走 pure.candidateTrays 单一真源（type 非空+特种槽隔离 v124+v182
+    // 分型互斥）——此前内联过滤是「AMS ∪ 外挂」并集口径：单喷嘴机外挂在位时 AMS 槽
+    // 对初审可见、对分发层不可见，初审放行后到分发层才按材料不匹配拒收
+    // （R20261219-001 实案的反向面）。初审/自动选机/分发映射三处池子自此同源。
+    const { materialMatch, candidateTrays } = require('./dispatch/pure');
     // CF 态判定（错误提示「互斥」语义用）：与 pure.materialMatch 内部 cfOf 同正则
     const cfOf = (s) => /(^|[-_])CF([-_]|$)/.test(String(s || '').toUpperCase());
     const verdicts = targets.map((p) => {
       const st = states.find((s) => String(s.id) === String(p.id));
       if (!st || st.stateStale || !Array.isArray(st.ams) || !st.ams.some((t) => t.type)) return { p, ok: null };
-      // v124 特种隔离：初审料位覆盖检查排除特种槽（显示料型是占位不可信——按它判定
-      // 「有料」会放行单子去打特种废料）；特种槽只服务提单「特种耗材开关」手动指定
-      let _special = [];
-      try { _special = require('./specialSlotsStore').get(p.name); } catch { /* 无清单 */ }
-      const usable = st.ams.filter((t) => t.type && !_special.includes(t.slot));
-      if (!usable.length) return { p, ok: null }; // 全特种槽=无可信料位，不参与判定
+      const usable = candidateTrays(st);
+      if (!usable.length) return { p, ok: null }; // 全特种槽/互斥后无料=无可信料位，不参与判定
       const ok = lists.every((f) => usable.some((t) => materialMatch(String(f.type).toUpperCase(), t.type)));
       return { p, ok };
     });
@@ -900,7 +901,7 @@ function precheckSlicedSubmission(input = {}) {
       const fileCf = lists.some((f) => cfOf(f.type));
       const trayCf = verdicts.some((v) => {
         const st = states.find((s) => String(s.id) === String(v.p.id));
-        return Array.isArray(st && st.ams) && st.ams.some((t) => t.type && cfOf(t.type));
+        return Boolean(st) && candidateTrays(st).some((t) => cfOf(t.type));
       });
       const cfHit = fileCf !== trayCf;
       errors.push(

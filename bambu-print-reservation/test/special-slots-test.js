@@ -125,7 +125,9 @@ check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提
   assert.ok(pure.includes("require('../specialSlotsStore')"), '自动映射特种隔离必须接线（pure.js）');
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
   assert.ok(resv.includes('traySource = reservation.prefTray'), 'approve 链必须读单据预存（审批显式可覆盖）');
-  assert.ok(resv.includes("_special.includes(t.slot)"), '初审料位覆盖必须排除特种槽');
+  // v185c：初审料池改走 pure.candidateTrays 单一真源——特种槽隔离（v124）收编进真源，
+  // 本锚改验 reservation.js 引用真源（隔离语义由 pure 侧用例覆盖）
+  assert.ok(resv.includes('candidateTrays(st)'), '初审料位覆盖必须走 candidateTrays 真源（含特种槽隔离）');
   // D 线拆分（2026-12-05 G 工位）：special-slots 端点随 printers 路由组迁入 routes/printers.js
   const printersRoutes = fs.readFileSync(path.join(__dirname, '../src/routes/printers.js'), 'utf8');
   assert.ok(printersRoutes.includes("router.get('/:id/special-slots'"), '设置/查询端点必须存在（routes/printers.js）');

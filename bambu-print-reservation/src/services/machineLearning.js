@@ -68,17 +68,17 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
   // 剥后缀比对没有 CF 互斥闸，PETG 槽会被视为覆盖 PETG-CF 需求（选了机→映射层
   // v161b 拒收→白选；与 2026-12-04 P1S 打废实案同一分族）。
   // v143 材料覆盖（曼波令 X1C PETG 无料实案——R20261125-004 抛错回滚）：
-  // 候选机 AMS 必须有「有料+非外挂+材料 exact/family 匹配」的槽才可自动打——否则 v142
-  // 映射层必然抛错转人工（选了也白选）。族匹配口径统一 require pure.materialMatch。
-  const materialMatch = require('./dispatch/pure').materialMatch;
-  // v145b（曼波令 A1mini 卡审批实案）：外挂排除只适用于有 AMS 的机器——纯外挂机
-  // （A1mini/P1S 无 AMS，外挂=唯一供料）外挂算数，否则纯外挂机全被判「无覆盖」误伤
+  // 同型号机必须有「有料+材料 exact/family 匹配」的供料槽才可自动打——否则映射层
+  // 必然抛错转人工（选了也白选）。族匹配口径统一 require pure.materialMatch。
+  // v185c（2026-12-19 R20261219-001 实案：X1C 的 AMS 装着 PETG、外挂装 PETG-CF，
+  // PETG-CF 件卡在待审批）：候选料池改走 pure.candidateTrays 单一真源——原「有 AMS
+  // 就只看 AMS、外挂只对纯外挂机算数」是 v182 之前的口径（v145b），与分发层 v182
+  // 分型互斥（单喷嘴机外挂在位 → 只看外挂）分叉：审批层判「无料」转人工，分发层
+  // 其实有料。提交初审/自动选机/分发映射三处池子自此同源，改口径只改 pure 一处。
+  const pure = require('./dispatch/pure');
+  const materialMatch = pure.materialMatch;
   const _cover = (p) => {
-    const namedTrays = (p.ams || []).filter((t) => t.type
-      && !(t.remain != null && false) // 占位：余量不参与（v143c 已定稿）
-    );
-    const hasAms = namedTrays.some((t) => !t.external);
-    const pool = hasAms ? namedTrays.filter((t) => !t.external) : namedTrays;
+    const pool = pure.candidateTrays(p);
     const wt = String(materialType || '').trim().toUpperCase();
     const namedCover = pool.some((t) => { const tt = String(t.type).toUpperCase();
       return !wt || Boolean(materialMatch(wt, tt)); });
@@ -125,7 +125,7 @@ function chooseMachineForSliced(machineModel, candidates, records, fileNozzles, 
         noSameModel: true,
         machineModel,
         brandCandidates: same.map((p) => p.name),
-        basis: `机型「${machineModel}」同型号机均无「${materialType}」有料供料槽（AMS 空槽/外挂/余量耗尽）——请补料或人工核对料位后手动指定`,
+        basis: `机型「${machineModel}」同型号机均无「${materialType}」有料供料槽（AMS 空槽/被外挂互斥/料型不符）——请补料或人工核对料位后手动指定`,
         lowConfidence: true,
       };
     }

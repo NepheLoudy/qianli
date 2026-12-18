@@ -196,6 +196,45 @@ t('闪铸空料名外挂豁免零回归（v155n）', () => {
   assert.strictEqual(r.name, 'A5P');
 });
 
+console.log('— v185c 选机料池与分发层同源（candidateTrays 分型互斥） —');
+
+const x1cMixedAms = [
+  { slot: 'AMS 1', type: 'PETG', external: false },
+  { slot: '外挂料盘·右', type: 'PETG-CF', external: true },
+];
+
+t('v185c 单喷嘴机 AMS PETG + 外挂 PETG-CF：PETG-CF 需求覆盖通过（原「有 AMS 无视外挂」误判无料）', () => {
+  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
+    { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAms },
+  ], [], [0.4], 'PETG-CF');
+  assert.strictEqual(r.name, 'X1C', '外挂 PETG-CF 应覆盖 PETG-CF 需求（R20261219-001 实案）');
+});
+
+t('v185c 单喷嘴机外挂在位：AMS PETG 被互斥——PETG 需求 fail-closed（与分发层同池）', () => {
+  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
+    { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAms },
+  ], [], [0.4], 'PETG');
+  assert.strictEqual(r.name, null);
+  assert.strictEqual(r.noSameModel, true);
+  assert.ok(/互斥/.test(r.basis), `basis 应点明互斥: ${r.basis}`);
+});
+
+t('v185c 双喷嘴机 AMS+外挂同池：PETG 与 PETG-CF 需求都覆盖', () => {
+  for (const want of ['PETG', 'PETG-CF']) {
+    const r = chooseMachineForSliced('Bambu Lab H2D', [
+      { name: 'H2D', model: 'H2D', state: 'ready', nozzles: [{ id: 0 }, { id: 1 }], ams: x1cMixedAms },
+    ], [], [0.4], want);
+    assert.strictEqual(r.name, 'H2D', `双喷嘴机 ${want} 需求应被同池覆盖`);
+  }
+});
+
+t('v185c 候选缺 nozzles 字段：按单喷嘴从严处理（互斥生效，不误放 AMS 料）', () => {
+  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
+    { name: 'X1C', model: 'X1C', state: 'ready', ams: x1cMixedAms },
+  ], [], [0.4], 'PETG');
+  assert.strictEqual(r.name, null, '无喷嘴信息按单喷嘴从严：AMS PETG 不可见');
+});
+
 t('materialMatch 三态口径不变（false/exact/family）', () => {
   assert.strictEqual(materialMatch('PETG-CF', 'PETG'), false); // CF 互斥（基材↔-CF 跨界=拒）
   assert.strictEqual(materialMatch('PETG', 'PETG'), 'exact');

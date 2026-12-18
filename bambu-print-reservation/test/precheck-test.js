@@ -103,6 +103,27 @@ async function main() {
     assert.strictEqual(v.blocked, false, 'CF 对 CF 同料型放行');
   }]);
 
+  // v185c（R20261219-001 实案）：初审料池与分发层同源（pure.candidateTrays）——单喷嘴机
+  // 外挂在位时 AMS 槽对初审同样不可见（v182 分型互斥），不再「初审放行→分发层拒收」
+  const x1cMixed = {
+    id: '2', name: 'X1C', stateStale: false, nozzles: [{ id: 0, diameter: 0.4 }],
+    ams: [
+      { slot: 'AMS 1', type: 'PETG', amsId: 0, trayId: 1 },
+      { slot: '外挂料盘·右', type: 'PETG-CF', external: true, amsId: 255, trayId: 0 },
+    ],
+  };
+  checks.push(['v185c 单喷嘴 AMS+外挂：PETG-CF 用料对外挂 PETG-CF 放行（R20261219-001）', async () => {
+    const v = precheckSlicedSubmission({ machineModel: 'Bambu Lab X1 Carbon', filaments: [{ type: 'PETG-CF' }], printers: [printers[1]], apiStates: [x1cMixed] });
+    assert.strictEqual(v.blocked, false, '外挂 PETG-CF 应覆盖 PETG-CF 需求');
+    assert.strictEqual(v.errors.length, 0);
+  }]);
+  checks.push(['v185c 单喷嘴外挂在位：AMS 里的 PETG 对初审不可见——PETG 用料必须拦（与分发层同口径）', async () => {
+    const v = precheckSlicedSubmission({ machineModel: 'Bambu Lab X1 Carbon', filaments: [{ type: 'PETG' }], printers: [printers[1]], apiStates: [x1cMixed] });
+    assert.strictEqual(v.blocked, true, 'AMS PETG 被外挂互斥——初审应拦，而不是放行后到分发层才拒收');
+    assert.ok(/没有本件所需耗材/.test(v.errors[0]));
+    assert.ok(/CF/.test(v.errors[0]), '应点明 CF 互斥语义');
+  }]);
+
   checks.push(['状态失联：耗材初审降级为警告不误杀', async () => {
     const v = precheckSlicedSubmission({
       machineModel: 'A1 mini', filaments: [{ type: 'PETG' }],
