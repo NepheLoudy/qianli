@@ -821,6 +821,11 @@ function renderWinPanel(p) {
         <button class="primary" onclick="openRulesEditor('${w.table}')">打开编辑器</button>
         <button onclick="winView(${p.port}, '${w.p}', '${w.d}')">查看</button></div>`;
     }
+    if (w.kind === 'user-map') {
+      // 钉行映射专用行编辑器（GET 窗口条目仍是通用「查看」行兜底原始 JSON）
+      return `<div class="win-row">✏️ ${w.d}
+        <button class="primary" onclick="openUserMapEditor(${p.port})">打开编辑器</button></div>`;
+    }
     if (w.kind === 'attendance-stats') {
       return `<div class="win-row">📊 ${w.d} <span class="badge method">${w.m}</span>
         <button class="primary" onclick="openAttendanceStats()">打开统计视图</button></div>`;
@@ -861,8 +866,8 @@ function renderWinPanel(p) {
       <button onclick="winView(${p.port}, '${w.p}', '${w.d}')">查看</button>
       ${/policy/.test(w.p) ? '<span class="deploy">（env 配置：改 .env 后 push 生效）</span>' : ''}</div>`;
   }).join('');
-  // hub：规则编辑器容器（openRulesEditor 往这里渲染；修复此前容器缺失导致按钮无响应的问题）
-  return rows + (p.id === 'hub' ? '<div id="rulesEditor"></div>' : '');
+  // hub：规则编辑器 + 钉行映射编辑器容器（openRulesEditor/openUserMapEditor 往这里渲染；修复此前容器缺失导致按钮无响应的问题）
+  return rows + (p.id === 'hub' ? '<div id="rulesEditor"></div><div id="userMapEditor"></div>' : '');
 }
 
 async function loadWhitelistNames(port, pid) {
@@ -1255,6 +1260,130 @@ async function toggleRules(table, enabled) {
   if (data.ok) { toast(enabled ? '已启用 ✓' : '已停用 ✓'); openRulesEditor(table); }
   else toast(data.error || '失败');
 }
+
+// ==== 硬件/电控钉行映射编辑器（hub GET/POST /api/hub/user-map，2026-12-18 定制中心迭代）====
+// 形态=条目行编辑：每行「姓名/open_id 输入框 + 组别下拉（knownGroups）+ 删按钮」，底部新增/保存。
+// 通用 action 表单不用的原因：textarea 会以字符串提交、hub 侧契约要 {map:{…}} 对象，必 400。
+// 值以 umRows state 为准；任何结构变更（增/删行）前先 umCollect() 把 DOM 里未提交的编辑收进 state，再重渲染，避免丢字。
+let umPort = 3000;
+let umGroups = []; // 合法组别（GET knownGroups 下发）
+let umRows = [];   // [{ name, group, n: 姓名输入框 id, g: 组别下拉 id }]
+let umMeta = null; // 最新一次服务端全景 { source, file, fileExists, count }
+let umSeq = 0;     // 行内 id 自增
+
+function umState() { return { port: umPort, groups: umGroups, rows: umRows, meta: umMeta }; }
+
+const UM_SOURCE_LABELS = { file: '文件映射', env: 'env 内置', empty: '无映射' };
+
+function umRowHtml(row, idx) {
+  const id = umSeq++;
+  row.n = `um-n-${id}`;
+  row.g = `um-g-${id}`;
+  // 数据漂移容错：现值不在 knownGroups（如组别字典调整过）时保留为「表外」选项，保存原样回传不静默改组
+  const extra = row.group && !umGroups.includes(row.group)
+    ? `<option value="${esc(row.group)}" selected>${esc(row.group)}（表外）</option>` : '';
+  return `<div class="win-row">
+    <input id="${row.n}" value="${esc(row.name)}" placeholder="姓名或 open_id" size="18">
+    <select id="${row.g}">
+      <option value="">（选组别）</option>
+      ${umGroups.map((g) => `<option value="${esc(g)}"${g === row.group ? ' selected' : ''}>${esc(g)}</option>`).join('')}${extra}
+    </select>
+    <button onclick="umDelRow(${idx})">删</button>
+  </div>`;
+}
+
+function umCollect() { // DOM → state（渲染后用户改过的值收回来，防止增/删行重渲染丢编辑）
+  umRows.forEach((r) => {
+    if (!r.n) return;
+    const ne = document.getElementById(r.n);
+    const ge = document.getElementById(r.g);
+    if (ne) r.name = String(ne.value || '').trim();
+    if (ge) r.group = ge.value || '';
+  });
+}
+
+function umRender() {
+  const el = document.getElementById('userMapEditor');
+  if (!el) return;
+  const meta = umMeta || {};
+  const rowsHtml = umRows.map((r, i) => umRowHtml(r, i)).join('');
+  el.innerHTML = `
+    <div class="win-row">
+      <span class="badge">${esc(UM_SOURCE_LABELS[meta.source] || meta.source || '未知')}</span>
+      <span class="deploy">共 ${meta.count ?? umRows.length} 条</span>
+      <code>${esc(meta.file || '')}</code>
+      ${meta.source === 'file' && meta.fileExists === false ? '<span class="badge err">文件不存在</span>' : ''}
+      <span class="deploy">保存写文件即时生效，播报下轮按新钉行归属</span>
+    </div>
+    <div class="win-list">${rowsHtml || '<div class="deploy">（暂无映射——「新增一行」把姓名或 open_id 钉到组别）</div>'}</div>
+    <div class="win-row">
+      <button onclick="umAddRow()">＋ 新增一行</button>
+      <button class="primary" onclick="umSave()">保存</button>
+      <button onclick="openUserMapEditor()">刷新</button>
+      <button onclick="winView(${umPort}, '/api/hub/user-map', '钉行映射原始 JSON')">原始 JSON</button>
+    </div>`;
+}
+
+function umAddRow() {
+  umCollect();
+  umRows.push({ name: '', group: '' });
+  umRender();
+}
+
+function umDelRow(idx) {
+  umCollect();
+  umRows.splice(Number(idx), 1);
+  umRender();
+}
+
+async function openUserMapEditor(port) {
+  if (port) umPort = port;
+  const el = document.getElementById('userMapEditor');
+  if (!el) return toast('编辑器容器未就绪，请收起后重新展开面板');
+  el.innerHTML = '加载中…';
+  const data = await deployApi(umPort, 'GET', '/api/hub/user-map');
+  if (!data || data.error || typeof data.entries !== 'object' || !data.entries) {
+    el.innerHTML = `<span class="deploy">加载失败：${esc((data && (data.error || data.raw)) || '响应异常')}</span>`;
+    return;
+  }
+  umGroups = (data.knownGroups || []).slice();
+  umMeta = { source: data.source, file: data.file, fileExists: data.fileExists, count: data.count };
+  umRows = Object.entries(data.entries).map(([name, group]) => ({ name, group }));
+  umRender();
+}
+
+async function umSave() {
+  umCollect();
+  const map = {};
+  const seen = new Set();
+  for (const r of umRows) {
+    if (!r.name && !r.group) continue; // 整行空 → 忽略
+    if (!r.name) return toast('有条目填了组别但没填姓名/open_id');
+    if (!r.group) return toast(`「${r.name}」未选组别`);
+    if (seen.has(r.name)) return toast(`姓名/open_id 重复：${r.name}`);
+    seen.add(r.name);
+    map[r.name] = r.group;
+  }
+  // 人机工效：写文件即时生效、影响线上播报归属，保存前列出条数确认（空提交=清空映射，明确写出）
+  if (!confirm(`确认保存钉行映射（写文件即时生效）？\n共 ${Object.keys(map).length} 条${Object.keys(map).length ? '：' + Object.keys(map).map((k) => `${k}→${map[k]}`).join('、') : '（空提交=清空全部手动钉行）'}`)) return;
+  const data = await deployApi(umPort, 'POST', '/api/hub/user-map', { map });
+  if (data && data.ok) {
+    const cnt = (data.result && data.result.count) ?? Object.keys(map).length;
+    toast(`钉行映射已保存：${cnt} 条 ✓（即时生效）`);
+    // 以服务端返回的最新全景重建（含归一化容错后的落盘真值）；result 缺失时回退重拉
+    if (data.result && data.result.entries) {
+      umGroups = (data.result.knownGroups || umGroups).slice();
+      umMeta = { source: data.result.source, file: data.result.file, fileExists: data.result.fileExists, count: data.result.count };
+      umRows = Object.entries(data.result.entries).map(([name, group]) => ({ name, group }));
+      umRender();
+    } else {
+      openUserMapEditor();
+    }
+  } else {
+    toast((data && (data.error || data.raw)) || '失败');
+  }
+}
+// ==== 钉行映射编辑器 END ====
 
 // —— 网络拓扑看板 ——
 let NET = null;
