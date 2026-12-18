@@ -195,6 +195,49 @@ check('v185 005 场景复现：PLA 需求对仅装 TPU 外挂盘的机器 → �
   );
 });
 
+// ---------- v185b 分发链口径统一（candidateTrays 单一真源） ----------
+check('v185b 005 第二形态：单喷嘴机 AMS+外挂混装——选机层不再 sees 被互斥的 AMS 槽', () => {
+  // 事故形态：X1C AMS 装 PLA、外挂装 TPU（单喷嘴料道二选一，v182 互斥）——
+  // PETG 单照旧口径会被「选机层 sees AMS PLA 槽」选中，到映射层 v182 互斥后只剩
+  // 外挂 TPU → 材料不匹配拒收白忙一轮。真源统一后选机层直接不选
+  const x1cMixed = {
+    id: 9, name: 'X1C-MIX', model: 'X1 Carbon', autoDispatch: true, status: '空闲',
+    nozzles: [{}],
+    ams: [
+      { slot: 'AMS 0·槽1', type: 'PLA', colorHex: '#FFFFFF', amsId: 0, trayId: 1 },
+      { slot: '外挂料盘·右', type: 'TPU', colorHex: '#000000', external: true, amsId: 255, trayId: 0 },
+    ],
+  };
+  assert.equal(dispatcher.matchPrinter({ materialType: 'PETG', color: '', fileName: 'J5.step' }, [x1cMixed]), null,
+    'PETG 需求对「AMS PLA+外挂 TPU」单喷嘴机不选（互斥后池中无 PETG 槽）');
+  assert.equal(
+    dispatcher.matchPrinter({ materialType: 'TPU', color: '', fileName: 'J5.step' }, [x1cMixed]).name, 'X1C-MIX',
+    'TPU 需求命中外挂盘（互斥后外挂在池）'
+  );
+});
+check('v185b 特种槽对选机层不可见（v124 缺位补齐——此前 findTray 无隔离）', () => {
+  const specialSlotsStore = require('../src/services/specialSlotsStore');
+  const x1cSpecial = {
+    id: 10, name: 'X1C-SP', model: 'X1 Carbon', autoDispatch: true, status: '空闲',
+    nozzles: [{}],
+    ams: [
+      { slot: 'AMS 0·槽1', type: 'PLA', colorHex: '#FFFFFF', amsId: 0, trayId: 1 }, // 特种隔离槽（显示 PLA 实为特种料）
+      { slot: 'AMS 0·槽2', type: 'TPU', colorHex: '#000000', amsId: 0, trayId: 2 },
+    ],
+  };
+  specialSlotsStore.set('X1C-SP', ['AMS 0·槽1']);
+  try {
+    assert.equal(dispatcher.matchPrinter({ materialType: 'PLA', color: '', fileName: 'J5.step' }, [x1cSpecial]), null,
+      '隔离槽显示 PLA 但对选机层不可见——PLA 需求不选本机');
+    assert.equal(
+      dispatcher.matchPrinter({ materialType: 'TPU', color: '', fileName: 'J5.step' }, [x1cSpecial]).name, 'X1C-SP',
+      '普通槽 TPU 照常命中'
+    );
+  } finally {
+    specialSlotsStore.set('X1C-SP', []);
+  }
+});
+
 // ---------- 队列排序 ----------
 check('加急任务排在普通任务前', () => {
   dispatcher.queue = [

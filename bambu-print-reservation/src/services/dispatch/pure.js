@@ -181,6 +181,25 @@ function trayPreferred(tray, preferSrc) {
   });
 }
 
+/**
+ * 候选料池单一真源（v185b 口径统一）：选机层（matching）与映射层（buildAmsMapping）
+ * 必须看到同一个池子——此前两处各自过滤（选机 sees 全部含外挂/特种槽，映射层 v182
+ * 互斥+v124 特种隔离），单喷嘴机 AMS+外挂混合装载时「选机选中 AMS 料、映射层互斥后
+ * 只剩外挂、材料不匹配拒收取消」（005 型事故第二形态：选机/映射口径分叉）。
+ * 规则合集：①type 非空（无料外挂盘/占位槽不可见，v142）②trayAllowed(materialExclude)
+ * ③特种槽隔离（v124：AMS 未录入特种料的槽不可自动映射）④v182 分型互斥：单喷嘴机
+ * 外挂在位（type 非空）→ 只看外挂（机端单料道物理事实）；双喷嘴机/无外挂 → 全池。
+ */
+function candidateTrays(printer, { exclude } = {}) {
+  const specialSlots = (() => { try { return require('../specialSlotsStore').get(printer.name); } catch { return []; } })();
+  const all = (printer.ams || []).filter((t) => t.type
+    && trayAllowed(t, exclude)
+    && !specialSlots.includes(t.slot));
+  const extTrays = all.filter((t) => t.external);
+  const singleNozzle = !Array.isArray(printer.nozzles) || printer.nozzles.length < 2;
+  return singleNozzle && extTrays.length ? extTrays : all;
+}
+
 /** hex 色解析：#RRGGBB / RRGGBB → 大写 hex（其他形态返回 null——色名不走此通道） */
 function parseHexColor(s) {
   const m = /^#?([0-9a-fA-F]{6})$/.exec(String(s || '').trim());
@@ -289,33 +308,12 @@ function buildAmsMapping(task, printer, fileMeta) {
   const filaments = fileMeta && Array.isArray(fileMeta.filaments) && fileMeta.filaments.length
     ? fileMeta.filaments
     : null;
-  // v124 特种隔离（曼波令）：AMS 未录入特种料的槽从自动映射排除——显示料型是机端
-  // 占位（随便选的），按它映射=打出废料。特种槽只能走提单「特种耗材开关」手动指定
-  let specialSlots = [];
-  try { specialSlots = require('../specialSlotsStore').get(printer.name); } catch { /* 无清单不隔离 */ }
-  // v142（曼波令「林心怡的单老被分发到左喷嘴，左喷嘴接外挂没料导致卡死」）护栏：
-  // 外挂料盘（external:true，ams_id 254/255=左/右喷嘴）不参与自动映射——左喷嘴接
-  // 外挂且外挂常无料，自动映射命中它=卡死；外挂只走提单/审批手动指定（prefTray）。
-  // v143c（曼波纠正「X1C 有 PETG 你识别有问题」）：余量排除撤除——remain=-1/0 是
-  // 「未知」语义（RFID 缺失/第三方料盘/机端未估算），不是「空」！X1C AMS 2/3 PETG
-  // 实际有料但 remain=-1 被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除。
-  // v145b（曼波令「A1mini 卡审批」——R20261126-002 实案）：外挂排除**只适用于有 AMS
-  // 的机器**（H2D：AMS 主供料+外挂是可能没料的额外路径）；纯外挂机（A1mini/P1S 无
-  // AMS，外挂=唯一供料）外挂排除=全供料排除=机器废掉。判定：存在非外挂 AMS 槽才排外挂
-  const _allTrays = (printer.ams || []).filter((t) => t.type
-    && trayAllowed(t, task.materialExclude)
-    && !specialSlots.includes(t.slot));
-  // v182（曼波裁决 2026-12-15，分型语义——H2D 与 X1C 处理逻辑完全不一样）：
-  // 【双喷嘴机（H2D，nozzles≥2）】外挂独享一个喷嘴（ams_id 254/255=左/右喷嘴，机端
-  //   按 ams_id 分料道天然喷嘴隔离）→外挂盘与 AMS 槽**同池参与匹配**（料型/色决定）。
-  // 【单喷嘴机（X1C 类，nozzles<2）】AMS 与外挂料道二选一（机端单料道）——**按当前
-  //   装载状态互斥**：外挂盘在位（type 非空）=外挂激活，AMS 槽临时排除；外挂取走后
-  //   AMS 自动恢复。混合装载时绝不混池选槽。
-  // v142 原事故（外挂无料被命中→左喷嘴卡死）的当代防线：外挂盘 type 非空才进候选
-  // （无料盘无 RFID 条目）+断料 HMS 暂停兜底（v125 链）。prefTray 手动指定优先级不变。
-  const extTrays = _allTrays.filter((t) => t.external);
-  const singleNozzle = !Array.isArray(printer.nozzles) || printer.nozzles.length < 2;
-  const trays = singleNozzle && extTrays.length ? extTrays : _allTrays;
+  // v142（曼波令「林心怡的单老被分发到左喷嘴，左喷嘴接外挂没料导致卡死」）护栏沿革：
+  // 外挂无料命中→卡死（v142 排外挂）→ 余量字段不参与排除（v143c：remain=-1 是「未知」
+  // 不是「空」）→ 外挂排除只适用有 AMS 机器（v145b：纯外挂机排除=机器废掉）→
+  // v182 分型语义（双喷嘴外挂同池/单喷嘴按装载互斥）→ v185b 池子计算收敛到
+  // candidateTrays 单一真源（选机层 matching 同池同口径，改口径只改一处）。
+  const trays = candidateTrays(printer, { exclude: task.materialExclude });
   // v169 槽位评分器（特征回归底层，shadow 默认）：对过硬闸的候选槽跑一次评分——
   // 结果随台账 basis 落档供对拍，shadow 模式下**不影响选槽结果**（现行 autoMapEntry
   // 规则不动）；active 模式（TRAY_SCORER_MODE=active）由曼波裁决后另行接线。
@@ -416,6 +414,7 @@ module.exports = {
   parseTaskColors,
   trayAllowed,
   trayPreferred,
+  candidateTrays,
   parseHexColor,
   colorDistance,
   hexToRgb,

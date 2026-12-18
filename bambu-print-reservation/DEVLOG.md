@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v184**（2026-12-16，UI/交互全量迭代批——热力图迁看板（hover 放大+当日摘要+点击展开）/提单表单四区块折叠+摘要徽标/动效令牌三档归一/交互态补全/loading 协同+顺手修 v82 遗留 refreshAllAms 崩溃。全量 EXIT=0 已部署。锚点 cf556eb）。上一版 v183（HMS 全码识别，锚点 8a25006）。
+当前最新：**v185b**（2026-12-18，分发链口径统一——candidateTrays 单一真源（v182 互斥+特种槽隔离），选机层 matching.js 两处接入+两用例全绿。全量 EXIT=0 已部署。上一版 v185（三实案连修批）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2534,3 +2534,13 @@
 - **测试隔离 mkdtemp 改造（19 文件）**：pid 命名 tmp 文件在 Windows 短命进程链 pid 回绕复用下跨进程碰撞（push 闸 receipt-gate-test 撞残留 auth store 报「用户名已存在」，非确定性挂），全改 `mkdtempSync` 目录级隔离；ops-test「存储损坏隔离」断言与 tmp 根扫描、reprint-lineage 嵌套模板等三处跟随适配。
 - 全量 82 套 EXIT=0（873 绿），已部署两轮（第一轮后补 cautious 修复），health=200，部署后 006 当轮放行开打（→H2D）。005 拒收链已自动取消无需手动抛弃。 fixtures/replay/_samples 4 份回放基准数据（v180 基准老化治理产物）随批收编。
 - 坑：Windows 短命进程链 pid 回绕复用会让 `<pid>` 命名的 tmp 文件跨进程撞——测试隔离一律 mkdtemp；v1 批量替换脚本把嵌套模板 `${path.extname(...)}` 尾巴当语义名抽出（回滚重跑 v2 修正）；本仓 push.js 测试闸与 npm test 同源清单，但 pid 撞名只在闸的长链里暴露。
+
+## v185b · 2026-12-18 · 分发链口径统一（candidateTrays 单一真源） · fix
+
+**曼波指令「分发链也要修啊，我以后还要交一个 step 单测试的」——v185 只修选机入口不够，分发链全路径审查修复。**
+
+- **事故第二形态**：单喷嘴机（X1C 类，nozzles<2）AMS 装 PLA、外挂装 TPU——按 v182 语义外挂在位时 AMS 槽被互斥。但选机层 amsCoversColors/findTray 两处各自过滤、口径分叉：选机 sees AMS PLA 槽选中，到映射层 buildAmsMapping v182 互斥后只剩外挂 TPU→材料不匹配拒收白忙一轮。
+- **candidateTrays 单一真源**（pure.js:193-201）：抽取候选料池统一过滤逻辑——①type 非空（v142 无料盘排除）②trayAllowed（materialExclude）③特种槽隔离（v124）④v182 单喷嘴外挂互斥。选机层（matching.js amsCoversColors/findTray）与映射层（pure.js buildAmsMapping）走同一池子，改口径只改一处。
+- **matching.js 两处接入**：require 加 candidateTrays；L177 amsCoversColors 改 `const trays = candidateTrays(printer, { exclude: trayOpts.exclude });`（删除内联特种隔离死代码）；L439 findTray 同款改池子。
+- **测试**：candidateTrays 真源语义冒烟（单喷嘴互斥/双喷嘴全池/特种隔离三场景）；special-slots-test 静态锚改验 matching 引用真源函数；dispatcher-test 新增两用例——v185b 005 第二形态（PETG 需求对 AMS PLA+外挂 TPU 单喷嘴机不选）+ 特种槽选机层不可见（v124 缺位补齐）。
+- 全量 82 套 EXIT=0，已部署（health=200）。git 改动 4 文件（pure.js/matching.js/dispatcher-test.js/special-slots-test.js）。

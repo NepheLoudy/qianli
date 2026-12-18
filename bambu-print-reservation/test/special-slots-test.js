@@ -115,7 +115,9 @@ check('静态锚：隔离三处接线（自动映射/多色判定/初审）+ 提
   // D 线拆分第三步（2026-12-05）：多色判定/选机隔离随选机域搬 dispatch/matching.js——
   // 隔离 require 锚随方法迁移改读新文件（内联 require 相对路径 +1 层）
   const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
-  assert.ok(mch.includes("require('../specialSlotsStore')"), '选机域必须接特种隔离（matching.js）');
+  // v185b 口径统一：选机域（amsCoversColors/findTray）候选池改走 pure.candidateTrays 单一
+  // 真源——隔离 require 随真源收编进 pure.js，本锚改验 matching.js 引用真源函数
+  assert.ok(mch.includes('candidateTrays('), '选机域必须走 candidateTrays 真源（隔离+互斥一并生效）');
   // D 线拆分（2026-12-05）：buildLocalTask/autoMapEntry 抽到 dispatch/pure.js——
   // prefTray 透传与自动映射隔离锚随函数搬家；dispatcher.js 保留多色判定接线
   const pure = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');

@@ -13,7 +13,7 @@ const config = require('../../config');
 const printerManager = require('../../printer/manager');
 const reservationStore = require('../reservationStore');
 const { isUnslicedFileName } = require('../../utils/fileTypes');
-const { brandForFileWithMeta, trayAllowed, trayPreferred, materialMatch, colorDistance, parseTaskColors } = require('./pure');
+const { brandForFileWithMeta, trayAllowed, trayPreferred, candidateTrays, materialMatch, colorDistance, parseTaskColors } = require('./pure');
 
 function installMatching(proto, helpers = {}) {
   const { announce, storeSafe, rgbToHex, notifyReviewersDm } = helpers;
@@ -170,10 +170,11 @@ function installMatching(proto, helpers = {}) {
    */
   proto.amsCoversColors = function (printer, colors, needMaterial, trayOpts = {}) {
     const m = String(needMaterial || '').trim().toUpperCase();
-    // v124 特种隔离：多色覆盖判定同样排除特种槽（显示料型是占位不可信）
-    let _special = [];
-    try { _special = require('../specialSlotsStore').get(printer.name); } catch { /* 无清单不隔离 */ }
-    const trays = (printer.ams || []).filter((t) => t.type && trayAllowed(t, trayOpts.exclude) && !_special.includes(t.slot));
+    // v185b（005 型第二形态）：候选料池统一走 pure.candidateTrays 单一真源——
+    // 特种槽隔离（v124）+ v182 单喷嘴外挂/AMS 互斥在此生效，与映射层 buildAmsMapping
+    // 看到同一个池子。此前本处内联特种隔离但无互斥、findTray 两者皆无：单喷嘴机
+    // AMS+外挂混装时选机层 sees 被互斥的 AMS 槽选中，映射层才拒收（白忙一轮）
+    const trays = candidateTrays(printer, { exclude: trayOpts.exclude });
     for (const level of ['exact', 'family']) {
       const used = new Set();
       let ok = true;
@@ -432,8 +433,10 @@ function installMatching(proto, helpers = {}) {
   };
 
   proto.findTray = function (printer, needMaterial, colorRgb, level, opts = {}) {
-    // 排除/优先（2026-10-05 材料反推）：exclude 槽直接不可见；需求为空时优先命 prefer 槽
-    const trays = (printer.ams || []).filter((t) => trayAllowed(t, opts.exclude));
+    // v185b：候选池统一走 candidateTrays 单一真源（特种槽隔离+单喷嘴外挂互斥与映射层
+    // 同口径）。此前只有 trayAllowed——特种槽/被互斥料道对选机层可见，选中后才在映射层
+    // 被拒（材料不匹配拒收白忙一轮，005 型第二形态）。需求为空时优先命 prefer 槽
+    const trays = candidateTrays(printer, { exclude: opts.exclude });
     if (!needMaterial) {
       if (Array.isArray(opts.prefer) && opts.prefer.length > 0) {
         const hit = trays.find((t) => t.type && trayPreferred(t, opts.prefer));
