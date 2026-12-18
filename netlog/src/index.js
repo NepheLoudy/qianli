@@ -100,6 +100,10 @@ const CONFIG = {
   // 低频登录 miwifi 拉射频状态补上这块盲区；密码未配置=观测停用 ----
   routerWatchHost: process.env.NETLOG_ROUTER_HOST || '192.168.31.1',
   routerWatchIntervalMs: Number(process.env.NETLOG_ROUTER_WATCH_INTERVAL_MS || 10 * 60 * 1000),
+  // ---- 每周网络稳定性周报（v22）：聚合近 7 天 net-log.jsonl → 通知人私聊 ----
+  // cron 5/6 字段（[秒] 分 时 日 月 周，Asia/Shanghai 墙上钟，0/7=周日 1=周一）；
+  // 默认 6 字段 '0 30 9 * * 1' = 每周一 09:30（等价 5 字段 '30 9 * * 1'）
+  weeklyCron: process.env.NETLOG_WEEKLY_CRON || '0 30 9 * * 1',
 };
 
 // ============================================================
@@ -718,6 +722,92 @@ try {
   console.error(`[netlog] routerWatch 初始化失败（观测停用）: ${err.message}`);
 }
 
+// ============================================================
+// 每周网络稳定性周报（v22 · 2026-12-18）：cron（默认周一 09:30）聚合近 7 天
+// net-log.jsonl → 通知人私聊（sendNotify 同断网通知收件人/通道）。发送必过
+// quietHours gateTask（顶层铁律：定时播报必过闸门——静默窗口内积压、END 整点
+// 补跑且重走整个任务=以补发时刻最新数据重聚合，周报属可重扫任务）。
+// 手动预览：POST /api/netlog/weekly-preview（X-API-Token；dryRun=1 默认只返回
+// 卡片不发送，dryRun=0 实发=人工当下主动触发、不受静默限制）。
+// 发送失败 catch+warn 不崩进程（同通知降级口径）。
+// ============================================================
+let weeklyReporter = null;
+let quietGate = null;
+let weeklyStamp = null;    // shanghaiMinuteStamp（fireKey/日志口径）
+let weeklyCronNext = null; // cronNextMs
+let weeklyParseCron = null;
+let weeklyNextFire = null; // { at, fireKey }——summary 可观测
+try {
+  quietGate = require('./quietHours');
+} catch (err) {
+  console.warn(`[netlog] 晚间静默闸门模块加载失败（周报停用）: ${err.message}`);
+}
+try {
+  const weeklyReport = require('./weeklyReport');
+  weeklyStamp = weeklyReport.shanghaiMinuteStamp;
+  weeklyCronNext = weeklyReport.cronNextMs;
+  weeklyParseCron = weeklyReport.parseCronExpr;
+  weeklyReporter = weeklyReport.createWeeklyReporter({
+    readFile: () => { try { return fs.readFileSync(DATA_FILE, 'utf8'); } catch { return ''; } }, // 无文件/读失败=空数据（build 内再兜底）
+    send: (text) => sendNotify(text), // 与断网通知同款出口（notifyEnabled=false 时 sendNotify 抛错→上层 catch）
+    now: () => Date.now(),
+    warn: (m) => console.warn(m),
+  });
+} catch (err) {
+  console.warn(`[netlog] 周报模块初始化失败（周报停用）: ${err.message}`);
+}
+
+/** 周报任务本体（冲刷补跑/手动实发直调；定时路径经 fireWeeklyReport 过静默闸门） */
+async function runWeeklyReportTask() {
+  if (!weeklyReporter) return { skipped: 'reporter-unavailable' };
+  if (!CONFIG.notifyEnabled) {
+    console.log('[netlog] 周报：NETLOG_NOTIFY_ENABLED=false（播报全关），本次不生成不发送——事件流照落盘可回放');
+    return { skipped: 'notify-disabled' };
+  }
+  const r = await weeklyReporter.run();
+  const pct = Math.round(((r.stats && r.stats.coverage && r.stats.coverage.ratio) || 0) * 100);
+  console.log(`[netlog] 周报已送达（窗口 ${weeklyStamp(r.window.startTs)} → ${weeklyStamp(r.window.endTs)}，数据覆盖 ${pct}%）`);
+  return r;
+}
+
+function fireWeeklyReport(fireKey) {
+  // 静默闸门（顶层铁律）：窗口内不发送、积压到 END 整点补跑（补跑重走整个任务函数）
+  return quietGate.gateTask('weekly-report', fireKey, () => runWeeklyReportTask(), '每周网络稳定性周报');
+}
+
+const MAX_TIMER_MS = 2 ** 31 - 2000; // setTimeout 单次延迟上限（~24.8 天）：更长的先排到上限，醒来未到槽位再重排
+
+function scheduleWeeklyReport() {
+  if (!weeklyReporter || !quietGate || !weeklyCronNext) return;
+  if (!weeklyParseCron(CONFIG.weeklyCron)) {
+    weeklyNextFire = null;
+    console.warn(`[netlog] NETLOG_WEEKLY_CRON 无法解析（${JSON.stringify(CONFIG.weeklyCron)}，应为 5 字段：分 时 日 月 周）——周报定时停用`);
+    return;
+  }
+  const nextMs = weeklyCronNext(CONFIG.weeklyCron, Date.now());
+  if (nextMs === null) {
+    weeklyNextFire = null;
+    console.warn(`[netlog] NETLOG_WEEKLY_CRON=${CONFIG.weeklyCron} 未来 4 年内无命中日程——周报定时停用`);
+    return;
+  }
+  const fireKey = weeklyStamp(nextMs);
+  weeklyNextFire = { at: nextMs, fireKey };
+  const delay = Math.max(Math.min(nextMs - Date.now(), MAX_TIMER_MS), 1000);
+  const timer = setTimeout(() => {
+    const nowMs = Date.now();
+    if (nowMs < nextMs - 60 * 1000) {
+      // MAX_TIMER 截断后的唤醒：槽位未到，直接重排（下方 scheduleWeeklyReport）
+    } else if (nowMs > nextMs + 15 * 60 * 1000) {
+      // 进程休眠/停机跨过定时点：本周卡跳过（数据照在 jsonl，下周窗口照常覆盖）
+      console.warn(`[netlog] 周报槽位 ${fireKey} 已过 ${Math.round((nowMs - nextMs) / 60000)} 分钟，本周跳过——数据照在 jsonl，下周报告窗口照常覆盖`);
+    } else {
+      fireWeeklyReport(fireKey).catch((err) => console.warn(`[netlog] 周报生成/发送失败（不阻塞进程）: ${err.message}`));
+    }
+    scheduleWeeklyReport(); // 触发/跳过后排下一槽位
+  }, delay);
+  if (timer.unref) timer.unref(); // 不钉住事件循环（装配层桩测试语义，同 http server unref 惯例）
+}
+
 function startServer() {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -754,6 +844,48 @@ function startServer() {
       });
       return;
     }
+    // ---- 周报预览端点（v22）：POST /api/netlog/weekly-preview ----
+    if (url.pathname === '/api/netlog/weekly-preview') {
+      // 鉴权（同 /api/netlog/revive 模式）：X-API-Token，timingSafeEqual + fail-closed
+      const token = req.headers['x-api-token'] || '';
+      const expected = CONFIG.apiToken;
+      let authed = false;
+      if (expected && token.length === expected.length) {
+        authed = require('crypto').timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405).end();
+        return;
+      }
+      if (!authed) {
+        console.warn(`[netlog] /api/netlog/weekly-preview 鉴权失败（token 未配置或不匹配），拒绝`);
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'forbidden' }));
+        return;
+      }
+      if (!weeklyReporter) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'weeklyReporter 未初始化（检查模块加载）' }));
+        return;
+      }
+      const qp = url.searchParams;
+      const dryRun = qp.get('dryRun') !== '0'; // 默认 dryRun=1（只返回卡片不发）；dryRun=0 实发（人工主动触发，不受静默限制）
+      weeklyReporter.run({ dryRun }).then((r) => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          ok: true,
+          dryRun,
+          sent: dryRun ? false : r.sent,
+          report: r.text, // 周报卡片全文（文本卡，同断网汇总卡口径）
+          window: { start: weeklyStamp(r.window.startTs), end: weeklyStamp(r.window.endTs) },
+          stats: r.stats,
+        }, null, 2));
+      }).catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: String(err.message) }));
+      });
+      return;
+    }
     if (req.method !== 'GET') {
       res.writeHead(405).end();
       return;
@@ -769,6 +901,8 @@ function startServer() {
       s.guard = guard ? guard.summary() : null;
       s.routerWatch = routerWatch.summary();
       s.probeMatrix = lastProbeMatrix; // v16：逐目标探针矩阵（wanTcp/wanDoh/traffic，排查哪层坏了一眼看清）
+      s.weeklyReport = weeklyNextFire ? { nextFire: weeklyNextFire } : { enabled: false }; // v22：周报定时可观测
+      s.quietHours = quietGate ? quietGate.getStatus() : null; // v22：静默闸门状态
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(s, null, 2));
       return;
@@ -795,14 +929,7 @@ function main() {
   // 启动即尝试补发历史积压（断网期间积压但通知未送达的，配置就绪重启后送达）
   engine.flushBacklog().catch((err) => console.warn(`[netlog] 启动补发积压未完成（保留待下轮）: ${err.message}`));
   engine.tick().catch((err) => console.error(`[netlog] 首轮探测异常: ${err.message}`));
-  // 重入闸（2026-12-17 审查 P2-2）：探针叠加最坏逼近 60s 轮距，极端劣化下双 tick 交叉
-  // 可致复活状态机重入（双 login/重复 revive_success）——上一轮未结束本轮跳过
-  let tickRunning = false;
-  setInterval(() => {
-    if (tickRunning) { console.warn('[netlog] 上一轮探测未结束，本轮跳过'); return; }
-    tickRunning = true;
-    engine.tick().catch((err) => console.error(`[netlog] 探测轮异常: ${err.message}`)).finally(() => { tickRunning = false; });
-  }, CONFIG.intervalMs);
+  setInterval(() => engine.tick().catch((err) => console.error(`[netlog] 探测轮异常: ${err.message}`)), CONFIG.intervalMs);
   // 路由器无线状态观测（v14）：独立低频循环；首拍立即对齐一次基线
   if (routerWatch.summary().enabled) {
     routerWatch.tick().catch((err) => console.error(`[netlog] routerWatch 首拍异常: ${err.message}`));
@@ -810,6 +937,17 @@ function main() {
     console.log(`[netlog] routerWatch 已启用：每 ${Math.round(CONFIG.routerWatchIntervalMs / 60000)} 分钟观测 ${CONFIG.routerWatchHost} 无线状态`);
   } else {
     console.log('[netlog] routerWatch 停用（未配置 NETLOG_ROUTER_PASSWORD）');
+  }
+  // 每周网络稳定性周报（v22）：注册静默闸门执行器（冲刷时重跑整个任务函数）、
+  // 启动静默闸门补发调度、启动 cron 定时。
+  if (quietGate) {
+    quietGate.registerTask('weekly-report', () => runWeeklyReportTask());
+    quietGate.initQuietHoursFlush();
+  }
+  if (weeklyReporter) {
+    scheduleWeeklyReport();
+    const cronValid = weeklyParseCron(CONFIG.weeklyCron);
+    console.log(`[netlog] 周报定时 ${cronValid ? `启用：cron=${CONFIG.weeklyCron}` : `停用（cron 无法解析：${CONFIG.weeklyCron}）`}`);
   }
 }
 

@@ -45,9 +45,27 @@
 
 ```
 curl localhost:3016/api/health          # GET {ok, lan, wan, egressIp, uptime}
-curl localhost:3016/api/netlog/summary  # GET 当前状态 + 最近 50 条事件 + guard 引擎状态（内网可达时人工查现场用）
+curl localhost:3016/api/netlog/summary  # GET 当前状态 + 最近 50 条事件 + guard 引擎状态 + probeMatrix + 周报/静默闸门状态（内网可达时人工查现场用）
 curl -X POST localhost:3016/api/netlog/revive -H "X-API-Token: ..."  # 管理端点：手动触发复活流程（v2）
+curl -X POST "localhost:3016/api/netlog/weekly-preview?dryRun=1" -H "X-API-Token: ..."  # 管理端点（v22）：周报预览——dryRun=1（默认）只聚合返回卡片文本不发送；dryRun=0 实发（人工当下主动触发，不受晚间静默限制）
 ```
+
+## 每周网络稳定性周报（v22 · 2026-12-18）
+
+每周一 09:30（`NETLOG_WEEKLY_CRON` 可覆盖，5/6 字段 cron，Asia/Shanghai，默认 `'0 30 9 * * 1'`，等价 5 字段 `'30 9 * * 1'`）聚合**近 7 天** net-log.jsonl 成一张周报卡，走**机器人私聊**（与断网通知同款收件人 `NETLOG_NOTIFY_OPEN_IDS` / 同款发送实现）。发送**必过晚间静默闸门**（顶层铁律）：02:00–09:00 窗口内不发送、积压到 09:00 整点补跑且**重走整个任务函数**（以补发时刻最新数据重聚合——「挤压要为挤压之后的事情负责」，周报属可重扫任务）。`NETLOG_NOTIFY_ENABLED=false` 时周报同样不生成不发送（v21 播报总开关口径），事件流照落盘可回放。
+
+周报内容：
+
+- **断网次数 / 累计断网 / 最长单次**：lan / wan / traffic 三维度分别计——断网区间在全量事件流上按 down→up 配对拼段后裁剪到窗口（跨周延续的断网只计窗口内部分、上周已了结的整段不重复计、进程中断重启的重记 down 自动并段）；截至周报时刻仍未恢复的段按窗口终点截断估算（「仍在断开」点名）；
+- **出口 IP**：`egress_ip_changed` 次数 + 最近出口 IP（窗口内查不到时兜底全量尾行）；
+- **eportal 复活**：触发（revive_start）/ 成功（revive_success）/ 成功率 / 账号池用尽（revive_exhausted）次数；
+- **其它事件**：wan_restricted / account_demoted / 断电重上线 / router_* 报警等观察清单的非零计数；
+- **当前状态**：最新一条状态行的三维度 + 出口；
+- **数据覆盖率**：心跳完整性粗估（行距中位数自校准 + 最大空洞双判据：行数比 ≥90% 且无 >30 分钟空洞=「数据完整」，否则标注「⚠ 数据不完整，断网统计可能偏低」；无数据标注「本周无数据，统计不可用」）。
+
+静默闸门实现 = 本仓 `src/quietHours.js`（五仓 quietHours 同族精简版：只做任务型积压，`quiet-backlog.json` 落数据目录项目外、重启不丢、启动过点即补冲刷、失败重试至多 3 次；`QUIET_HOURS_START/END/DISABLED/QUIET_BACKLOG_FILE` 同族键可配）。netlog 自身的一次性断网事件通知**不经**该闸门（通知通道与被监控网络同生死，即时失败入自身 backlog、恢复即冲是核心语义）；`dryRun=0` 手动实发=人工当下主动触发，不受静默限制。
+
+已知限制：进程在周一 09:30 停机/休眠跨过定时点（±15 分钟容忍窗），本周卡片跳过（warn 留痕）——数据照在 jsonl，下周报告的 7 天滚动窗口照常覆盖该时段，只有「卡」缺席、没有统计缺席。
 
 ## 配置（.env，见 .env.example）
 
@@ -75,7 +93,8 @@ pm2 名 `qianli-netlog`，`pm2 save` 后并入小电脑 `qianli-bots-autostart`�
 node scripts/stub-test-netlog.js       # 72 断言：防抖/恢复历时/积压补发/冲刷竞态回归/egress 变化/事件分级/复活自愈冲刷+DownSince清零/JSONL 结构/通知节流/wan 三态判定/main() 装配层（长停机启动不崩溃+boot_after_offline 走通）/v21 播报全关（报警不积压、补发跳过）
 node scripts/stub-test-routerwatch.js  # 33 断言：路由器无线观测（失联/恢复/射频异常/ax 翻转/DHCP 探测/设备数骤降的翻转触发与去重/停用/DISCOVER 报文结构/v17 固定探针 MAC 与超时）
 node scripts/stub-test-wanguard.js     # 57 断言：复活引擎（首选项优先/换号/慢速判定/exhausted 冷却/手动触发/基线/被抢持续垫底+跨轮避开/到期复位/全垫底不失能）
-# npm test = 三套合计 162 断言（push 闸门）
+node scripts/stub-test-weekly-report.js # 134 断言（v22）：cron 解析与下次命中（5/6 字段/Vixie 并/不可能日程）、聚合边界（零断网周/跨周窗口/心跳缺失降级/时长计算/进行中断网截断/重启并段）、出口 IP/复活/覆盖率、卡片渲染、factory IO 注入、quietHours 闸门（积压/去重/冲刷重跑/失败重试上限/启动过点即补冲刷）
+# npm test = 四套合计 296 断言（push 闸门）
 ```
 
 ## 已知限制

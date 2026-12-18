@@ -1546,6 +1546,6 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 - **A（pm v148，1886cd0）**：hw 列存量迁移——dkyj 列硬件人（groupMembership 同口径判定）一次性迁入 hwcontributers，20 行 5 人（备份 hub-data 可恢复/回读验证/dkyj 电控 57 行保留）；负载/挤压度直接命中 hw 列不再走 fallback 双轨。
 - **C（pm v148）**：DDL 卡项目行「· 立项 N 天」角标（≥14 天显示）——aging 入算可视化；priority 桩 +H8/H9（真实时钟口径修正）。
 - **B（dashboard，c20fda4）**：定制中心钉行映射可视化编辑页——registry kind=user-map 专用渲染（通用 action 表单 map 字符串化必 400 实测定罪）+index.html 编辑器（增删改行/组别下拉/前端校验/错误 toast）+README；工位 30 断言全绿（mock ssh2 起 3199 真服务 11+vm 假 DOM 19）；主线端到端复核：本地 dashboard → SSH 代理 → 部署目标 hub user-map 数据原样透传。
-- **D（netlog）**：每周网络稳定性周报——见下批补记（工位在途）。
+- **D（netlog v22，工位交付+主线收编）**：每周网络稳定性周报——src/weeklyReport.js 聚合近 7 天 jsonl（断网区间配对/跨周拼段/进行中截断/egress/revive 成功率/覆盖率降级），每周一 09:30 机器人私聊（NETLOG_WEEKLY_CRON 可覆），**gateTask 过静默闸门**（netlog 第六仓落地 quietHours.js 精简版）；管理端点 POST /api/netlog/weekly-preview（X-API-Token fail-closed，dryRun=1 默认只回卡片）；新桩 stub-test-weekly-report 134 断言，npm test 296 断言全绿；README/.env.example/registry 同步。注意：现网 NETLOG_NOTIFY_ENABLED=false（v21 断网播报全关）按总开关口径连周报一起静默，周报例外开关待曼波明示。
 - 观察点闭环：aging 09:40 首轮（扫描 27·更新 1·锁定 1·沿用 0）+hw 群 12:05 首播（电控逾期1紧急2/硬件紧急1，五群拆分正确）——拆群链路全绿。
 - 旁证：bambu 有并行会话在途改动（A5P 12-17 确认拍照三连拍实案修复），本批不夹带。
