@@ -2,9 +2,10 @@
  * 学习链路单测（建议待审池聚合/采纳转正 + 3mf 参数提取）
  * 用法：node test/learning-loop-test.js
  */
-process.env.PROCESS_RULES_FILE = require('os').tmpdir() + `/bambu-test-rules-${process.pid}.json`;
-process.env.RULE_SUGGESTIONS_FILE = require('os').tmpdir() + `/bambu-test-sug-${process.pid}.json`;
-process.env.AUTH_STORE_FILE = require('os').tmpdir() + `/bambu-test-auth-${process.pid}.json`;
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PROCESS_RULES_FILE = __testTmp + '/rules';
+process.env.RULE_SUGGESTIONS_FILE = __testTmp + '/sug';
+process.env.AUTH_STORE_FILE = __testTmp + '/auth';
 const assert = require('assert');
 const fs = require('fs');
 const AdmZip = require('adm-zip');

@@ -5,17 +5,18 @@
 const os = require('os');
 const path = require('path');
 // 环境隔离（照抄 receipt-gate-test 头部纪律）：落盘文件全部指到 tmp，阻断真机连接
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-cap-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-cap-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-cap-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-cap-qb-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-cap-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-cap-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-cap-sug-${process.pid}.json`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-cap-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-cap-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 阻断真机连接（manager require 即连生产——2026-10-16 二踩教训）
 process.env.PRINTER_HOSTS = '';
 process.env.PRINTER_ACCESS_CODES = '';

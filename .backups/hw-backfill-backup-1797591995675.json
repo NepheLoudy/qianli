@@ -1,0 +1,307 @@
+{
+  "backedUpAt": "2026-12-18T11:06:35.675Z",
+  "reason": "hw 列存量迁移（dkyj 硬件人拆写 hw 列，dkyj 保留不删）",
+  "rows": [
+    {
+      "recordId": "recvt8DGHaxwlx",
+      "name": "电气接口",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0016q_260e860d-fc96-43f0-93b9-fff0c2ef6fdg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "王义辰",
+          "id": "ou_289763b9e05899e76cd027103ce8b407",
+          "name": "王义辰"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "recvtMqDWdJnXF",
+      "name": "电磁发射预研",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0016q_260e860d-fc96-43f0-93b9-fff0c2ef6fdg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "王义辰",
+          "id": "ou_289763b9e05899e76cd027103ce8b407",
+          "name": "王义辰"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "recvtMHTQbQvQj",
+      "name": "制导镖体硬件",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "recvv6BBPtuTEI",
+      "name": "qq群推文（邀请函",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00156_641f783b-fa69-412f-9bb9-87888adf49fg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "杨杨文琦",
+          "id": "ou_440a1bba32f48650878cfa6b32c517f7",
+          "name": "杨杨文琦"
+        },
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "recvviSwpIJa7C",
+      "name": "（基建支持项目）",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0016q_260e860d-fc96-43f0-93b9-fff0c2ef6fdg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "王义辰",
+          "id": "ou_289763b9e05899e76cd027103ce8b407",
+          "name": "王义辰"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "recvvpZMrSGGax",
+      "name": "（基建支持项目）",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_bfe1d63d-f9f0-456c-baaf-dbd5f68c043g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "李妍",
+          "id": "ou_0a351b55f4dcbabd9172e1a8c5cc6700",
+          "name": "李妍"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28KWJICo9De",
+      "name": "飞镖硬件",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28KWNMUOLi7",
+      "name": "基地引导灯",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28KXBQz8Siz",
+      "name": "（基建支持项目）",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28MRvuOWcup",
+      "name": "硬件焊灯阵",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_bfe1d63d-f9f0-456c-baaf-dbd5f68c043g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "李妍",
+          "id": "ou_0a351b55f4dcbabd9172e1a8c5cc6700",
+          "name": "李妍"
+        },
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00138_5a07d67f-9f68-44c3-889c-5067f7bd38fg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "吴子建",
+          "id": "ou_8bb687179f09ad445735230d5d4e9420",
+          "name": "吴子建"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28MyVu8eOn1",
+      "name": "超电通讯测试",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_0014s_7386ccdc-166c-4b81-84ae-92755e432b7g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "莫雨衡",
+          "id": "ou_b4ad684afa06c5ae10132db77775e645",
+          "name": "莫雨衡"
+        },
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28VvIl2FkCe",
+      "name": "openmv 三块板硬件出图",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28W1T7BiGBa",
+      "name": "灯板",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28XWixBqJwX",
+      "name": "（工程支持项目）",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0016q_260e860d-fc96-43f0-93b9-fff0c2ef6fdg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "王义辰",
+          "id": "ou_289763b9e05899e76cd027103ce8b407",
+          "name": "王义辰"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28hYjlIYBm0",
+      "name": "大符",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_bfe1d63d-f9f0-456c-baaf-dbd5f68c043g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "李妍",
+          "id": "ou_0a351b55f4dcbabd9172e1a8c5cc6700",
+          "name": "李妍"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28jSMRbccyZ",
+      "name": "底盘接线",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0016q_260e860d-fc96-43f0-93b9-fff0c2ef6fdg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "王义辰",
+          "id": "ou_289763b9e05899e76cd027103ce8b407",
+          "name": "王义辰"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28kGvicUspV",
+      "name": "（哨兵支持项目）",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28kgP4XVKhc",
+      "name": "云台+大yaw接线",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28mCic24I3D",
+      "name": "臂",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00s3_8f5e88fb-e39f-4b88-a550-e5f84e4b458g~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈奕天",
+          "id": "ou_7b2c1d98ad923c8dd13f7ab231a90deb",
+          "name": "陈奕天"
+        }
+      ],
+      "hwBefore": []
+    },
+    {
+      "recordId": "reczz28mCizCbcsq",
+      "name": "其余部分接线",
+      "dkyjBefore": [
+        {
+          "avatar_url": "https://s3-imfile.feishucdn.com/static-resource/v1/v3_0015g_95fae1b2-252a-48bc-86bd-6cd5793dafcg~?image_size=72x72&cut_type=default-face&quality=&format=jpeg&sticker_format=.webp",
+          "email": "",
+          "en_name": "陈方硕",
+          "id": "ou_6c146ad7315144cac5ac56723257e056",
+          "name": "陈方硕"
+        }
+      ],
+      "hwBefore": []
+    }
+  ]
+}

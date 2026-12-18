@@ -4,17 +4,18 @@
 // ③失败/中断同样置闸 ④选机层排除外部占用机 ⑤假 FAILED 空转探测（H2D 11-22 实案）
 const os = require('os');
 const path = require('path');
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ext-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-ext-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-ext-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-ext-qb-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ext-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-ext-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-ext-sug-${process.pid}.json`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-ext-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-ext-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 阻断真机连接（2026-10-16 二踩教训：manager require 即连生产）
 process.env.PRINTER_HOSTS = '';
 process.env.PRINTER_ACCESS_CODES = '';
@@ -35,7 +36,7 @@ async function main() {
   const manager = require('../src/printer/manager');
 
   // 测试桩：快照/视觉模块替换（避免 ffmpeg 真连）；基准照路径真实文件
-  const confirmFile = path.join(os.tmpdir(), `bambu-test-ext-base-${process.pid}.jpg`);
+  const confirmFile = path.join(__testTmp, 'base');
   fs.writeFileSync(confirmFile, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
   const snapCache = require.resolve('../src/services/cameraSnapshots');
   require(snapCache);

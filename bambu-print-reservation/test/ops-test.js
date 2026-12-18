@@ -4,7 +4,8 @@
  */
 const os = require('os');
 const path = require('path');
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ops-res-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
 // 阻断真机连接（2026-10-16）：manager 是模块级单例、require 即 init() 连打印机——
 // 不置空这里，测试进程会真连生产三机（Bambu 同 clientId 互踢，会扰动线上连接）
 process.env.PRINTER_HOSTS = '';
@@ -12,17 +13,17 @@ process.env.PRINTER_ACCESS_CODES = 'test1,test2';
 process.env.PRINTER_SERIALS = 'TESTSERIAL1,TESTSERIAL2';
 process.env.PRINTER_NAMES = '联调拓竹机,联调闪铸机';
 process.env.PRINTER_MODELS = 'X1C,AD5M Pro';
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-ops-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-ops-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-ops-qb-${process.pid}.json`);
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ops-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-ops-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-ops-sug-${process.pid}.json`);
-process.env.BACKUP_DIR = path.join(os.tmpdir(), `bambu-test-ops-backup-${process.pid}`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-ops-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-ops-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug');
+process.env.BACKUP_DIR = path.join(__testTmp, 'backup');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 
 const assert = require('assert');
 // getApiStates 防御层（2026-10-29）：多 case 并行挂起时，残缺 mock client（自愈 case 等
@@ -93,7 +94,9 @@ check('存储损坏隔离:坏文件改名留档,不再静默覆盖', () => {
   fs.writeFileSync(process.env.RESERVATIONS_STORE_FILE, '{corrupt json!');
   const records = store.list();
   assert.equal(records.length, 0, '损坏按空启动');
-  const quarantined = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('bambu-test-ops-res-') && f.includes('.corrupt-'));
+  // v185：隔离件=<STORE_FILE>.corrupt-<stamp>，扫描跟随 env 路径所在目录（mkdtemp 隔离后不再扫系统 tmp 根）
+  const quarantined = fs.readdirSync(path.dirname(process.env.RESERVATIONS_STORE_FILE))
+    .filter((f) => f.startsWith(path.basename(process.env.RESERVATIONS_STORE_FILE)) && f.includes('.corrupt-'));
   assert.equal(quarantined.length, 1, '应留下 .corrupt- 隔离件供人工抢救');
 });
 
@@ -339,7 +342,7 @@ check('createSampleFromReservation:预约单→训练样本(3mf 内嵌参数/源
   zip.addFile('Metadata/plate_1.gcode', Buffer.from('; total layer number: 50\n; max_z_height: 10.0\nG1 X0 Y0 Z0.2\nG1 X20 Y15 E1\nG1 X0 Y0\n'));
   // 专家摆向弱标签：3mf 对象矩阵（绕 Z 90°）——2026-10-19 学习回路
   zip.addFile('Metadata/model_settings.config', Buffer.from('<config><object id="1"><metadata key="matrix" value="0 -1 0 0 1 0 0 0 0 0 1 0 0 0 0 1"/></object></config>'));
-  const f = path.join(os.tmpdir(), `bambu-test-sample-${process.pid}.3mf`);
+  const f = path.join(__testTmp, 'sample');
   fs.writeFileSync(f, zip.toBuffer());
   const record = {
     id: 'R20261016-999', fileName: 'test_part.3mf', filePath: f,
@@ -493,12 +496,8 @@ check('manager.js 无错误相对路径 require(./dispatcher)（v59/v114 静默�
 
 // ---------- 收尾 ----------
 Promise.all(pending).then(() => {
-  for (const f of fs.readdirSync(os.tmpdir())) {
-    if (f.startsWith('bambu-test-ops-')) {
-      try { fs.unlinkSync(path.join(os.tmpdir(), f)); } catch { /* 目录跳过 */ }
-    }
-  }
-  try { fs.rmSync(path.join(os.tmpdir(), `bambu-test-ops-backup-${process.pid}`), { recursive: true }); } catch { /* 无则跳过 */ }
+  // v185：测试文件全在 mkdtemp 专属目录，收尾整目录清掉（不再扫系统 tmp 根删旧前缀残留）
+  try { fs.rmSync(__testTmp, { recursive: true, force: true }); } catch { /* 无则跳过 */ }
   processRules.resetRules();
   console.log(failures === 0 ? `\n全部通过（${passed} 项）` : `\n${failures} 项失败`);
   process.exit(failures === 0 ? 0 : 1);

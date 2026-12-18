@@ -18,11 +18,12 @@ const end = (shHour + 2) % 24;
 process.env.QUIET_HOURS_START = String(start);
 process.env.QUIET_HOURS_END = String(end === start ? (start + 1) % 24 : end);
 process.env.QUIET_HOURS_DISABLED = '';
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-dm-quiet-${process.pid}.json`);
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-dm-quiet-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-dm-quiet-up-${process.pid}`);
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-dm-quiet-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-dm-quiet-rules-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'quiet');
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
 process.env.BOT_WEBHOOK_URL = '';
 
 // stub 发送层：require feishu/bot 前 require.cache 预置假模块——不真连飞书

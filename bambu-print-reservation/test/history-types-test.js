@@ -5,17 +5,18 @@
 // ⑦ getQueueSnapshot 持闸单含 holdAt（E-4 等待时长透出）
 const os = require('os');
 const path = require('path');
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ht-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-ht-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-ht-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-ht-qb-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-ht-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-ht-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-ht-sug-${process.pid}.json`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-ht-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-ht-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 阻断真机连接（2026-10-16 二踩教训：manager require 即连生产）
 process.env.PRINTER_HOSTS = '';
 process.env.PRINTER_ACCESS_CODES = '';

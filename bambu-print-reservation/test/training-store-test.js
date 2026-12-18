@@ -2,8 +2,9 @@
  * 训练集样本库单测（纯逻辑；存储指向 tmp 防污染）
  * 用法：node test/training-store-test.js
  */
-process.env.TRAINING_SAMPLES_FILE = require('os').tmpdir() + `/bambu-test-train-${process.pid}.json`;
-process.env.TRAINING_FILES_DIR = require('os').tmpdir() + `/bambu-test-train-files-${process.pid}`;
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.TRAINING_SAMPLES_FILE = __testTmp + '/train';
+process.env.TRAINING_FILES_DIR = __testTmp + '/files';
 // 开工清档（2026-10-16）：pid 命名的隔离文件会被 Windows **PID 复用**撞上——旧运行的样本
 // 残留叠进本次（曾出现重复样本号 T..-003×2、计数断言 6!=3 的假失败）——启动即删保证真隔离
 require('fs').rmSync(process.env.TRAINING_SAMPLES_FILE, { force: true });

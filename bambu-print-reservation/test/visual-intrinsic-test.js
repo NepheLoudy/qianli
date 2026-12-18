@@ -10,7 +10,8 @@
  */
 
 process.env.PRINTER_HOSTS = ''; // 冒烟纪律：置空防真连生产打印机
-process.env.PRINTER_SNAPSHOTS_DIR = require('path').join(require('os').tmpdir(), `bambu-test-intrinsic-snap-${process.pid}`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PRINTER_SNAPSHOTS_DIR = require('path').join(__testTmp, 'snap');
 
 const assert = require('assert');
 const fs = require('fs');
@@ -122,7 +123,7 @@ t('暗大件合成帧 → 绝不判空（empty!==true：判有件或灰区均 fa
       out.bitmap.data[i] = 30; out.bitmap.data[i + 1] = 30; out.bitmap.data[i + 2] = 30;
     }
   }
-  const tmp = path.join(require('os').tmpdir(), `v172a-gray-${process.pid}.jpg`);
+  const tmp = path.join(__testTmp, 'v172a-gray.jpg');
   await out.quality(90).writeAsync(tmp);
   const r = await vi.analyzeBedIntrinsic(tmp);
   assert.notStrictEqual(r.empty, true, `暗大件帧判空（放行事故）：${r.note}）`);
@@ -139,7 +140,7 @@ t('噪点帧（±12 随机噪声）→ empty:true 且 cautious（亮侧主判下
     const n = Math.round((rnd() - 0.5) * 24);
     for (let c = 0; c < 3; c++) this.bitmap.data[idx + c] = Math.max(0, Math.min(255, this.bitmap.data[idx + c] + n));
   });
-  const tmp = path.join(require('os').tmpdir(), `v172a-noise-${process.pid}.jpg`);
+  const tmp = path.join(__testTmp, 'v172a-noise.jpg');
   await out.writeAsync(tmp);
   const r = await vi.analyzeBedIntrinsic(tmp);
   assert.strictEqual(r.empty, true, `噪点帧应判空（亮侧无离群=板面干净），实际 ${JSON.stringify(r.empty)}（${r.note}）`);
@@ -157,7 +158,7 @@ t('曝光不变性：空板帧亮度 ±40 平移判定不变（相对化设计�
     out.scan(0, 0, W, H, function (x, y, idx) {
       for (let c = 0; c < 3; c++) this.bitmap.data[idx + c] = Math.max(0, Math.min(255, this.bitmap.data[idx + c] + shift));
     });
-    const tmp = path.join(require('os').tmpdir(), `v172-shift-${shift}-${process.pid}.jpg`);
+    const tmp = path.join(__testTmp, `v172-shift-${shift}.jpg`);
     await out.writeAsync(tmp);
     const r = await vi.analyzeBedIntrinsic(tmp);
     assert.strictEqual(r.empty, true, `亮度 ${shift > 0 ? '+' : ''}${shift} 空板帧判定漂移：${JSON.stringify(r.empty)}（${r.note}）`);
@@ -190,7 +191,7 @@ t('V2 融合：灰区帧落回既有基准差分链（skipIntrinsic 对照 + 残
 
 t('V2 融合：本征异常不阻塞——损坏文件落回既有链（fail-open 到差分链，最终 fail-closed 转人工）', async () => {
   const ve = require('../src/services/visualEvidence');
-  const bad = path.join(require('os').tmpdir(), `v172-bad-${process.pid}.jpg`);
+  const bad = path.join(__testTmp, 'v172-bad.jpg');
   fs.writeFileSync(bad, 'not-a-jpeg');
   const r = await ve.analyzeBedPlate(null, bad).catch(() => ({ empty: 'THROW' }));
   // 无基准 + 特征提取失败 = 转人工语义（empty null 或抛错由调用方 catch）——绝不误放行
@@ -208,15 +209,19 @@ t('返回形状契约：字段齐（empty/features/note/cautious/lowBed/confiden
   assert.ok(typeof r.features.hotE20 === 'number' && typeof r.features.hotM === 'number', 'features 三通道数值缺失');
 });
 
-t('acceptance.js v172a 收口锚（本征帧二连判据在位）', () => {
-  // v176 二拆：读源=acceptance+visual-chain 拼接（intrinsicEmptyC/GrayEmpty 在 acceptance，_baselineCandidate 迁 visual-chain）
+t('acceptance.js v172a/v185 收口锚（本征帧二连判据在位+两链同口径）', () => {
+  // v176 二拆：读源=acceptance+visual-chain 拼接（intrinsicEmptyC/GrayEmpty E20 容差在 acceptance，_baselineCandidate 迁 visual-chain）
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8')
     + fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'visual-chain.js'), 'utf8');
   // v172a（R20261209-002 cautious 45 轮实案）：本征帧无 dEdge → stableEmptyC 恒 false
-  // → 二连永不收口。acceptance 侧补本征帧稳定空侧判据（hotM=0 且 hotE20=0）。
+  // → 二连永不收口。acceptance 侧补本征帧稳定空侧判据（hotM=0 且 E20 小）。
   // 语义锚：两处消费链（cautious 链 stableEmptyC + 灰区链 stableEmpty）都有本征分支。
   assert.ok(src.includes('intrinsicEmptyC'), 'cautious 链应有本征帧稳定空侧判据');
   assert.ok(src.includes('intrinsicGrayEmpty'), '灰区链应有本征帧稳定空侧判据');
+  // v185（R20261218-006 cautious 10+ 轮死循环实案）：两链收口必须同口径 E20≤2——
+  // v172a 严格零（hotE20===0）按当时 A5P 实案定的，机位/光照变化后判据老化死循环
+  assert.ok(/intrinsicEmptyC[\s\S]{0,200}?hotE20 <= 2/.test(src), 'cautious 链本征收口 E20 容差 ≤2（与灰区链同口径）');
+  assert.ok(/intrinsicGrayEmpty[\s\S]{0,200}?hotE20 <= 2/.test(src), '灰区链本征收口 E20 容差 ≤2（既有口径回归）');
   assert.ok(src.includes('_baselineCandidate'), 'acceptance.js 前序 v171 段落应原样');
 });
 

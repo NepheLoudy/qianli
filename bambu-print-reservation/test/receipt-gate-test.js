@@ -2,17 +2,18 @@
 // completeTask 置闸 → 该机被匹配层排除 → acknowledgeReceipt 清闸恢复 + 单据落回执
 const os = require('os');
 const path = require('path');
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-rg-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-rg-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-rg-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-rg-qb-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(path.join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res.json');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds.json');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb.json');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-rg-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-rg-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-rg-sug-${process.pid}.json`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-rg-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-rg-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth.json');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules.json');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug.json');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train.json');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 阻断真机连接（2026-10-16 二踩教训：manager require 即连生产）
 process.env.PRINTER_HOSTS = '';
 process.env.PRINTER_ACCESS_CODES = '';
@@ -74,7 +75,7 @@ async function main() {
   const veCache = require.resolve('../src/services/visualEvidence');
   require(veCache);
   require.cache[veCache].exports = visualImpl;
-  const confirmFile = path.join(os.tmpdir(), `bambu-test-rg-confirm-${process.pid}.jpg`);
+  const confirmFile = path.join(__testTmp, 'confirm.jpg');
   fs.writeFileSync(confirmFile, Buffer.from([0xff, 0xd8, 0xff, 0xe0])); // 真文件：自校准要 readFileSync
 
   checks.push(['确认两段化：拍照失败 fail-closed——闸保持 + visualPending（v130 重建锚）', async () => {
@@ -88,6 +89,50 @@ async function main() {
     assert.ok(dispatcher.visualPending.has('R-RT-1'), 'visualPending 有待核条目');
     assert.ok(String(snapCalls[snapCalls.length - 1]).startsWith('confirm-R-RT-1'), '确认时拍了当前照（tag 前缀匹配——v139 带时间戳后缀）');
     // 清理待核态进入下一条
+    dispatcher.visualPending.delete('R-RT-1');
+  }]);
+
+  checks.push(['v185 批①：首拍失败→秒级重试第二拍成功→即时放行（不进 30min sweep 队列）', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    visualImpl.hasBaseline = () => true;
+    visualImpl.analyzeBedPlate = async () => ({ empty: true, cautious: false, note: '板空（v185 重试成功即判）' });
+    let callCount = 0;
+    require.cache[snapCache].exports.snapshot = async (printer, tag) => {
+      callCount++;
+      snapCalls.push(tag);
+      return callCount === 1
+        ? { ok: false, error: '模拟闪铸 8080 间歇失败' }
+        : { ok: true, path: confirmFile }; // 第二拍成功（A5P 12-17 实案形态）
+    };
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(callCount, 2, '重试后第二拍命中（拍 2 次）');
+    assert.strictEqual(ack.visualPending, false, '重试成功后即时放行（不进 visualPending）');
+    assert.strictEqual(ack.queueResumed, true, '板空即时放行，队列继续');
+    assert.strictEqual(dispatcher.receiptHold.get('p1'), undefined, '闸已摘');
+    assert.ok(!dispatcher.visualPending.has('R-RT-1'), 'visualPending 无残留条目');
+    assert.ok(String(snapCalls[snapCalls.length - 1]).startsWith('confirm-R-RT-1'), '重拍 tag 前缀正确');
+    delete visualImpl.analyzeBedPlate;
+    // 恢复默认桩
+    require.cache[snapCache].exports.snapshot = async (printer, tag) => { snapCalls.push(tag); return snapResult; };
+    dispatcher.visualPending.delete('R-RT-1');
+  }]);
+
+  checks.push(['v185 批①：3 连拍全失败→仍 fail-closed 进 visualPending（sweep 30min 兜底链保留）', async () => {
+    dispatcher.receiptHold.set('p1', 'R-RT-1');
+    const localFails = [];
+    require.cache[snapCache].exports.snapshot = async (printer, tag) => {
+      localFails.push(tag);
+      return { ok: false, error: `持续失败 ${localFails.length}` };
+    };
+    const t0 = Date.now();
+    const ack = await dispatcher.acknowledgeReceipt('R-RT-1');
+    assert.strictEqual(localFails.length, 3, '共拍 3 次（首拍+重试 2 次）');
+    assert.ok(Date.now() - t0 >= 3500, '两次重试间隔 ≥2s×2（秒级重试节奏）');
+    assert.strictEqual(ack.visualPending, true, '3 连败仍 fail-closed 进待核');
+    assert.ok(dispatcher.visualPending.has('R-RT-1'), 'visualPending 有待核条目');
+    assert.strictEqual(dispatcher.receiptHold.get('p1'), 'R-RT-1', '闸保持');
+    // 恢复默认桩
+    require.cache[snapCache].exports.snapshot = async (printer, tag) => { snapCalls.push(tag); return snapResult; };
     dispatcher.visualPending.delete('R-RT-1');
   }]);
 

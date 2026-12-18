@@ -8,10 +8,11 @@
  */
 const os = require('os');
 const path = require('path');
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-reprint-rules-${process.pid}.json`);
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-reprint-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-reprint-up-${process.pid}`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-reprint-quiet-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'quiet');
 process.env.QUIET_HOURS_DISABLED = '1';
 
 const assert = require('assert');
@@ -62,7 +63,7 @@ function submit(overrides = {}) {
 
 /** 造一条已完成源单（带真实临时源文件，复刻要复制它） */
 function completedSource(fileName, selection = {}) {
-  const srcFile = path.join(os.tmpdir(), `bambu-lineage-src-${process.pid}-${Math.random().toString(36).slice(2, 8)}${path.extname(fileName)}`);
+  const srcFile = path.join(__testTmp, `lineage-src-${Date.now()}-${Math.round(Math.random() * 1e6)}${path.extname(fileName)}`);
   fs.writeFileSync(srcFile, 'fake-content');
   const rec = submit({ fileName, filePath: srcFile, selection });
   for (const s of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, s, 't');
@@ -73,7 +74,7 @@ function completedSource(fileName, selection = {}) {
 
 check('reprint 服务层:非终态单直调被拒（REPRINT_ALLOWED_STATUSES 不再只在路由层）', async () => {
   // 造一份带真实源文件的非终态单（打印中）——fileCleaned 闸不先触发，专测状态门槛
-  const srcFile = path.join(os.tmpdir(), `bambu-lineage-live-${process.pid}.3mf`);
+  const srcFile = path.join(__testTmp, 'live');
   fs.writeFileSync(srcFile, 'fake-content');
   const live = submit({ fileName: 'live.3mf', filePath: srcFile });
   for (const s of ['已通过', '排队中', '打印中']) store.updateStatus(live.id, s, 't');
@@ -176,7 +177,7 @@ check('reprint 血缘:分字段隔离——源单自身不带 sourceRecordId', a
 });
 
 check('reprint 血缘:v170g 特种槽位随复刻携带（prefTray/prefTrays 不丢——曼波实案 011→007-001 AMS 0 特种指定丢失被普通槽打）', async () => {
-  const srcFile = path.join(os.tmpdir(), `bambu-lineage-special-${process.pid}.3mf`);
+  const srcFile = path.join(__testTmp, 'special');
   fs.writeFileSync(srcFile, 'fake-content');
   const rec = submit({
     fileName: 'special.3mf',

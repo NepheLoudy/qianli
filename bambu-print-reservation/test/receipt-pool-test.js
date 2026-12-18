@@ -20,8 +20,11 @@ const { chooseMachineForSliced } = require('../src/services/machineLearning');
 let pass = 0;
 let failures = 0;
 let __chain = Promise.resolve(); // v126：async 断言串行执行（保持输出顺序）
+// v185 修复（批① 2s 重试间隔暴露）：旧实现 const r = fn() 把 async fn 同步启动一次，
+// run() 里再 await fn() 第二次——同一用例两条并发执行流交错，B 流 r2 直摘清闸后
+// A 流断言闸保持必炸（快速桩时代两流恰好都走幂等路径被掩盖）。统一只跑一次。
 function check(name, fn) {
-  const run = async () => {
+  __chain = __chain.then(async () => {
     try {
       await fn();
       pass++;
@@ -30,10 +33,7 @@ function check(name, fn) {
       failures++;
       console.error(`✗ ${name} — ${err.message}`);
     }
-  };
-  const r = fn();
-  if (r && typeof r.then === 'function') { __chain = __chain.then(() => run()); return __chain; } // v126：async 断言串行
-  __chain = __chain.then(() => run());
+  });
   return __chain;
 }
 

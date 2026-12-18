@@ -6,14 +6,15 @@
  */
 const os = require('os');
 const path = require('path');
-process.env.PROCESS_RULES_FILE = require('os').tmpdir() + `/bambu-test-rules-${process.pid}.json`;
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-dispatch-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-quiet-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PROCESS_RULES_FILE = __testTmp + '/rules';
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'dispatch');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'quiet');
 process.env.QUIET_HOURS_DISABLED = '1';
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-lr-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-lr-trainfiles-${process.pid}`);
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 集成用例不得向真实群 webhook 播报（.env 里是真实群机器人，曾触发 9499 限流）；
 // 空字符串已存在 → dotenv 不覆盖 → bot.sendMessage 空值守卫跳过发送
 process.env.BOT_WEBHOOK_URL = '';
@@ -260,7 +261,7 @@ check('聊天 /print-list 发起人显示 displayName（字符串形态兼容）
 
 check('cleanupExpiredUploads：终态超期源文件清理，记录保留并标记', async () => {
   const path1 = require('path');
-  const tmpFile = path1.join(os.tmpdir(), `bambu-cleanup-${process.pid}.stl`);
+  const tmpFile = path.join(__testTmp, 'cleanup');
   fs.writeFileSync(tmpFile, 'x');
   const rec = submit({ filePath: tmpFile });
   store.updateStatus(rec.id, '已通过', 't');
@@ -426,7 +427,7 @@ check('estMinutes 随单入档并透传 buildLocalTask 与队列快照(ETA 数�
 });
 
 check('复刻:已完成单复制文件重提新单(新单号/新审批流/overrides 覆盖)', async () => {
-  const srcFile = path.join(os.tmpdir(), `bambu-reprint-src-${process.pid}.3mf`);
+  const srcFile = path.join(__testTmp, 'src');
   fs.writeFileSync(srcFile, 'fake-3mf-content');
   const rec = submit({ fileName: 'origin.3mf', filePath: srcFile, color: '黑色' });
   for (const s of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, s, 't');
@@ -451,7 +452,7 @@ check('复刻:已完成单复制文件重提新单(新单号/新审批流/overri
 });
 
 check('复刻:需求链路单按当前规则库重新定档', async () => {
-  const srcFile = path.join(os.tmpdir(), `bambu-reprint-stl-${process.pid}.stl`);
+  const srcFile = path.join(__testTmp, 'stl');
   fs.writeFileSync(srcFile, 'fake-stl');
   const rec = submit({ fileName: 'model.stl', filePath: srcFile }, { load_magnitude: 'heavy' });
   for (const s of ['已通过', '排队中', '打印中', '已完成']) store.updateStatus(rec.id, s, 't');

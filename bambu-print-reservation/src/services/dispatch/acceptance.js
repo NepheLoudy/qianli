@@ -93,6 +93,16 @@ function installAcceptance(proto, helpers = {}) {
     let snap = null;
     try {
       snap = await this._snapWithLight(printerId, printerName, `confirm-${recordId}`);
+      // v185 批①（A5P 12-17 实案：确认时一拍失败→visualPending 干等 30min sweep——
+      // 人已到场点了确认却卡半小时）：确认时刻的拍照秒级重试 3 连拍（间隔 2s），闪铸
+      // 8080 间歇抽风一拍就中的场景当场自愈；仍全败才进 visualPending 走 sweep 链
+      for (let attempt = 2; attempt <= 3 && !snap.ok; attempt++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        console.warn(`[分发] 确认拍照失败重试 ${attempt}/3（${snap.error}）`);
+        try {
+          snap = await this._snapWithLight(printerId, printerName, `confirm-${recordId}-r${attempt}`);
+        } catch (err) { snap = { ok: false, error: err.message }; }
+      }
     } catch (err) { snap = { ok: false, error: err.message }; }
     const ve = require('../visualEvidence');
     if (snap.ok) {
@@ -564,11 +574,15 @@ function installAcceptance(proto, helpers = {}) {
         // 负向 edge 是光照软化（C5P 三轮 -3.1~-3.3 实案），不是「有件」信号。
         // 空=emptyOk 已过（dEdge ≤ empEdge 上界），只要不越 occupied 线即为稳定空侧。
         // v172a：本征帧无 dEdge（features 是 hotM/hotE20 块计数）——本征判空的
-        // 稳定空侧判据=亮块与强梯度块双零（比差分 dEdge 更强的空侧证据，残痕帧
-        // E15=0/E20=0/亮块=0 实锤）——否则 stableEmptyC 恒 false，二连永不收口
-        // （R20261209-002 cautious 42 轮实案）。
+        // 稳定空侧判据=亮块零+强梯度块零（比差分 dEdge 更强的空侧证据）——否则
+        // stableEmptyC 恒 false，二连永不收口（R20261209-002 cautious 42 轮实案）。
+        // v185（R20261218-006 cautious 10+ 轮死循环实案）：hotE20===0 严格零是按
+        // 当时 A5P 实案 E20=0 定的——机位/光照变化后 A5P 空板帧 E20 稳定在 2（本征层
+        // 判空阈值 E20≤2 本来就合法），判据老化致二连永不收口。放宽到 ≤2，与灰区链
+        // intrinsicGrayEmpty（hotM=0 且 hotE20≤2）完全同口径——真有件帧 E20≥8，仍有
+        // 6 倍安全边距，不构成漏放行风险。
         const intrinsicEmptyC = verdict.features && verdict.features.hotM != null
-          && verdict.features.hotM === 0 && verdict.features.hotE20 === 0;
+          && verdict.features.hotM === 0 && verdict.features.hotE20 <= 2;
         const stableEmptyC = intrinsicEmptyC || (dEdgeC != null && dEdgeC < 5);
         if (st.grayStreak >= 2 && stableEmptyC) {
           if (this.receiptHold.get(pid) !== rid0) {

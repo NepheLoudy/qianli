@@ -861,6 +861,16 @@ class Dispatcher {
     if (this.known.has(task.recordId)) return false;
     if (this.queue.some((t) => t.recordId === task.recordId)) return false;
 
+    // v185（R20261218-005 J5.step 实案）：CAD 直投单（STEP/STL 等必走自动切片）材料留空时，
+    // 切片层 normalizeMaterial 会默认按 PLA 档切，而选机层把空材料当「任意」放行——
+    // 时序分叉导致选中无 PLA 槽的机器后在映射层拒收取消（005 被选中仅装 TPU 外挂盘的 A1mini）。
+    // 入池即定档 PLA，与切片默认档同一真源，选机/映射/切片三处口径一致；
+    // 3mf 直通件的留空是材料反推合法语义（exclude/prefer 标签选料），不动。
+    if (isUnslicedFileName(task.fileName || '') && !String(task.materialType || '').trim()) {
+      task.materialType = 'PLA';
+      console.log(`[分发] ${task.applicationNo || task.recordId} CAD 直投单材料留空，按切片默认档 PLA 选机`);
+    }
+
     this.known.add(task.recordId);
     this.queue.push(task);
     const position = this.queue.length - 1;

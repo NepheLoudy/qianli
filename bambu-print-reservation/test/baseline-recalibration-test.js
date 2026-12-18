@@ -10,17 +10,18 @@
 
 const os = require('os');
 const path = require('path');
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-bl-res-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-bl-up-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-bl-ds-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-bl-qb-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'up');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'ds');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'qb');
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
-process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `bambu-test-bl-auth-${process.pid}.json`);
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-bl-rules-${process.pid}.json`);
-process.env.RULE_SUGGESTIONS_FILE = path.join(os.tmpdir(), `bambu-test-bl-sug-${process.pid}.json`);
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-bl-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-bl-trainfiles-${process.pid}`);
+process.env.AUTH_STORE_FILE = path.join(__testTmp, 'auth');
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'rules');
+process.env.RULE_SUGGESTIONS_FILE = path.join(__testTmp, 'sug');
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 阻断真机连接（2026-10-16 二踩教训：manager require 即连生产）
 process.env.PRINTER_HOSTS = '';
 process.env.PRINTER_ACCESS_CODES = '';
@@ -28,7 +29,7 @@ process.env.PRINTER_SERIALS = '';
 process.env.PRINTER_NAMES = '';
 process.env.PRINTER_MODELS = '';
 // 基准照目录指向临时区（真实 visualEvidence 单测段用；先设再 require）
-const SNAP_DIR = path.join(os.tmpdir(), `bambu-test-bl-snaps-${process.pid}`);
+const SNAP_DIR = path.join(__testTmp, 'snaps');
 process.env.PRINTER_SNAPSHOTS_DIR = SNAP_DIR;
 
 const assert = require('assert');
@@ -129,9 +130,9 @@ async function main() {
   const pm = require('../src/printer/manager');
 
   // 真实可读帧（守卫 _meanLuma 真跑 Jimp——亮帧 ≥60）
-  const snapFile = path.join(os.tmpdir(), `bambu-test-bl-snap-${process.pid}.jpg`);
+  const snapFile = path.join(__testTmp, 'snap');
   await new Promise((resolve) => { new Jimp(64, 64, 0xd8d4c8ff, (e, img) => img.write(snapFile, resolve)); });
-  const freshFile = path.join(os.tmpdir(), `bambu-test-bl-fresh-${process.pid}.jpg`);
+  const freshFile = path.join(__testTmp, 'fresh');
   fs.writeFileSync(freshFile, Buffer.from('FRESH-JPEG-BYTES')); // 复核 commit 帧内容（断言 commit 用的是复核现拍帧）
 
   let veVerdict = null;
@@ -400,7 +401,7 @@ async function main() {
       at: Date.now() - 40 * 60 * 1000, remindCount: 1,
       lastRemindAt: Date.now() - 10 * 60 * 1000, lastRecheckAt: Date.now() - 31 * 60 * 1000,
     });
-    const recheckFile = path.join(os.tmpdir(), `bambu-test-bl-recheck-${process.pid}.jpg`);
+    const recheckFile = path.join(__testTmp, 'recheck');
     fs.writeFileSync(recheckFile, Buffer.from('RECHECK-FRAME'));
     d._snapBestView = async () => ({ ok: true, path: recheckFile });
     veVerdict = cleanVerdict;

@@ -163,6 +163,38 @@ check('静止残留故障（FAILED 挂态）同空闲可派单（2026-10-16 方�
   assert.equal(dispatcher.matchPrinter(task, [tracedTask]), null, '有在册任务不放行');
 });
 
+// ---------- v185 CAD 直投单材料定档（R20261218-005 J5.step 实案） ----------
+check('v185 CAD 直投单材料留空 → 入队即定档 PLA（与切片默认档同一真源）', () => {
+  const t = { recordId: 'T-v185-a', applicationNo: 'R-TEST-A', fileName: 'J5.step', materialType: '' };
+  assert.ok(dispatcher.enqueue(t, { silent: true }), '入队成功');
+  assert.equal(t.materialType, 'PLA', 'STEP 单留空材料在选机前定档 PLA');
+  dispatcher.dequeue('T-v185-a');
+});
+check('v185 3mf 直通件材料留空 → 不定档（材料反推 exclude/prefer 合法语义）', () => {
+  const t = { recordId: 'T-v185-b', applicationNo: 'R-TEST-B', fileName: 'box.gcode.3mf', materialType: '' };
+  dispatcher.enqueue(t, { silent: true });
+  assert.equal(t.materialType, '', '3mf 留空保持空串，反推标签在选机层生效');
+  dispatcher.dequeue('T-v185-b');
+});
+check('v185 材料已填的 CAD 单不被覆盖', () => {
+  const t = { recordId: 'T-v185-c', applicationNo: 'R-TEST-C', fileName: 'J5.step', materialType: 'PETG' };
+  dispatcher.enqueue(t, { silent: true });
+  assert.equal(t.materialType, 'PETG', '用户手填材料权威，不定档');
+  dispatcher.dequeue('T-v185-c');
+});
+check('v185 005 场景复现：PLA 需求对仅装 TPU 外挂盘的机器 → 不选（此前空材料恒过导致选中后映射层拒收）', () => {
+  const a1miniTpuOnly = {
+    id: 4, name: 'A1mini', model: 'A1 mini', autoDispatch: true, status: '空闲',
+    ams: [{ slot: '外挂', type: 'TPU', colorHex: '#FFFFFF', active: false, external: true }],
+  };
+  const task = { materialType: 'PLA', color: '', fileName: 'J5.step' };
+  assert.equal(dispatcher.matchPrinter(task, [a1miniTpuOnly]), null, '无 PLA 槽不选（转人工缺料提示）');
+  assert.equal(
+    dispatcher.matchPrinter(task, [a1miniTpuOnly, X1C1]).name, 'X1C-01',
+    '有 PLA 槽的机器照常命中'
+  );
+});
+
 // ---------- 队列排序 ----------
 check('加急任务排在普通任务前', () => {
   dispatcher.queue = [

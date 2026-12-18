@@ -2522,3 +2522,15 @@
 - 顺手修 v82 遗留 refreshAllAms 崩溃。
 - 全量测试 EXIT=0，已部署（health=200）； bambu 无独立 git（纯 SFTP 部署），版本锚点=顶层仓库归档提交 cf556eb（5d96514 docs 回填）。
 - （注：本条目 2026-12-17 v185 联动批补记——当时头部指针先行更新而文末条目漏写，sync-check 捕获后补齐。）
+
+## v185 · 2026-12-18 · 三实案连修批（确认拍照重试+选机定档+cautious 收口） · fix
+
+**曼波令「你继续修，但是这个 step 单直接抛弃就行」——005/006 卡单排查引出的三线修复。**
+
+- **批①确认拍照秒级重试**（A5P 12-17 实案：取件确认时刻一拍失败→visualPending 干等 30min sweep）：`acknowledgeReceipt` 拍照改 3 连拍（间隔 2s），闪铸 8080 间歇抽风当场自愈，仍全败才进 visualPending 走 sweep 链。测试 2 用例（重试成功即时放行 / 3 连败 fail-closed）。
+- **选机定档**（R20261218-005 J5.step 实案：STEP 材料留空→切片层 normalizeMaterial 默认 PLA 档切，选机层却把空材料当「任意」放行→选中仅装 TPU 外挂的 A1mini→映射层拒收）：`dispatcher.enqueue` 入池即对 CAD 直投单空材料定档 PLA（与切片默认档同一真源，选机/映射/切片三处口径一致）；3mf 直通件留空=材料反推合法语义，不动。4 用例（定档/反推保留/手填不覆盖/005 场景选机排除）。
+- **cautious 收口判据放宽**（R20261218-006 固定座.step 实案：A5P 视觉验收 cautious 10+ 轮死循环——v172a 收口判据 `hotE20===0` 严格零按当时实案定的，机位/光照变化后 A5P 空板帧 E20 稳定 2，永不收口）：`intrinsicEmptyC` 放宽 `hotE20<=2`，与灰区链 intrinsicGrayEmpty、本征层判空阈值（E20≤2）**三处同口径**；真有件帧 E20≥8 有 6 倍安全边距。部署后 006 当轮流转开打。
+- **receipt-pool-test runner 双执行 bug**（批① 2s 间隔暴露）：旧实现 `const r = fn()` 同步启动一次+chain 里再跑一次——同一用例两条并发执行流，B 流 r2 直摘清闸后 A 流断言炸；快速桩时代两流恰好都走幂等路径被掩盖。统一只跑一次。同款双执行 runner 还有 auth/local-reservation/reprint-lineage/ops 四处——为后续批清退项。
+- **测试隔离 mkdtemp 改造（19 文件）**：pid 命名 tmp 文件在 Windows 短命进程链 pid 回绕复用下跨进程碰撞（push 闸 receipt-gate-test 撞残留 auth store 报「用户名已存在」，非确定性挂），全改 `mkdtempSync` 目录级隔离；ops-test「存储损坏隔离」断言与 tmp 根扫描、reprint-lineage 嵌套模板等三处跟随适配。
+- 全量 82 套 EXIT=0（873 绿），已部署两轮（第一轮后补 cautious 修复），health=200，部署后 006 当轮放行开打（→H2D）。005 拒收链已自动取消无需手动抛弃。 fixtures/replay/_samples 4 份回放基准数据（v180 基准老化治理产物）随批收编。
+- 坑：Windows 短命进程链 pid 回绕复用会让 `<pid>` 命名的 tmp 文件跨进程撞——测试隔离一律 mkdtemp；v1 批量替换脚本把嵌套模板 `${path.extname(...)}` 尾巴当语义名抽出（回滚重跑 v2 修正）；本仓 push.js 测试闸与 npm test 同源清单，但 pid 撞名只在闸的长链里暴露。

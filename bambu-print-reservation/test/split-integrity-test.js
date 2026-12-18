@@ -6,11 +6,12 @@
 // 新增拆分文件时把文件名加进 SPLIT_FILES。
 const os = require('os');
 const path = require('path');
-const tag = `bambu-test-split-${process.pid}`;
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `${tag}-res.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `${tag}-up`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `${tag}-ds.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `${tag}-qb.json`);
+const __testTmp = require('fs').mkdtempSync(path.join(os.tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+const tag = path.basename(__testTmp);
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, `${tag}-res.json`);
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, `${tag}-up`);
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, `${tag}-ds.json`);
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, `${tag}-qb.json`);
 process.env.QUIET_HOURS_DISABLED = '1';
 process.env.BOT_WEBHOOK_URL = '';
 process.env.AUTH_STORE_FILE = path.join(os.tmpdir(), `${tag}-auth.json`);

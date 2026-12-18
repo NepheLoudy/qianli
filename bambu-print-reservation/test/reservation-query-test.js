@@ -7,14 +7,15 @@
  */
 const os = require('os');
 const path = require('path');
-process.env.PROCESS_RULES_FILE = require('os').tmpdir() + `/bambu-test-rules-${process.pid}.json`;
-process.env.RESERVATIONS_STORE_FILE = path.join(os.tmpdir(), `bambu-test-resquery-${process.pid}.json`);
-process.env.RESERVATIONS_UPLOAD_DIR = path.join(os.tmpdir(), `bambu-test-upquery-${process.pid}`);
-process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-dispatch-${process.pid}.json`);
-process.env.QUIET_BACKLOG_FILE = path.join(os.tmpdir(), `bambu-test-quiet-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PROCESS_RULES_FILE = __testTmp + '/rules';
+process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'resquery');
+process.env.RESERVATIONS_UPLOAD_DIR = path.join(__testTmp, 'upquery');
+process.env.DISPATCH_STATE_FILE = path.join(__testTmp, 'dispatch');
+process.env.QUIET_BACKLOG_FILE = path.join(__testTmp, 'quiet');
 process.env.QUIET_HOURS_DISABLED = '1';
-process.env.TRAINING_SAMPLES_FILE = path.join(os.tmpdir(), `bambu-test-rq-train-${process.pid}.json`);
-process.env.TRAINING_FILES_DIR = path.join(os.tmpdir(), `bambu-test-rq-trainfiles-${process.pid}`);
+process.env.TRAINING_SAMPLES_FILE = path.join(__testTmp, 'train');
+process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 不向真实群 webhook 播报（照 local-reservation-test 隔离模式）
 process.env.BOT_WEBHOOK_URL = '';
 

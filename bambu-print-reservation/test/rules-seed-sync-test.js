@@ -8,7 +8,8 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 
-process.env.PROCESS_RULES_FILE = path.join(os.tmpdir(), `bambu-test-seedsync-${process.pid}.json`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+process.env.PROCESS_RULES_FILE = path.join(__testTmp, 'seedsync');
 // 预置「旧文件」：一条人工编辑过的内置（z-load-orient）+ 一条自定义 + impact-tough 墓碑
 fs.writeFileSync(process.env.PROCESS_RULES_FILE, JSON.stringify({
   savedAt: '2026-01-01T00:00:00.000Z',

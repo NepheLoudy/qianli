@@ -83,7 +83,8 @@ check('writeBinaryStl → parseStl 往返：三角数与摆向后的高度一致
   const parsed = boxMesh(5, 20, 100);
   const chosen = orient.chooseOrientation(parsed, { strategy: 'auto' });
   const applied = orient.normalize(orient.applyOrientation(parsed, chosen));
-  const out = path.join(os.tmpdir(), `orient-test-${process.pid}.stl`);
+const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
+  const out = path.join(__testTmp, 'test');
   orient.writeBinaryStl(applied, out);
   const back = parseStl(fs.readFileSync(out));
   fs.unlinkSync(out);
