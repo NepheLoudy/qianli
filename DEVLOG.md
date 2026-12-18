@@ -1539,7 +1539,7 @@ dashboard keepalive.vbs 双机路径探测批：保活脚本硬编码笔记本�
 - 顺带修正：pm-robot DEVLOG 头部指针 v144 漂移补齐 v145/v146/v147 三级链（高频复发项再+1，本批 sync-check 抓到）。
 - gitlink：pm fd6ef2e（v147）/ticket f88e471。
 
-## v188 · 2026-12-18 · 随本提交落地 · feat
+## v188 · 2026-12-18 · b23ce16 起（gitlink 链） · feat
 
 **功能迭代批（曼波拍板「都做」，四线）——hw 列存量迁移+立项年龄角标+钉行编辑页+netlog 周报**
 
