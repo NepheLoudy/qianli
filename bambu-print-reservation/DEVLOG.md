@@ -2555,7 +2555,7 @@
 - **实弹**：R20261219-001（拨弹盘中心 PETG-CF，X1C 切片）补审走同一自动选机路径（`POST /:id/approve {dispatch:{auto:true}}`）→ 选机 X1C → 外挂 PETG-CF 开打 RUNNING；部署后新单 R20261219-002（拨爪打印件 PETG-CF，P1S 切片）提交当秒自动通过 → P1S 外部闸经视觉 cautious 二连自动摘除 → 外挂 PETG-CF（`ams_mapping:[254]`）开打 RUNNING。
 - 坑：手写 `checks.push` 结尾 `});` 少方括号致 precheck-test 整文件 SyntaxError——基线对照（git stash）才确认是自己引入。
 
-## v186 · 2026-12-19 · 交互状态机提示 + 申请人指定机遵从 · feat
+## v186 · 2026-12-19 · 5840630 · feat
 **全按钮状态机弹窗（曼波令「把所有按钮可能的状态机都加入」）+ 裁决「若填了则遵从」落地（自动审批遵从申请人指定机）+ 异源核查 P0/P1 连修批**
 
 ### 一、交互状态机提示（新功能）
