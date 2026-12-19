@@ -66,10 +66,24 @@ const PROFILE_RULES = [
   { match: /H2D|H2S/i, machine: 'Bambu Lab H2D 0.4 nozzle', process: '0.20mm Standard @BBL H2D' },
   // H2C（README 已记录 Orca 2.4.2 未带该机器档）：按 H2D 兼容档切片——同家族运动/挤出结构，
   // 差异（腔体/喷头配置）在产物回读与人工审批里兜底；诚实标注不静默
-  { match: /H2C/i, machine: 'Bambu Lab H2D 0.4 nozzle', process: '0.20mm Standard @BBL H2D', note: 'Orca 2.4.2 无 H2C 机器档——按 H2D 兼容档切片，尺寸/挤出差异需人工复核' },
+  { match: /H2C/i, machine: 'Bambu Lab H2D 0.4 nozzle', process: '0.20mm Standard @BBL H2D', note: 'Orca 2.4.2 无 H2C 机器档——按 H2D 兼容档切片，尺寸/挤' },
   { match: /X1/i, machine: 'Bambu Lab X1 Carbon 0.4 nozzle', process: '0.20mm Standard @BBL X1C' },
   { match: /P1/i, machine: 'Bambu Lab P1S 0.4 nozzle', process: '0.20mm Standard @BBL X1C' },
   { match: /A1/i, machine: 'Bambu Lab A1 0.4 nozzle', process: '0.20mm Standard @BBL A1' },
+];
+
+// v187（曼波令「自切片产物通吃所有机型」）：闪铸档接入——Orca 2.4.2 自带 Flashforge vendor 档
+// （2026-12-19 小电脑实测：AD5M Pro/C5P 机器档、0.20 process、PETG-CF 料档齐全，切片产出
+// 含 Metadata/plate_1.gcode 且 M190/M109 温度正确）。登记串 AD5M Pro→Adventurer 5M Pro、
+// Creator 5 Pro→Creator 5 Pro（capabilities 已把 A5P/C5P 归 flashforge）。
+const FF_PROFILE_RULES = [
+  // A5P = Adventurer 5M Pro（机队登记串 AD5M Pro）；C5P = Creator 5 Pro
+  { match: /5M\s*PRO|A5P|AD5M/i, machine: 'Flashforge Adventurer 5M Pro 0.4 Nozzle', process: '0.20mm Standard @Flashforge AD5M Pro 0.4 Nozzle' },
+  { match: /CREATOR\s*5\s*PRO|C5P/i, machine: 'Flashforge Creator 5 Pro 0.4 nozzle', process: '0.20mm Standard @FF C5' },
+  // Creator 5（非 Pro）兜底：同 0.4 档族
+  { match: /CREATOR\s*5|C5\b/i, machine: 'Flashforge Creator 5 0.4 nozzle', process: '0.20mm Standard @FF C5' },
+  // Adventurer 5M（非 Pro）兜底
+  { match: /5M|AD5M/i, machine: 'Flashforge Adventurer 5M 0.4 Nozzle', process: '0.20mm Standard @Flashforge AD5M 0.4 Nozzle' },
 ];
 
 /** 材料 → 耗材档（统一 @BBL X1C 系，机器档由桥做兼容降级） */
@@ -86,32 +100,67 @@ const MATERIAL_PROFILES = {
   'PA-CF': 'Bambu PA-CF @BBL X1C',
 };
 
-function normalizeMaterial(materialType) {
+// v187：闪铸耗材档（Flashforge vendor 目录，2026-12-19 实测档名）。无 @机 后缀的通用档兜底
+// （PETG-CF/PLA Basic 等 Flashforge 官方通用档 AD5M/C5P 均适用）。
+const FF_MATERIAL_PROFILES = {
+  PLA: 'Flashforge PLA Basic',
+  'PLA-CF': 'Flashforge Generic PLA-CF',
+  PETG: 'Flashforge PETG Basic',
+  'PETG-CF': 'Flashforge PETG-CF',
+  ABS: 'Flashforge ABS Basic',
+  ASA: 'Flashforge ASA Basic',
+  TPU: 'Flashforge Generic TPU',
+  PC: 'Flashforge Generic PC',
+  PA: 'Flashforge PA-CF @FF C5P',
+  'PA-CF': 'Flashforge PA-CF @FF C5P',
+};
+
+function normalizeMaterial(materialType, brand) {
+  const isFf = brand === 'flashforge';
+  const table = isFf ? FF_MATERIAL_PROFILES : MATERIAL_PROFILES;
   const raw = String(materialType || 'PLA').toUpperCase().replace(/\s+/g, '');
   const base = raw.split(/[+＋/、,，]/)[0] || 'PLA';
-  if (MATERIAL_PROFILES[base]) return { key: base, profile: MATERIAL_PROFILES[base], note: '' };
+  if (table[base]) return { key: base, profile: table[base], note: '' };
   // v161（P1S 打废实案）：-CF 是碳纤维增强材料（硬化喷嘴专用+独立参数档），
   // 不再剥 CF 回落基材档切片——那是给 CF 件打普通料参数，直接打废。
   // 未知 -CF 材料=无独立档，诚实抛错走人工预切片，不静默降级。
+  // v187：闪铸侧 Flashforge PETG-CF 等有独立档（table 命中即返回，走不到这），
+  // 未知 CF 变体同样抛错不降级。
   if (/(^|[-_])CF([-_]|$)/.test(base)) {
     throw new Error(`材料「${base}」无独立切片档（碳纤维增强需专用参数）——请预先切好 gcode 提交，勿按基材档自动切片`);
   }
   const stripped = base.replace(/-CF$/, '');
-  if (stripped !== base && MATERIAL_PROFILES[stripped]) {
-    return { key: stripped, profile: MATERIAL_PROFILES[stripped], note: `材料 ${base} 无独立档，按 ${stripped} 基材档切片` };
+  if (stripped !== base && table[stripped]) {
+    return { key: stripped, profile: table[stripped], note: `材料 ${base} 无独立档，按 ${stripped} 基材档切片` };
   }
-  return { key: 'PLA', profile: MATERIAL_PROFILES.PLA, note: `材料「${materialType || '(空)'}」未匹配，按 PLA 档切片` };
+  return { key: 'PLA', profile: table.PLA, note: `材料「${materialType || '(空)'}」未匹配，按 PLA 档切片` };
 }
 
-/** 机型/材料 → 档位组（拓竹专供；未知机型诚实抛错） */
+/** 机型/材料 → 档位组（v187 起拓竹+闪铸双支持；未知机型诚实抛错）
+ *  返回 vendor（切片桥 profiles 子目录 BBL|Flashforge）与 bedType（闪铸不注拓竹板名，
+ *  避免 0500-8051 板型错配族）——sliceModel 透传给桥。 */
 function resolveSliceProfiles(model, materialType) {
   const caps = capabilitiesFor(model);
-  if (caps.brand !== 'bambu') throw new Error(`自动切片仅支持拓竹机型（${model} 为闪铸，请预先切好 gcode）`);
+  const brand = caps.brand || 'bambu';
   const m = String(model || '').toUpperCase();
+  if (brand === 'flashforge') {
+    const hit = FF_PROFILE_RULES.find((r) => r.match.test(m));
+    if (!hit) throw new Error(`闪铸机型「${model}」没有对应的 Orca 机器档（自动切片暂不支持该型号）`);
+    const mat = normalizeMaterial(materialType, 'flashforge');
+    return {
+      machine: hit.machine, process: hit.process, filament: mat.profile,
+      vendor: 'Flashforge', bedType: '', // 闪铸固件按 gcode 内 M140/M190 温度，不注 Orca 板型名
+      notes: [hit.note || '', mat.note].filter(Boolean),
+    };
+  }
   const hit = PROFILE_RULES.find((r) => r.match.test(m));
   if (!hit) throw new Error(`机型「${model}」没有对应的 Orca 机器档（自动切片暂不支持）`);
-  const mat = normalizeMaterial(materialType);
-  return { machine: hit.machine, process: hit.process, filament: mat.profile, notes: [hit.note || '', mat.note].filter(Boolean) };
+  const mat = normalizeMaterial(materialType, 'bambu');
+  return {
+    machine: hit.machine, process: hit.process, filament: mat.profile,
+    vendor: 'BBL', bedType: hit.bedType || 'Textured PEI Plate',
+    notes: [hit.note || '', mat.note].filter(Boolean),
+  };
 }
 
 function clampCopies(quantity) {
@@ -196,6 +245,8 @@ async function sliceModel({ sourcePath, fileName, model, materialType, selection
     '--machine', profiles.machine,
     '--process', profiles.process,
     '--filament', profiles.filament,
+    '--vendor', profiles.vendor || 'BBL', // v187：profiles 子目录按品牌（BBL|Flashforge）
+    '--bed-type', profiles.bedType != null ? profiles.bedType : 'Textured PEI Plate', // 闪铸传空串跳过注入
     '--params', JSON.stringify(applied.params || {}),
     '--copies', String(copies)];
   let r;

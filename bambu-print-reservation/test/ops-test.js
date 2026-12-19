@@ -138,25 +138,30 @@ check('approveReservation:多耗材逐条槽位名服务端解析(留空=自动)
   }
 });
 
-check('审批通过：stl/step 放行（分发链自动切片）；指定闪铸机时拦截', async () => {
+check('审批通过：stl/step 放行（分发链自动切片）；v187 指定闪铸机同样放行', async () => {
   const stl = submitFile('bracket.stl');
   const a1 = await reservationService.approveReservation(stl.id, 'A', '');
-  assert.equal(a1.status, '排队中', 'stl 应放行（拓竹分发链自动切片）');
+  assert.equal(a1.status, '排队中', 'stl 应放行（分发链自动切片）');
   const step = submitFile('part.step');
   const a2 = await reservationService.approveReservation(step.id, 'A', '');
-  assert.equal(a2.status, '排队中', 'step 应放行（拓竹分发链自动切片）');
-  // 指定闪铸机 → 未切片模型当场拦截（闪铸需预先切好 gcode）
+  assert.equal(a2.status, '排队中', 'step 应放行（分发链自动切片）');
+  // v187（曼波令「自切片产物通吃所有机型」）：模型直投指定闪铸机 → 放行（分发时刻按
+  // 目标机型走 Orca Flashforge 档现场切片）——旧「闪铸需预先切好 gcode」拦截退役
   const cfg = require('../src/config');
   const ff = (cfg.printers || []).find((p) => /AD5|5M|CREATOR/i.test(p.model || ''));
   if (ff) {
     const stl2 = submitFile('bracket2.stl');
-    await assert.rejects(
-      () => reservationService.approveReservation(stl2.id, 'A', '', { assignedPrinter: ff.name }),
-      /闪铸机型/,
-      '指定闪铸机时未切片模型应拦截'
-    );
-    assert.equal(store.get(stl2.id).status, '待审批', '拦截后状态不变');
+    const a3 = await reservationService.approveReservation(stl2.id, 'A', '', { assignedPrinter: ff.name });
+    assert.equal(a3.status, '排队中', 'v187：指定闪铸机的未切片模型应放行自动切片');
+    assert.ok(String((a3.review && a3.review.dispatch && a3.review.dispatch.assignedPrinter) || a3.assignedPrinter || '') === ff.name, '指定机随单落定');
   }
+  // 切片件跨品牌仍硬拦（打废件防线不动）：拓竹 3mf 指定闪铸机 → 拒
+  const mf2 = submitFile('bambu-sliced.3mf', { embeddedParams: { machineModel: 'X1C', filaments: [] } });
+  if (ff) await assert.rejects(
+    () => reservationService.approveReservation(mf2.id, 'A', '', { assignedPrinter: ff.name }),
+    /互不兼容|不同型号/,
+    'v187 回归防线：切片产物跨品牌指定仍拦',
+  );
   const mf = submitFile('done.3mf', { embeddedParams: { machineModel: 'TEST-BAMBU-COMPAT', filaments: [] } }); // 2026-11-06 fail-closed:无指纹切片件审批被拦
   const after = await reservationService.approveReservation(mf.id, 'A', '', { assignedPrinter: '联调拓竹机' }); // 切片件须指定（2026-10-28 曼波令）
   assert.equal(after.status, '排队中', '3mf 正常通过');

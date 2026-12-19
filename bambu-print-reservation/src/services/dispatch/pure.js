@@ -91,6 +91,19 @@ function brandForFile(fileName) {
 }
 
 /**
+ * 闪铸「完成弹窗挡上传」形态判定（v187，曼波纠正 2026-12-19「C5P 不同于 A5P，
+ * 弹窗不会挡」）：terminated/RST 归类为等取件弹窗、打 _rstDialogBlock 标记、
+ * 跳群播只发「取件后自动恢复」DM——这一族行为只在 A5P（Adventurer 5M 系）实锤过
+ * （v170k/q/s 三连实验均 A5P）。C5P（Creator 系）弹窗不挡上传：它的 terminated
+ * 不得误判成等取件（假承诺+吞失败播报），按真实分发失败走重试/放弃池/群播。
+ * 判定按机型串：5M/AD5M/A5P → true；Creator/C5 → false；未知闪铸机型保守 false。
+ */
+function ffDialogBlockPrinter(printer) {
+  if (!printer || String(printer.brand || '') !== 'flashforge') return false;
+  return /5M|AD5M|A5P/i.test(String(printer.model || ''));
+}
+
+/**
  * 文件 → 品牌（内嵌机型优先版，2026-10-16 曼波真机反馈批）：切片文件自带目标机型
  * （project_settings.printer_model / slice_info.printer_model_id）——「拿闪铸机子切的
  * .gcode.3mf」用扩展名判断会误判为拓竹；有内嵌机型时以内嵌为准，无则退回扩展名
@@ -434,6 +447,7 @@ module.exports = {
   HUMAN_STOP_TTL_MS,
   brandForFile,
   brandForFileWithMeta,
+  ffDialogBlockPrinter,
   staleThresholdMs,
   isApprovalTask,
   isLocalTask,

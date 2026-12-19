@@ -118,15 +118,11 @@ class ReservationService {
     if (reservation.status !== config.status.PENDING_REVIEW) {
       throw new Error(`预约当前状态「${reservation.status}」，仅待审批单可审批`);
     }
-    // 未切片文件闸（2026-10-18 改造，曼波令「模型勾选份数要自动排版」）：拓竹目标改由
-    // 分发链自动切片（份数=盘内多件一次成型）；闪铸目标仍需预先切好 gcode——指定闪铸
-    // 机时当场拦，其余放行（分发时刻 autoSlice 按勾选参数与份数切片）
-    if (isUnslicedFile(reservation)) {
-      const target = dispatch.assignedPrinter ? config.printers.find((p) => p.name === dispatch.assignedPrinter) : null;
-      if (target && (require('../printer/manager').brandOf(target.model) || 'bambu') === 'flashforge') {
-        throw new Error(`「${reservation.fileName}」是未切片模型——${target.name} 为闪铸机型，需预先切好 gcode 再提交（拓竹机型可审批后自动切片）`);
-      }
-    }
+    // 未切片文件闸（2026-10-18 改造）：v187 起拓竹+闪铸机型均可分发时刻自动切片
+    // （Orca 2.4.2 自带 Flashforge 档，2026-12-19 小电脑实测 A5P 产出含 plate_1.gcode 且
+    // 温度正确）——旧「闪铸目标需预先切好 gcode」闸门退役。模型文件切片前无固有品牌，
+    // 由目标机型决定切片档，故此处不再按机型品牌拦未切片单。
+    // （工程 3mf 提交口硬闸 reservations.js 仍保留：闪铸工程件走提取链，与模型直投不同路径）
 
     // 分发配置硬校验（指定即权威，但不放行明显无效值）
     const printerManager = require('../printer/manager');
@@ -268,11 +264,14 @@ class ReservationService {
       const pr = config.printers.find((p) => p.name === dispatch.assignedPrinter);
       if (!pr) throw new Error(`指定打印机「${dispatch.assignedPrinter}」未登记`);
       // 品牌相容性硬校验（2026-10-16 曼波反馈「选 A5P 却被分到 X1C」）：切片格式与机型
-      // 品牌互不兼容——审批时当场拦住并说明，杜绝「静默改派/打废件」
+      // 品牌互不兼容——审批时当场拦住并说明，杜绝「静默改派/打废件」。
+      // v187：未切片模型（stl/step）豁免本闸——模型文件切片前无固有品牌（brandForFile 兜底
+      // 判 bambu 会误拦「模型直投指定闪铸机」），由目标机型决定切片档（拓竹/闪铸各自 Orca 档）；
+      // 切片件（3mf/gcode）仍硬拦（内嵌品牌锁死，跨品牌=打废件，R20261106-001 实案防线不动）。
       const prBrand = printerManager.brandOf(pr.model) || 'bambu';
       console.log('[DBG-BRAND]', pr.name, '|', pr.model, '|', prBrand, '| file:', reservation.fileName);
       const fileBrand = require('./dispatcher').brandForFileWithMeta(reservation.fileName, reservation.embeddedParams && reservation.embeddedParams.machineModel); // 内嵌机型优先（2026-10-16）
-      if (prBrand !== fileBrand) {
+      if (!isUnslicedFile(reservation) && prBrand !== fileBrand) {
         throw new Error(`「${pr.name}」是${prBrand === 'flashforge' ? '闪铸' : '拓竹'}机型，打不了${fileBrand === 'flashforge' ? '闪铸 gcode 系' : '拓竹 3mf'}格式的文件——两品牌切片格式互不兼容。请改选对应品牌机型、留空自动匹配，或用目标机型的切片软件重新导出`);
       }
       // 机型相容硬校验（2026-10-28 曼波令「自动分发只对纯 step 有效」；2026-11-06 收口）：

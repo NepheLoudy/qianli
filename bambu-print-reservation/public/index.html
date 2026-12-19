@@ -271,7 +271,7 @@
         <div class="secHead" onclick="toggleSec('C')"><span class="secName">③ 模型文件</span><span class="secBadge" id="secBadgeC">未选文件</span><span class="secArrow">▾</span></div>
         <div class="secBody"><div class="secInner">
           <div class="row">
-            <div><label>模型 / 切片文件 *（.stl/.step/.stp 走需求链路+<b>3D 工况标注</b>：载荷/支撑/受弯在 3D 视图点选，自动定档；.obj 手勾工况；<b>切片直通=.3mf（拓竹/闪铸皆可）</b>——机型按文件内嵌指纹锁定；2026-11-06 起不再接受纯 .gcode，请导出 .gcode.3mf。<b>✅ 可多选：切片 3mf + STEP/STL 源文件一起选，系统自动分流配对入库</b>）</label><input type="file" id="file" accept=".stl,.step,.stp,.3mf,.obj" multiple></div>
+            <div><label>模型 / 切片文件 *（.stl/.step/.stp 走需求链路+<b>3D 工况标注</b>：载荷/支撑/受弯在 3D 视图点选，自动定档；.obj 手勾工况；<b>切片直通=.3mf（拓竹/闪铸皆可）</b>——机型按文件内嵌指纹锁定；2026-11-06 起不再接受纯 .gcode，请导出 .gcode.3mf。<b>✅ 可多选：切片 3mf + STEP/STL 源文件一起选，系统自动分流配对入库</b>；<b>模型直投（.stl/.step/.obj）可指定拓竹或闪铸机型</b>——分发时按目标机型自动切片）</label><input type="file" id="file" accept=".stl,.step,.stp,.3mf,.obj" multiple></div>
           </div>
           <div class="preview" id="slicedNotice" style="display:none">📦 <b>切片产物审批直通模式</b>——3mf（拓竹）/ gcode（闪铸）的切片参数已内嵌文件，无需工况定档；<b>下方工况勾选与 3D 标注为选填</b>（填了用于入库训练样本/后续拟合，不改变直通切片参数）。注意：3mf 只能去拓竹机、gcode 只能去闪铸机，选错品牌会被自动匹配忽略</div>
           <div class="preview" id="modelPanel" style="display:none"></div>

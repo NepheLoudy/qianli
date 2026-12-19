@@ -61,9 +61,31 @@ check('H2C 兼容降级：按 H2D 档切片并明示差异（不静默）', () =
   assert.ok(h2c.notes.some((n) => n.includes('H2C')), '应标注 H2C 兼容降级说明');
 });
 
-check('闪铸机型拒绝自动切片（诚实失败）', () => {
-  assert.throws(() => resolveSliceProfiles('Creator 5 Pro', 'PLA'), /仅支持拓竹机型/);
-  assert.throws(() => resolveSliceProfiles('AD5M Pro', 'PLA'), /仅支持拓竹机型/);
+check('v187 闪铸机型自动切片档位（Orca 2.4.2 Flashforge vendor 档，2026-12-19 小电脑实测）', () => {
+  const c5 = resolveSliceProfiles('Creator 5 Pro', 'PETG-CF');
+  assert.equal(c5.machine, 'Flashforge Creator 5 Pro 0.4 nozzle');
+  assert.equal(c5.process, '0.20mm Standard @FF C5');
+  assert.equal(c5.filament, 'Flashforge PETG-CF');
+  assert.equal(c5.vendor, 'Flashforge', '桥 profiles 子目录必须切到 Flashforge');
+  assert.equal(c5.bedType, '', '闪铸不注拓竹板型名（防 0500-8051 板型错配族）');
+  const a5 = resolveSliceProfiles('AD5M Pro', 'PLA');
+  assert.equal(a5.machine, 'Flashforge Adventurer 5M Pro 0.4 Nozzle');
+  assert.equal(a5.filament, 'Flashforge PLA Basic');
+  // A5P/C5P 缩写登记串也要咬住（capabilities v163 补短昵称同口径）
+  assert.equal(resolveSliceProfiles('A5P', 'PLA').machine, 'Flashforge Adventurer 5M Pro 0.4 Nozzle');
+  assert.equal(resolveSliceProfiles('C5P', 'PLA').machine, 'Flashforge Creator 5 Pro 0.4 nozzle');
+  // 未知 -CF 材料闪铸侧同样诚实抛错（v161 防线跨品牌保留）
+  assert.throws(() => resolveSliceProfiles('C5P', 'FOO-CF-BAR'), /无独立切片档/);
+});
+
+check('v187 拓竹档位 vendor/bedType 回归（BBL + Textured PEI 不变）', () => {
+  const x1 = resolveSliceProfiles('X1C', 'PLA');
+  assert.equal(x1.vendor, 'BBL');
+  assert.equal(x1.bedType, 'Textured PEI Plate');
+});
+
+check('未知闪铸机型：无档诚实报错（不静默回退）', () => {
+  assert.throws(() => resolveSliceProfiles('AD5X', 'PLA'), /没有对应的 Orca 机器档/);
 });
 
 check('未知拓竹机型：无档诚实报错（不静默回退）', () => {

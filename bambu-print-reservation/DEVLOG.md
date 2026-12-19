@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v186**（2026-12-19，交互状态机提示全批——单一真源矩阵 state-machine.js + 共用弹窗 state-machine-ui.js 接三页全按钮；曼波裁决「若填了则遵从」落地（自动审批遵从申请人指定机+切片件自动指认）；异源核查 P0/P1 连修（busyWaiting 补态/manual 闸守卫/工程件豁免/候选去重/stop-FAILED/auto 过度承诺）。Edge headless 六场景实测抓到 overlay 未挂载真 bug。上一版 v185c（材料覆盖三池归一）。
+当前最新：**v187**（2026-12-19，模型直投放行闪铸机型——Orca 2.4.2 Flashforge 档自动切片（实证 A5P 产出 plate_1.gcode+温度正确），四处品牌闸豁免未切片模型/切片产物仍硬拦，dispatcher effBrand 按目标机+bufferIs3mf 提取修正；C5P 弹窗纠正 ffDialogBlockPrinter 收窄 A5P 系；manualDispatch 未切片闸退役。上一版 v186（交互状态机提示全批）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2587,3 +2587,25 @@
 - **H2D WiFi 今晚四度卡死**（01:03/01:40/02:20/02:51 前后，「关联着但 IP 不应答」态，4A 定向踢站点每次 2 秒恢复但 10-45 分钟又复发）——FN-LINK 无线模块硬件级反复，根治建议插网线（见记忆 h2d-wifi-associated-but-dead）。
 - **C5P Web 服务半死实锤**（terminated RST 指纹，8898 上传被掐/8080 拒连/录像连 3 次失败退避）：008-010 三单 cautious 二连放行摘闸后分发连试 3 次全灭进放弃池，手动恢复必败——**需现场断电重启后才能从放弃池恢复**（排队流该做的全对：007 直打完成→挂 external 闸→cautious 二连放行→分发，卡在机器本身）。
 - 012 特种单强制放行全链闭环（放闸→H2D RUNNING→完成→杨思萌取件回执）。
+
+## v187 · 2026-12-19 · 待回填 · feat
+**模型直投放行闪铸机型（Orca 2.4.2 Flashforge 档自动切片）+ C5P 弹窗纠正——曼波令「只要产出是 gcode.3mf 并设好盘面和打印机就完全可以分发」「c5p 不同于 a5p，弹窗不会挡」**
+
+### 一、模型直投闪铸自动切片（新功能）
+- **实证先行**（不改代码先证可行性）：小电脑 Orca 2.4.2 自带 Flashforge vendor 档全（`Flashforge Adventurer 5M Pro 0.4 Nozzle`/`Flashforge Creator 5 Pro 0.4 nozzle`/`0.20mm Standard @FF C5`/`Flashforge PETG-CF` 等）；拿曼波 `零件1.step` 经生产同款链（stepMesh→modelOrient→切片桥）切 A5P 档，产出含 `Metadata/plate_1.gcode`（51KB 真刀轨）且 `M190 S60/M109 S245` 温度正确——**旧「闪铸需预先切好 gcode」是代码闸门不是物理墙**，此前我把 autoSlice 的品牌抛错当成了分发链限制，曼波纠正。
+- `autoSlice.js`：新增 `FF_PROFILE_RULES`（5M Pro/Creator 5 Pro/Creator 5/5M 四档，A5P/C5P 缩写串同咬）+ `FF_MATERIAL_PROFILES`（Flashforge 通用料档，PETG-CF 有独立档 v161 CF 防线跨品牌保留）；`resolveSliceProfiles` 按 `capabilitiesFor(model).brand` 路由，返回 `vendor`（BBL|Flashforge）+`bedType`（闪铸=空串）；`normalizeMaterial` 加 brand 参（单参调用向后兼容）。
+- `scripts/slice-with-engine.js`：`--vendor` 选 profiles 子目录（`resources/profiles/{BBL|Flashforge}`）；`--bed-type` 空串跳过注入——闪铸固件按 gcode 内 M140/M190 温度，注拓竹板型名反致 0500-8051 板型错配族。
+- **四处品牌闸豁免未切片模型**（切片产物跨品牌仍硬拦不动，打废件防线）：`reservation.js` 未切片文件闸退役+指定段品牌闸加 `!isUnslicedFile`；`matching.js` candidates 品牌过滤加 `fileIsUnsliced ||`；`acceptance.js` manualDispatch 品牌闸同豁免；`routes/reservations.js` 提交口品牌闸加 `isSlicedFinal &&` 条件（工程 3mf isSlicedFinal=false 与 isUnslicedFile=false 谓词不等价——提交口按「是否切片产物」判，审批按「是否未切片模型」判，各按其路径语义）。
+- **dispatcher 上传链两处陷阱修正**（scout 盘点实锤）：`effBrand` autoSliced 时不再硬写 'bambu' 改按 `printer.brand`（谁消费文件谁定形态）；提取条件从「源文件名 .3mf」改「bufferIs3mf」（autoSliced 产物或 .3mf 直通）——模型直投源名是 .stl/.step，旧条件恒假会把整包 3mf 误传闪铸固件。
+
+### 二、C5P 弹窗纠正（曼波点名，代码真 bug 非仅诊断）
+- 我昨夜把 C5P 的 `terminated` 判成「完成弹窗挡上传、取件后自动恢复」并说「需断电重启」——两处都是拿 A5P 先例硬套，曼波连纠两次（「c5p 也没有断电的先例」「c5p 不同于 a5p，弹窗不会挡」）。实证翻案：C5P 8898 活着（404=HTTP 在）、8080 被自家录像占流（单客户端，[[ff-camera 记忆]]同款雷）、halfDead=false。
+- **代码修正**：`pure.js` 新增 `ffDialogBlockPrinter`（仅 5M/AD5M/A5P 串 true，Creator/C5P false）；`dispatcher.js` 两处（rstDialog 终局判定 + _rstDialogBlock 打标）从 `brand==='flashforge'` 收窄到该谓词——C5P 的 terminated 不再误判等取件（假承诺「取件后自动恢复」+跳失败群播+轮询空转），按真实失败走重试/放弃池/人工通道。**C5P terminated 的真因未定论**（不臆想）：下次 C5P 报 terminated 时抓现场定性。external.js 直打收尾 dialogHint 仍全 flashforge（对 C5P 是无害冗余提醒，未收窄）。
+- dispatcher-test 补功能断言：AD5M Pro/Adventurer 5M=true、Creator 5 Pro/Creator 5=false、bambu/空机=false。
+
+### 三、前端（F 工位并行 + 主会话）
+- `index-submit.js`/`approve.html`/`state-machine.js`：模型直投候选不再排除闪铸（autoDispatch 过滤保留）；审批「通过并分发」目标机列表未切片单含闪铸、切片产物仍品牌锁；文案「仅拓竹机型」退役；guide.html 闪铸不支持自切片段落改写；index.html 文件 label 补「模型直投可指定拓竹或闪铸」。
+
+### 四、测试
+- `auto-slice-test` +3（闪铸档位/vendor/bedType/未知闪铸机型抛错/CF 跨品牌防线）；`ops-test` 拦截断言反转为放行断言（v187 语义变更旧断言反转惯例）+ 补切片件跨品牌仍拦回归；`dispatcher-test` 两处静态锚随真源形态改 + C5P/A5P 功能断言。全量 `npm test` REAL_EXIT=0（尾部视觉矩阵 2 FAIL 为基准漂移存量）。
+- 待办：A5P 实弹测试单（零件1.step 自切片成功打印一次，曼波指定验证项）。

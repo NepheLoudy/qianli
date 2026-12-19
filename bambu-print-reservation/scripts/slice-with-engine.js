@@ -31,7 +31,11 @@ const ORCA_CANDIDATES = [
   'C:/Program Files/OrcaSlicer/orca-slicer.exe',
 ].filter(Boolean);
 const ORCA_EXE = ORCA_CANDIDATES.find((p) => { try { return fs.existsSync(p); } catch { return false; } }) || ORCA_CANDIDATES[0];
-const ORCA_PROFILES = process.env.ORCA_PROFILES_DIR || (ORCA_EXE ? ORCA_EXE.replace(/orca-slicer\.exe$/i, 'resources/profiles/BBL') : 'resources/profiles/BBL');
+// v187：--vendor 选 profiles 子目录（BBL|Flashforge——Orca 按厂商分目录，闪铸档在
+// Flashforge/）；ORCA_PROFILES_DIR 显式全路径仍最高优先（调试/非常规安装）。
+// ⚠ args 在下方才声明（const 不提升），这里直接读 process.argv
+const VENDOR = (() => { const a = process.argv; const i = a.indexOf('--vendor'); return i >= 0 ? String(a[i + 1] || 'BBL') : 'BBL'; })();
+const ORCA_PROFILES = process.env.ORCA_PROFILES_DIR || (ORCA_EXE ? ORCA_EXE.replace(/orca-slicer\.exe$/i, `resources/profiles/${VENDOR}`) : `resources/profiles/${VENDOR}`);
 
 // 引擎参数名 → Orca/Bambu 配置键（与 slicerExtract 的 BAMBU_PARAM_MAP 同源反向；
 // 速度档 speedProfile 是档位语义不直接映射，基座档自带速度族键）。
@@ -145,10 +149,15 @@ for (const [k, v] of Object.entries(engineParams)) {
 
 // 打印板型对齐（2026-10-15 真机实锤）：Orca 基座档缺省 Cool Plate（床温 35°）与
 // H2D 实装的金色纹理 PEI 不符 → 打印机板检测警告 [0500-8051 223015] 暂停。
-// 默认注入 Textured PEI Plate；ORCA_BED_TYPE 环境变量可覆盖（换板即改）
-const bedType = process.env.ORCA_BED_TYPE || 'Textured PEI Plate';
-processCfg.curr_bed_type = bedType;
-applied.push(`bedType→curr_bed_type=${bedType}`);
+// 默认注入 Textured PEI Plate；ORCA_BED_TYPE 环境变量可覆盖（换板即改）。
+// v187：--bed-type 参数优先（autoSlice 按品牌传：拓竹=Textured PEI Plate，闪铸=空串
+// 跳过注入——闪铸固件按 gcode 内 M140/M190 温度，Orca 板型名注入反致板检测错配族）
+const bedTypeArg = (() => { const i = args.indexOf('--bed-type'); return i >= 0 ? String(args[i + 1] ?? '') : null; })();
+const bedType = bedTypeArg != null ? bedTypeArg : (process.env.ORCA_BED_TYPE || 'Textured PEI Plate');
+if (bedType) {
+  processCfg.curr_bed_type = bedType;
+  applied.push(`bedType→curr_bed_type=${bedType}`);
+}
 
 // 兼容对齐：CLI 拿 machine 的 inherits（user 档的系统父名）与 process 的
 // compatible_printers 名单逐个比对，不等即 -17 拒切。让两边指向同一身份：

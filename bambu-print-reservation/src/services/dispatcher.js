@@ -38,6 +38,7 @@ const {
   hexToRgb,
   materialMatch,
   buildAmsMapping,
+  ffDialogBlockPrinter,
   loadTaskFile,
 } = require('./dispatch/pure');
 
@@ -1119,9 +1120,17 @@ class Dispatcher {
       }
       // 闪铸目标 + 3mf 工程文件（2026-10-16 曼波真机反馈批）：Orca 工程 .gcode.3mf（拿闪铸机子
       // 切的）内嵌 flashforge gcode——闪铸固件只吃裸 gcode，必须提取后按 .gcode 上传
-      const effBrand = autoSliced ? 'bambu' : brandForFileWithMeta(task.fileName, (fileMeta && fileMeta.machineModel) || task.machineModel);
+      // v187（曼波令「自切片产物通吃所有机型」）：autoSliced 时 effBrand 不再硬写 'bambu'——
+      // 闪铸机型自动切片产物同样是 .gcode.3mf（含 Metadata/plate_1.gcode），必须走同一提取
+      // 链转裸 gcode。判定改按**目标机品牌**（物理事实：谁消费这文件），提取条件改「buffer
+      // 是 3mf」（autoSliced 产物 或 源文件 .3mf 直通）——此前按源 task.fileName 判 .3mf，
+      // 模型直投源名是 .stl/.step，闪铸自动切片产物会整包 3mf 误传闪铸固件（找不到任务/打废）。
+      const effBrand = autoSliced
+        ? (printer.brand || 'bambu')
+        : brandForFileWithMeta(task.fileName, (fileMeta && fileMeta.machineModel) || task.machineModel);
+      const bufferIs3mf = autoSliced || /\.3mf$/i.test(task.fileName || '');
       let uploadName = remoteName;
-      if (effBrand === 'flashforge' && /\.3mf$/i.test(task.fileName || '')) {
+      if (effBrand === 'flashforge' && bufferIs3mf) {
         try {
           const g = new (require('adm-zip'))(buffer).getEntry('Metadata/plate_1.gcode');
           if (!g) throw new Error('未找到 Metadata/plate_1.gcode');
@@ -1334,7 +1343,10 @@ class Dispatcher {
         // givenUp.set 之后，把「打 _rstDialogBlock 标记+reviewer 点名+plaza 留痕」全
         // 跳过——任务进了放弃池却永远没标记，sweepGivenUpDialogRecovery 轮询不认它
         // （A5P 已 IDLE 也不恢复，008 躺 40 分钟实锤）。声明前置一处全分支复用。
-        const rstDialog = /terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge';
+        // v187（曼波纠正「C5P 不同于 A5P，弹窗不会挡」）：等取件弹窗判定收窄到 A5P 系
+        // （pure.ffDialogBlockPrinter）——C5P 的 terminated 不再误判成等取件（假承诺
+        // 「取件后自动恢复」+跳失败群播），按真实失败走终局 DM/群播/放弃池人工通道。
+        const rstDialog = /terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer);
         // 保留到 givenUp（2026-09-13）：审批源任务 recordId=instance_code 不在镜像表，
         // 不保留则 /print-dispatch 永远找不到它——人工恢复通道（B4）
         this.givenUp.set(task.recordId, task);
@@ -1416,8 +1428,11 @@ class Dispatcher {
       }
       // v170k 补丁（013/014 实案：标记只打在放弃分支——部署前窗口失败的回队任务
       // 无标记，最终进放弃池后轮询不认）：**每次 RST 失败都打标**——重试分支与放弃
-      // 分支同引用，进池时标记已带
-      if (/terminated/i.test(String(err.message || '')) && printer && printer.brand === 'flashforge') {
+      // 分支同引用，进池时标记已带。
+      // v187（曼波纠正）：同样收窄到 A5P 系——C5P 弹窗不挡上传，terminated 不是
+      // 等取件形态，不打 _rstDialogBlock（否则 sweepGivenUpDialogRecovery 会拿
+      // 「FINISH→IDLE」当恢复信号空转，掩盖真实失败的人工通道）
+      if (/terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer)) {
         task._rstDialogBlock = true;
       }
       announce(

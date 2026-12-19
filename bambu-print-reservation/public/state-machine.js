@@ -318,7 +318,7 @@
           ? out('queue', 'queue', title, [`队列里还有 ${unassigned} 单待分配——按提交顺序排在本单前面`])
           : out('ok', 'now', title, []);
       }
-      return out('queue', 'queue', '当前没有空闲的拓竹机——提交后进队列，有空机时自动开打',
+      return out('queue', 'queue', '当前没有空闲的可用机（拓竹/闪铸）——提交后进队列，有空机时自动开打',
         eachLine().concat(['排队=正常流程，无需重新提交']));
     }
     if (input.noFingerprint) {

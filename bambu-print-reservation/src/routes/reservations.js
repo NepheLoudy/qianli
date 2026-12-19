@@ -469,10 +469,12 @@ router.post('/', requireUser(), upload.fields([
           error: `指定打印机「${wanted}」未登记，请从下拉选择（已登记：${config.printers.map((p) => p.name).join('、') || '无——先在 .env PRINTER_HOSTS 登记'}）`,
         });
       }
-      // 品牌相容性（2026-10-16 曼波反馈批）：切片格式与机型品牌互不兼容——填错当场打回
+      // 品牌相容性（2026-10-16 曼波反馈批）：切片格式与机型品牌互不兼容——填错当场打回。
+      // v187：未切片模型/工程件（isSlicedFinal=false）豁免——切片前无固有品牌，分发时刻按
+      // 目标机型现场切片（拓竹/闪铸各自 Orca 档）；切片产物（isSlicedFinal=true）仍硬拦。
       const prBrand = (printerManager.brandOf && printerManager.brandOf(pr.model)) || 'bambu';
       const fileBrand = require('../services/dispatcher').brandForFileWithMeta(fileName, embeddedParams && embeddedParams.machineModel); // 内嵌机型优先（2026-10-16）
-      if (prBrand !== fileBrand) {
+      if (isSlicedFinal && prBrand !== fileBrand) {
         try { removeUploads(file, ...srcFiles); } catch { /* 已不存在 */ }
         return res.status(400).json({
           error: `「${wanted}」是${prBrand === 'flashforge' ? '闪铸' : '拓竹'}机型，打不了${fileBrand === 'flashforge' ? '闪铸 gcode 系' : '拓竹 3mf'}格式——两品牌切片格式互不兼容，请改选对应品牌机型或留空自动匹配`,
@@ -744,8 +746,10 @@ router.post('/:id/slice-preview', requireUser('reviewer', 'admin'), async (req, 
     const want = String((req.body && req.body.printerName) || rec.assignedPrinter || '').trim();
     let target = want ? cfg.printers.find((p) => p.name === want) : null;
     if (want && !target) return res.status(400).json({ error: `指定打印机「${want}」未登记` });
-    if (!target) target = cfg.printers.find((p) => capabilitiesFor(p.model).brand === 'bambu');
-    if (!target) return res.status(400).json({ error: '机队无拓竹机型，无法自动切片（闪铸需预先切好 gcode）' });
+    // v187：未指定目标机时预览默认拓竹档（最常见），无拓竹机则退任一登记机——闪铸机型
+    // 现已支持自动切片（Orca Flashforge 档），不再写死「无拓竹即不可切片」
+    if (!target) target = cfg.printers.find((p) => capabilitiesFor(p.model).brand === 'bambu') || cfg.printers[0];
+    if (!target) return res.status(400).json({ error: '机队无登记机型，无法自动切片预览' });
     const autoSlice = require('../services/autoSlice');
     const r = await autoSlice.sliceModel({
       sourcePath: rec.filePath,

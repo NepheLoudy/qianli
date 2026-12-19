@@ -22,6 +22,7 @@ const reservationService = require('../reservation');
 const reservationStore = require('../reservationStore');
 const plaza = require('../plaza');
 const { buildLocalTask, isLocalTask, isMirrorTask, brandForFileWithMeta } = require('./pure');
+const { isUnslicedFileName } = require('../../utils/fileTypes');
 
 function installAcceptance(proto, helpers = {}) {
   const { storeSafe, notifyUserDm, isUnslicedFile, PICKUP_CODE_TTL_MS } = helpers;
@@ -1084,10 +1085,11 @@ function installAcceptance(proto, helpers = {}) {
             `（仅「${dispatchableStatuses.join('」/「')}」可人工直发；待审批单请先完成审批）`
           );
         }
-        // 未切片文件闸（2026-10-06）：人工恢复 stl/step 同样会打裸文件
-        if (isUnslicedFile(localRecord)) {
-          throw new Error(`「${localRecord.fileName}」是未切片模型——人工恢复仅支持 3mf 切片产物`);
-        }
+        // 未切片文件闸（2026-10-06）退役改道（v187，曼波令「自切片产物通吃所有机型」）：
+        // 旧闸顾虑「人工恢复 stl/step 会打裸文件」——恢复实际走 enqueue→dispatchLocked，
+        // 那里 isUnslicedFileName 触发 autoSlice.ensureSliced（拓竹/闪铸档 v187 全支持），
+        // 裸文件永不上机。闸退役为放行；「打裸文件」防线由分发链 autoSliced+无刀轨
+        // fail-closed（dispatcher v100 闸）承担，且放弃池模型直投单（008-010 型）恢复不再被挡。
         task = buildLocalTask(localRecord);
       }
     }
@@ -1110,11 +1112,13 @@ function installAcceptance(proto, helpers = {}) {
     }
 
     // 品牌隔离硬校验（2026-10-27 改派批）：人工直发/改派同样不许跨品牌——3mf 打到
-    // 闪铸、闪铸 gcode 打到拓竹都是废件。内嵌机型优先，扩展名兜底
+    // 闪铸、闪铸 gcode 打到拓竹都是废件。内嵌机型优先，扩展名兜底。
+    // v187：未切片模型（stl/step）豁免——模型文件切片前无固有品牌，分发/直发时刻按目标
+    // 机型现场切片（拓竹/闪铸各自 Orca 档）；切片产物仍硬拦（打废件防线不动）。
     {
       const fileBrand = brandForFileWithMeta(task.fileName, task.machineModel);
       const targetBrand = printerManager.brandOf(printer.model) || 'bambu';
-      if (fileBrand !== targetBrand) {
+      if (!isUnslicedFileName(task.fileName || '') && fileBrand !== targetBrand) {
         throw new Error(
           `「${task.fileName}」是${fileBrand === 'flashforge' ? '闪铸' : '拓竹'}格式文件，` +
           `打不了${targetBrand === 'flashforge' ? '闪铸' : '拓竹'}机「${printer.name}」——两品牌切片格式互不兼容`

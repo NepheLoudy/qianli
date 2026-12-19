@@ -556,7 +556,7 @@ function smSubmitArgs() {
   const noFingerprint = sliced && !probePending && !SLICED_PROBE.machineModel;
   const candidates = sliced
     ? ((SLICED_PROBE && Array.isArray(SLICED_PROBE.allowedPrinters)) ? SLICED_PROBE.allowedPrinters.map((p) => p.name) : [])
-    : (window.__printers || []).filter((p) => p.brand !== 'flashforge' && p.autoDispatch !== false).map((p) => p.name);
+    : (window.__printers || []).filter((p) => p.autoDispatch !== false).map((p) => p.name); // v187：模型直投候选含闪铸
   return { dispatch: common, auto: { candidates, mode: sliced ? 'sliced' : 'model', noFingerprint }, probePending };
 }
 
@@ -595,9 +595,10 @@ function updateAssignedPrinterHint() {
   }
 }
 
-/** 指定打印机候选过滤（2026-10-16 品牌过滤 → 2026-11-06 机型锁定改版）：切片件只给
- *  服务端探测名单（内嵌机型+互打组）；模型直投给拓竹机（闪铸需预先切好 gcode，
- *  分发链不接受模型直投——2026-10-28 口径）。探测失败/无指纹给全量（不按扩展名猜品牌） */
+/** 指定打印机候选过滤（2026-10-16 品牌过滤 → 2026-11-06 机型锁定改版 → v187 模型直投
+ *  放行闪铸）：切片件只给服务端探测名单（内嵌机型+互打组）；模型直投给全部 autoDispatch 机
+ *  （v187 起分发时刻按目标机型现场切片：拓竹 BBL 档/闪铸 Flashforge 档，2026-12-19 实测）。
+ *  探测失败/无指纹给全量（不按扩展名猜品牌） */
 function refreshPrinterDatalist() {
   const el = $('printerNameList');
   if (!el) return;
@@ -611,7 +612,9 @@ function refreshPrinterDatalist() {
         list = printers.filter((p) => allowed.has(p.name));
       } // 无探测结果：全量 + 提示（不猜）
     } else {
-      const filtered = printers.filter((p) => p.brand !== 'flashforge');
+      // v187（曼波令「自切片产物通吃所有机型」）：模型直投不再排除闪铸——分发时刻按
+      // 目标机型现场切片（拓竹/闪铸各自 Orca 档，2026-12-19 实测 A5P 档产出正常）
+      const filtered = printers.filter((p) => p.autoDispatch !== false);
       if (filtered.length) list = filtered;
     }
   }
