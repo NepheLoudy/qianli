@@ -215,6 +215,9 @@ check('v188 RTSPS timelapse 呼吸间隔（曼波归因令：v181 常驻拉流�
   // 失联断路器（傍晚实锤升级：呼吸间隔后 H2D 仍断+C5P 跟断——对失联设备重连轰炸是钉死主因）
   assert.ok(/if \(printer\.stateStale\)/.test(src), 'loopTick 必须有失联断路器');
   assert.ok(src.includes('scheduleLoop(name, STALE_RETRY_MS)'), '失联期间必须停拉流只留复查节拍');
+  // v190 持闸让位（004 件实拍被录像占流饿死，闸挂 9.8h 摘不掉——闪铸 8080 单客户端雷复发）
+  assert.ok(/if \(printer\.receiptHold\)/.test(src), '持闸期必须让位视觉验收（录像不占流）');
+  assert.ok(src.includes('录像让位视觉验收拉流'), '让位需日志点名（可观测）');
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);

@@ -299,6 +299,20 @@ async function loopTick(name) {
     return;
   }
   st.stalePausedLogged = false;
+  // v190（曼波 12-19 追问「件真打完了吗」暴露：004 取件回执后闸挂 9.8h 摘不掉——拍照
+  // EOF）：**持闸期让位视觉验收**——闪铸 8080 单客户端，录像循环占流把验收拍照饿死
+  // （ff-camera 记忆雷的当场复发，A5P R20261217-001 闸同因卡两天）。持闸期=件已打完
+  // 等清板，录像价值最低而摘闸刚需最高：闸在就不拉流，5 分钟复查，闸摘自动恢复。
+  // RTSP 机同样受益（拓竹验收抽帧与录像拉流也互踩，12-19 凌晨 H2D 抽帧超时 20s 实案）。
+  if (printer.receiptHold) {
+    if (!st.holdPausedLogged) {
+      st.holdPausedLogged = true;
+      log(`${name} 取件闸挂起（${printer.receiptHold.recordId}）——录像让位视觉验收拉流，5 分钟后复查`);
+    }
+    scheduleLoop(name, STALE_RETRY_MS);
+    return;
+  }
+  st.holdPausedLogged = false;
   if (activeFfmpeg >= MAX_CONCURRENT) { scheduleLoop(name, 30000); return; } // 资源护栏满载让路，不计失败
   const tier = currentTier(name);
   const r = await recordSegment(printer, tier);
