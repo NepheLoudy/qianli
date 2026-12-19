@@ -407,6 +407,35 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
       'manager.getApiStates 必须透出 halfDead（此前 flashforge.js 只写不读）');
     assert.ok(/consecutiveErrors = 0;[\s\S]{0,220}?this\.serviceHalfDead = false/.test(ffSrc),
       '轮询成功路径必须复位 serviceHalfDead（服务恢复徽标要能自动摘除）');
+    // ③bis v191 P0（12-19 晚实锤）：上传通道的 terminated 不得置「机器半死」标——
+    // C5P 三连失败被熔断转放弃池 + 群播「建议断电重启」，而该机 8h 后连传两次皆成功、
+    // 从未断电从未需要重启（断电重启是我们喊错的）。真判据=轮询通道（/detail）不通。
+    const rawFetchBlock = ffSrc.slice(ffSrc.indexOf('async rawFetch('), ffSrc.indexOf('async postJson('));
+    assert.ok(rawFetchBlock.length > 0, 'rawFetch 方法体必须在位');
+    assert.ok(!rawFetchBlock.includes('this.serviceHalfDead = true'),
+      'rawFetch 不得置 serviceHalfDead（上传通道 RST 不等于机器半死——v191 P0）');
+    assert.ok(!/rawFetch[\s\S]{0,900}?terminated[\s\S]{0,200}?serviceHalfDead = true/.test(ffSrc),
+      '上传/开打通道的 terminated 不得写半死标（半死标只由轮询通道 pollOnceInner 置位）');
+    // 半死标只能来自轮询 catch
+    assert.ok(/pollOnceInner[\s\S]{0,1400}?serviceHalfDead = true/.test(ffSrc),
+      'serviceHalfDead=true 必须只在轮询失败路径（/detail 不通）置位');
+    // ③ter v191 P0（料型哨兵）：固件把「未申报」写成字符串 "None"，原样采信=凭空造出
+    // 一个叫 "None" 的假料型 → 分发层 v189 核对判「申报与用料不符」→ 带材料的闪铸
+    // 模型直投单被确定性拒收（料位日志「右进料口:None」实证）。必须归一为空。
+    assert.ok(ffSrc.includes('normalizeDeclaredType'), 'flashforge.js 必须有申报料型归一函数');
+    assert.ok(/DECLARED_TYPE_SENTINELS\s*=\s*new Set\(\[/.test(ffSrc), '哨兵值集合必须在位');
+    assert.ok(/'none'/.test(ffSrc) && /'null'/.test(ffSrc),
+      '哨兵集合必须含 none/null（固件 Python None 的 JSON 序列化形态）');
+    assert.ok(/type:\s*normalizeDeclaredType\(declaredType\)/.test(ffSrc),
+      'getAmsTrays 的 type 必须走归一函数（不得原样 String(x||\"\").trim()）');
+    // ③quater 分发层熔断收窄：半死熔断必须同时要求「上传 RST」+「轮询亦不通」
+    const dispSrc = read('src/services/dispatcher.js');
+    const halfDeadBlock = dispSrc.slice(dispSrc.indexOf('const ffHalfDead ='), dispSrc.indexOf('const ffHalfDead =') + 400);
+    assert.ok(halfDeadBlock.includes('halfDead'), '半死熔断判定必须读 printer.halfDead（轮询侧证据）');
+    assert.ok(/printer\.halfDead === true/.test(halfDeadBlock),
+      '半死熔断必须要求轮询亦不通（仅上传 RST 不熔断——v191 P0）');
+    assert.ok(dispSrc.includes('判为本次上传失败可重试（非机器半死）'),
+      '仅上传 RST 时的如实归因日志必须在位（不喊半死/不喊断电重启）');
     // ④ 死链退役锚：三层裸 gcode 死链 + sftpPut/ssh2 不复存在
     assert.ok(!routes.includes("router.post('/:id/print'"), 'POST /:id/print 端点应已退役（零活调用方）');
     assert.ok(!/\bstartPrintOnPrinter\s*\(/.test(managerSrc), "manager.startPrintOnPrinter 应已退役（函数与调用形态零残留；注释留痕提及函数名不计）");

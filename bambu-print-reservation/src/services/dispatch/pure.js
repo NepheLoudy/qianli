@@ -266,6 +266,22 @@ function hexToRgb(hex) {
  * （2026-12-05 D 线拆分：本函数为唯一权威实现——reservation.js 初审原手抄副本
  * 已删除改 require 本模块，双份口径不复存在。）
  */
+// v191（12-19 晚 P0 实锤）：**料型哨兵值**——固件把「未申报」写成字符串 "None"
+// （Python None 的 JSON 序列化），不是空串。原样当料型 = 凭空造出一个叫 "NONE"
+// 的假料型 → materialMatch("PLA","NONE")=false → 分发层 v189 核对判「申报与用料不符」
+// → **任何带材料的闪铸模型直投单被确定性拒收**（料位日志「右进料口:None」实证）。
+// 哨兵值一律视为「机器不知道装的什么」（=未申报，如实空着不臆造）。
+// ⚠ 口径双守：源侧 src/printer/flashforge.js 有同款归一（normalizeDeclaredType），
+//   本模块是**消费侧第二道防线**（防历史档/其它客户端/回灌数据灌入假料型）。
+//   两处集合内容必须一致——改一处记得改另一处（纯函数层不得 require printer 层，
+//   会把 feishu client 拉进打印机模块）。
+const MATERIAL_TYPE_SENTINELS = new Set([
+  'NONE', 'NULL', 'NIL', 'UNDEFINED', 'N/A', 'NA', '-', '--', '未知', 'UNKNOWN',
+]);
+function materialTypeSentinel(v) {
+  const s = String(v == null ? '' : v).trim().toUpperCase();
+  return !s || MATERIAL_TYPE_SENTINELS.has(s);
+}
 function materialMatch(required, trayType) {
   const a = String(required || '').trim().toUpperCase();
   const b = String(trayType || '').trim().toUpperCase();
@@ -481,6 +497,8 @@ module.exports = {
   colorDistance,
   hexToRgb,
   materialMatch,
+  MATERIAL_TYPE_SENTINELS,
+  materialTypeSentinel,
   materialCover,
   autoMapEntry,
   buildAmsMapping,

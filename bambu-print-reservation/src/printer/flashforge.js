@@ -60,6 +60,18 @@ const HTTP_TIMEOUT_MS = 8000;
 const UPLOAD_TIMEOUT_MS = Number(process.env.FF_UPLOAD_TIMEOUT_MS || 120 * 1000);
 const PRINT_TIMEOUT_MS = Number(process.env.FF_PRINT_TIMEOUT_MS || 60 * 1000);
 
+// v191（12-19 晚 P0 实锤）：固件申报料型的「未申报」哨兵值归一——
+// 闪铸固件把空申报写成字符串 "None"（Python None 的 JSON 序列化），不是空串。
+// 原样采信 = 凭空造出一个叫 "None" 的假料型：分发层 v189 核对会判「申报与用料不符」
+// → 任何带材料的闪铸模型直投单被确定性拒收（料位日志「右进料口:None」实证）。
+// 归一为空 = 如实表达「机器不知道装的什么」，不臆造。
+const DECLARED_TYPE_SENTINELS = new Set(['none', 'null', 'nil', 'undefined', 'n/a', 'na', '-', '--', '未知', 'unknown']);
+function normalizeDeclaredType(value) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) return '';
+  return DECLARED_TYPE_SENTINELS.has(s.toLowerCase()) ? '' : s;
+}
+
 // Creator 5 料站调色板（2026-10-17 官方协议档案实锤，Creator 5 Filament Palette）：
 // msConfig_cmd 的 mt 必须逐字命中 21 料名、rgb 必须带 # 且精确匹配 24 色（大小写敏感，
 // 不匹配会静默存成 #FFFFFF）——写入前本地校验，避免静默白化。AD5M（A5P）无料站概念。
@@ -290,9 +302,16 @@ class FlashforgeClient {
     // v189（曼波问「你确定 A5P 里装的是 PLA 吗」实锤）：固件有 left/rightFilamentType
     // 申报字段（屏幕装载耗材时人填，未填=空串）——此前根本没读，白白瞎掉料型感知。
     // 非空即采信进 type（观察台渲染+分发核对用），空=机器不知道装的什么（如实空着不臆造）。
+    // v191（12-19 晚 P0 实锤）：固件把「未申报」写成**字符串 "None"**（Python None 的
+    // JSON 序列化），不是空串——原样采信会让 type="None" 变成一个「假料型」：
+    //   ①分发层 v189 核对：declared=["NONE"]，materialMatch("PLA","NONE")=false
+    //     → 判定「申报与用料不符」→ **任何带材料的闪铸模型直投单被确定性拒收**；
+    //   ②观察台渲染出「右进料口:None」（料位日志实证）；
+    //   ③candidateTrays 池多一个假槽 → materialCover 把"无对应料"误报给用户。
+    // 哨兵值一律归一为空（=机器不知道装的什么，如实空着不臆造）。
     const push = (slot, weight, declaredType) => trays.push({
       slot,
-      type: String(declaredType || '').trim(),
+      type: normalizeDeclaredType(declaredType),
       colorHex: '',
       active: true,
       external: true,
@@ -670,9 +689,13 @@ class FlashforgeClient {
       clearTimeout(timer);
       // v129：terminated = 服务端中途断开（8080 半死 RST 指纹，区别于超时 abort 的
       // 「TimeoutError」）——透传给分发层做首轮熔断判定
-      if (String(err.message || '') === 'terminated') {
-        this.serviceHalfDead = true;
-      }
+      // v191（12-19 晚 P0 实锤）：**上传/开打通道**的 terminated 不得置「机器半死」标——
+      // 12-19 C5P 三连失败实案：/uploadGcode 一次 RST（terminated）就把机器标成半死，
+      // 分发层据此判「重试必败」→ 首轮熔断转放弃池 + 群播「建议断电重启」；
+      // 而该机事后自愈（8h 后连传两次小文件皆 code:0 Success）、从未断电、从未需要重启——
+      // 「断电重启」是我们自己喊错的，且三个本可重试的单被打进放弃池。
+      // 真正判据 = **轮询通道**（/detail）连续不通（pollOnceInner 的 catch 处置），
+      // 上传通道 RST 只算本次上传失败（可重试），两者不再混同。
       throw err;
     }
   }

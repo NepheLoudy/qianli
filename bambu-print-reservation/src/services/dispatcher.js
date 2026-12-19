@@ -37,6 +37,7 @@ const {
   colorDistance,
   hexToRgb,
   materialMatch,
+  MATERIAL_TYPE_SENTINELS,
   buildAmsMapping,
   ffDialogBlockPrinter,
   loadTaskFile,
@@ -1094,7 +1095,15 @@ class Dispatcher {
       if ((isUnslicedFileName(task.fileName || '') || isEngineering3mf) && isLocalTask(task)
         && (printer.brand === 'flashforge')) {
         const wantMat = String(task.materialType || '').trim().toUpperCase();
-        const declared = (printer.ams || []).map((t) => String(t.type || '').trim().toUpperCase()).filter(Boolean);
+        // v191（12-19 晚 P0 实锤）：申报料型入池前**再过滤一遍哨兵值**——
+        // 固件把「未申报」写成字符串 "None"（Python None 的 JSON 序列化），
+        // 原样入池 = 凭空造出一个叫 "NONE" 的假料型 → materialMatch("PLA","NONE")=false
+        // → 「申报与用料不符」→ **任何带材料的闪铸模型直投单被确定性拒收**
+        // （料位日志「右进料口:None」实证）。源侧 flashforge.js 已归一，此处再守一道：
+        // 路径不同（历史档/其它客户端/回灌数据）漏过一个哨兵，也不该把整单拒了。
+        const declared = (printer.ams || [])
+          .map((t) => String(t.type || '').trim().toUpperCase())
+          .filter((dt) => dt && !MATERIAL_TYPE_SENTINELS.has(dt));
         if (wantMat && declared.length) {
           const covered = declared.some((dt) => materialMatch(wantMat, dt) !== false);
           if (!covered) {
@@ -1309,12 +1318,24 @@ class Dispatcher {
       // v129b 闪铸 Web 服务半死熔断（曼波令「程序架构设计问题」实案 R20261122-005）：
       // terminated=8080 RST 指纹（A5P 固件挂死）——确定性失败，重试必败。首轮即熔断
       // 转放弃池+播报，不烧 3 次重试；恢复（断电重启）后人工从放弃池恢复
+      // v191（12-19 晚 P0 实锤修正）：**不再凭「上传通道一次 RST」判半死**——
+      // C5P 三连失败实案：/uploadGcode 一次 terminated 就被熔断转放弃池 + 群播
+      // 「建议断电重启」，而该机 8h 后连传两次小文件皆 code:0 Success（从未断电、
+      // 从未需要重启）——「断电重启」是我们自己喊错的，三个本可重试的单被打进放弃池。
+      // 真判据 = **该机轮询通道也不通**（printer.halfDead：/detail 连续 terminated
+      // 才置位，v191 已把上传通道从置位路径摘掉）——半死标 + 轮询不通双条件才熔断。
+      // 只上传 RST 而轮询正常 = 本次上传失败（机器忙/固件拒收），走正常重试链。
       const ffHalfDead = printer.brand === 'flashforge'
-        && (err.message || '').includes('terminated');
+        && (err.message || '').includes('terminated')
+        && printer.halfDead === true;
       if (ffHalfDead && !err.noRetry) {
         err.noRetry = true;
-        console.warn(`[分发] ⚠️ ${printer.name} Web 服务半死（terminated RST 指纹）——首轮熔断转放弃池，建议断电重启`);
+        console.warn(`[分发] ⚠️ ${printer.name} Web 服务半死（terminated RST 指纹 + 轮询亦不通）——首轮熔断转放弃池，建议断电重启`);
         plaza.append({ event: '打印机服务半死', title: `${printer.name} Web 服务无响应（terminated）——建议断电重启，恢复后从放弃池恢复任务` });
+      } else if (printer.brand === 'flashforge' && (err.message || '').includes('terminated')) {
+        // v191：仅上传通道 RST、轮询正常——如实归因为「本次上传被拒/中断」，不喊半死、
+        // 不熔断，转正常重试（机器忙/固件瞬时拒收多数可重试成功）。
+        console.warn(`[分发] ${task.recordId} ${printer.name} 上传被拒/中断（terminated）——轮询正常，判为本次上传失败可重试（非机器半死）`);
       }
       // v112 存储熔断（曼波令）：553+sdcard=false（client 层 storageOffline 标记）=
       // 机端存储掉挂载（U 盘被拔/卡掉挂，X1C 11-08 与 H2D 11-15 两案）——确定性失败，

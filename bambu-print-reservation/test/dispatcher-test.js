@@ -380,6 +380,49 @@ check('v187 静态锚：工程 3mf 品牌闸豁免口径四处统一（谓词不
   assert.ok(acc.includes('isEngineeringTask(task)'), '人工直发品牌闸须豁免工程件');
 });
 
+check('v191 静态锚：料型哨兵值双守（固件 "None" 假料型 → 带材料单被确定性拒收）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const pure = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');
+  const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  const ff = fs.readFileSync(path.join(__dirname, '../src/printer/flashforge.js'), 'utf8');
+  // 消费侧第二道防线
+  assert.ok(pure.includes('MATERIAL_TYPE_SENTINELS'), 'pure 必须保有料型哨兵集合（单一真源）');
+  assert.ok(pure.includes('function materialTypeSentinel('), 'pure 必须提供哨兵判定函数');
+  assert.ok(disp.includes('MATERIAL_TYPE_SENTINELS'), 'dispatcher 必须引用 pure 的哨兵集合（不得自写第二份）');
+  assert.ok(disp.includes('!MATERIAL_TYPE_SENTINELS.has(dt)'), '申报料型入池前必须过滤哨兵');
+  // 源侧归一
+  assert.ok(ff.includes('normalizeDeclaredType'), 'flashforge 源侧必须有归一函数');
+  // 行为验证：哨兵不参与匹配（真料型仍可匹配）
+  const { materialMatch, materialTypeSentinel } = require('../src/services/dispatch/pure');
+  assert.strictEqual(materialTypeSentinel('None'), true, '"None" 必须判为哨兵（未申报）');
+  assert.strictEqual(materialTypeSentinel('none'), true, '哨兵判定必须大小写不敏感');
+  assert.strictEqual(materialTypeSentinel('PLA'), false, '真料型不得被当哨兵');
+  assert.strictEqual(materialTypeSentinel(''), true, '空串=未申报');
+  assert.strictEqual(materialMatch('PLA', 'None'), false, '哨兵不得匹配任何材料（这正是拒收根因）');
+  assert.strictEqual(materialMatch('PLA', 'PLA'), 'exact', '真料型匹配不受影响');
+  assert.strictEqual(materialMatch('PLA', 'PLA-HF'), 'family', '家族软匹配不受影响');
+  assert.strictEqual(materialMatch('PLA', 'PLA-CF'), false, 'CF 互斥闸不受影响（基材↔-CF 仍拒绝）');
+});
+
+check('v191 静态锚：上传通道 RST ≠ 机器半死（熔断收窄到轮询亦不通）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  const ff = fs.readFileSync(path.join(__dirname, '../src/printer/flashforge.js'), 'utf8');
+  // 半死熔断必须双条件
+  assert.ok(/printer\.halfDead === true/.test(disp), '半死熔断必须要求轮询亦不通（printer.halfDead）');
+  // 上传通道不得置半死标
+  const rawFetch = ff.slice(ff.indexOf('async rawFetch('), ff.indexOf('async postJson('));
+  assert.ok(!rawFetch.includes('serviceHalfDead = true'), '上传/开打通道不得置半死标（v191 P0）');
+  // 半死标只由轮询通道置位
+  assert.ok(/pollOnceInner[\s\S]{0,1400}?serviceHalfDead = true/.test(ff), '半死标只由轮询失败路径置位');
+  // 群播口径：不得凭上传 RST 喊「建议断电重启」
+  const block = disp.slice(disp.indexOf('const ffHalfDead ='), disp.indexOf('const ffHalfDead =') + 900);
+  assert.ok(block.includes('建议断电重启'), '双条件成立时的断电建议文案保留');
+  assert.ok(block.includes('判为本次上传失败可重试（非机器半死）'), '仅上传 RST 时须如实归因为可重试');
+});
+
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
   const fs = require('fs');
   const path = require('path');
