@@ -2588,7 +2588,7 @@
 - **C5P Web 服务半死实锤**（terminated RST 指纹，8898 上传被掐/8080 拒连/录像连 3 次失败退避）：008-010 三单 cautious 二连放行摘闸后分发连试 3 次全灭进放弃池，手动恢复必败——**需现场断电重启后才能从放弃池恢复**（排队流该做的全对：007 直打完成→挂 external 闸→cautious 二连放行→分发，卡在机器本身）。
 - 012 特种单强制放行全链闭环（放闸→H2D RUNNING→完成→杨思萌取件回执）。
 
-## v187 · 2026-12-19 · 待回填 · feat
+## v187 · 2026-12-19 · e891078 · feat
 **模型直投放行闪铸机型（Orca 2.4.2 Flashforge 档自动切片）+ C5P 弹窗纠正——曼波令「只要产出是 gcode.3mf 并设好盘面和打印机就完全可以分发」「c5p 不同于 a5p，弹窗不会挡」**
 
 ### 一、模型直投闪铸自动切片（新功能）
@@ -2606,6 +2606,9 @@
 ### 三、前端（F 工位并行 + 主会话）
 - `index-submit.js`/`approve.html`/`state-machine.js`：模型直投候选不再排除闪铸（autoDispatch 过滤保留）；审批「通过并分发」目标机列表未切片单含闪铸、切片产物仍品牌锁；文案「仅拓竹机型」退役；guide.html 闪铸不支持自切片段落改写；index.html 文件 label 补「模型直投可指定拓竹或闪铸」。
 
-### 四、测试
-- `auto-slice-test` +3（闪铸档位/vendor/bedType/未知闪铸机型抛错/CF 跨品牌防线）；`ops-test` 拦截断言反转为放行断言（v187 语义变更旧断言反转惯例）+ 补切片件跨品牌仍拦回归；`dispatcher-test` 两处静态锚随真源形态改 + C5P/A5P 功能断言。全量 `npm test` REAL_EXIT=0（尾部视觉矩阵 2 FAIL 为基准漂移存量）。
-- 待办：A5P 实弹测试单（零件1.step 自切片成功打印一次，曼波指定验证项）。
+### 四、实弹验收（曼波指定验证项）
+- **R20261219-004**（`零件1.step` → 闪铸A5P，PLA，模型直投）**打印完成 prog=100%**——全链真机跑通，分发日志逐行对应设计：`[DBG-BRAND] 闪铸A5P | AD5M Pro | flashforge | file: 零件1.step`（未切片品牌闸豁免）→`已自动通过入队`（v186 遵从指定机）→`模型单自动切片：1 件/盘（回读拟合 100% pass）`（**autoSlice Flashforge 档真切**）→`闪铸直通：提取内嵌 gcode 53KB → print_R20261219-004.gcode`（**dispatcher bufferIs3mf 修正生效**——旧代码对 .step 源名恒不触发提取，会把整包 3mf 误传闪铸固件）→`无 T 指令（机端用当前默认喷头）`→ 打印完成。
+
+### 五、测试
+- `auto-slice-test` +3（闪铸档位/vendor/bedType/未知闪铸机型抛错/CF 跨品牌防线）；`ops-test` 拦截断言反转为放行断言（v187 语义变更旧断言反转惯例）+ 补切片件跨品牌仍拦回归；`dispatcher-test` 两处静态锚随真源形态改 + C5P/A5P 功能断言（AD5M Pro/5M=true，Creator 5 Pro/Creator 5=false）。全量 `npm test` REAL_EXIT=0（尾部视觉矩阵 2 FAIL 为基准漂移存量，与本批无关）。
+- 遗留：A5P 实弹已完成；C5P 008-010 放弃池三单待断电重启后恢复（terminated 真因待现场定性，勿臆断）。
