@@ -284,12 +284,15 @@ class FlashforgeClient {
       }));
     }
     const trays = [];
-    // 5M 系机端不上报料名/颜色——余量走独立字段（remainUnit='g'），不冒充材料类型：
+    // 5M 系余量走独立字段（remainUnit='g'），不冒充材料类型：
     // 此前把「余量约Xg」塞进 type，监测台当料名渲染、分发映射当材料匹配，两处全被污染
     // （2026-10-22 曼波反馈「A5P 没有 AMS」）
-    const push = (slot, weight) => trays.push({
+    // v189（曼波问「你确定 A5P 里装的是 PLA 吗」实锤）：固件有 left/rightFilamentType
+    // 申报字段（屏幕装载耗材时人填，未填=空串）——此前根本没读，白白瞎掉料型感知。
+    // 非空即采信进 type（观察台渲染+分发核对用），空=机器不知道装的什么（如实空着不臆造）。
+    const push = (slot, weight, declaredType) => trays.push({
       slot,
-      type: '',
+      type: String(declaredType || '').trim(),
       colorHex: '',
       active: true,
       external: true,
@@ -298,8 +301,8 @@ class FlashforgeClient {
     });
     const hasLeft = this.state.leftTemp != null || this.state.estimatedLeftWeight != null;
     const hasRight = this.state.rightTemp != null || this.state.estimatedRightWeight != null;
-    if (hasLeft) push('左进料口', this.state.estimatedLeftWeight);
-    if (hasRight) push(hasLeft ? '右进料口' : '进料口', this.state.estimatedRightWeight);
+    if (hasLeft) push('左进料口', this.state.estimatedLeftWeight, this.state.leftFilamentType);
+    if (hasRight) push(hasLeft ? '右进料口' : '进料口', this.state.estimatedRightWeight, this.state.rightFilamentType);
     return trays;
   }
 

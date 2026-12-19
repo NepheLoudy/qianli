@@ -1086,6 +1086,26 @@ class Dispatcher {
       const isEngineering3mf = /\.3mf$/i.test(task.fileName || '')
         && ((task.modelFeatures && task.modelFeatures.engineering === true)
           || (task.embeddedParams && task.embeddedParams.source === 'engineering'));
+      // v189（曼波问「你确定 A5P 里装的是 PLA 吗」）：闪铸模型直投切片前核对机端申报料型——
+      // 闪铸无 RFID，但屏幕装载耗材时人可填料名（left/rightFilamentType，v189 起读进 ams.type）。
+      // 申报非空且与用料不符 = 确定性打废（PETG 件拿 PLA 参数切必层间弱/反之堵嘴），当场拒收
+      // 走 err.rejection 收尾（换料/改申报后重提），绝不白切白打；申报为空 = 机器不知道装了
+      // 什么（A5P 常态），维持放行但日志点名（无 RFID 机型这是感知上限，靠装载人申报补位）。
+      if ((isUnslicedFileName(task.fileName || '') || isEngineering3mf) && isLocalTask(task)
+        && (printer.brand === 'flashforge')) {
+        const wantMat = String(task.materialType || '').trim().toUpperCase();
+        const declared = (printer.ams || []).map((t) => String(t.type || '').trim().toUpperCase()).filter(Boolean);
+        if (wantMat && declared.length) {
+          const covered = declared.some((dt) => materialMatch(wantMat, dt) !== false);
+          if (!covered) {
+            const rejErr = new Error(`机端申报料型（${declared.join('/')}）与用料「${task.materialType}」不符——闪铸装载时请在屏幕正确申报耗材类型，或换料后重新提交`);
+            rejErr.rejection = true;
+            throw rejErr;
+          }
+        } else if (wantMat && !declared.length) {
+          console.warn(`[分发] ${task.recordId} ${printer.name} 未申报料型（进料口 type 空）——按用料「${task.materialType}」盲切，装载人请确认实际耗材一致`);
+        }
+      }
       if ((isUnslicedFileName(task.fileName || '') || isEngineering3mf) && isLocalTask(task)) {
         autoSliced = await autoSlice.ensureSliced(task, printer);
         if (await checkCancelled('切片完成后')) return; // v163 轮3 C4：切片分钟级窗口取消检查点

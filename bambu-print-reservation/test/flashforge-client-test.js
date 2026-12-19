@@ -116,6 +116,19 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.strictEqual(t1.length, 1);
     assert.strictEqual(t1[0].slot, '进料口');
     assert.strictEqual(t1[0].remain, 912);
+    // v189（曼波问「你确定 A5P 里装的是 PLA 吗」）：屏幕装载申报字段 left/rightFilamentType
+    // 采信进 type——此前该字段根本没读，白白瞎掉闪铸唯一的料型感知通道
+    const declared = new FlashforgeClient(PRINTER);
+    declared.state = { ...DETAIL_INNER, leftFilamentType: 'PLA', rightFilamentType: 'PETG' };
+    const td = declared.getAmsTrays();
+    assert.strictEqual(td[0].type, 'PLA', '左口申报料名必须进 type');
+    assert.strictEqual(td[1].type, 'PETG', '右口申报料名必须进 type');
+    // 未申报（空串）→ type 保持空，不臆造（旧防线：余量字符串绝不冒充料名）
+    const undecl = new FlashforgeClient(PRINTER);
+    undecl.state = { ...DETAIL_INNER, leftFilamentType: '', rightFilamentType: undefined };
+    const tu = undecl.getAmsTrays();
+    assert.strictEqual(tu[0].type, '', '未申报=如实空');
+    assert.strictEqual(tu[1].type, '', '未申报=如实空');
   });
 
   await ok('cameraUrl：优先 /detail 下发，回退 8080 出厂默认', async () => {
