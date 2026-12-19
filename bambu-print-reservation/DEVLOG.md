@@ -2662,3 +2662,21 @@
 - 「A5P 的料型是 PLA」——**仍未实证**：v189 读进的申报字段至今是空/`"None"`（固件未申报），A5P 实际装了什么只有装载人知道；程序侧只能说「机器不知道装的什么」，不能替它断言。
 
 **测试**：dispatcher-test +2（v191 双 P0 静态锚 + 哨兵匹配行为断言：哨兵不匹配任何材料、真料型 exact/family 不受影响、CF 互斥闸不受影响）、flashforge-client-test +1（上传通道不得置半死标 + 哨兵归一锚），全量 npm test REAL_EXIT=0。
+
+## v192 · 2026-12-19 · fix
+**录像通道盲区（v188 只覆盖 RTSP）+ v191 自查抓到的回归修正**
+
+**P0 · v188 呼吸间隔的通道盲区**
+- **事实**：v188 的呼吸间隔条件是 `tier === 'timelapse' && printer.camera === 'rtsp'` —— **闪铸（A5P/C5P）与 A1mini/P1S 走 MJPEG 通道，全程无间隔**（每 5s 续一段，帧率自校准实测能到 10→16 fps 量级）。等于「只给 RTSP 那台限了流，MJPEG 那几台照旧全速拉」。
+- **代价（12-19 晚）**：C5P 录像段连续超时（`段超时（>690s）——taskkill 整树（拉流挂死态自退）`、`录段失败（第 N/3 次）: ffmpeg 退出码 null`）→ 随后 **8898 与 8080 双 timeout**（整机网络层卡死）→ 轮询 5 连败 `This operation was aborted` → `⚠️ Web 服务连续 5 次无响应——疑似半死，建议断电重启`。断路器已停拉流，**C5P 仍未回线**。
+- **对照证据**：**A5P 反而恢复**——它挂着取件闸（`external-打印件petg...`），v190 的「持闸期录像让位」正好让它停拉流 → 链路自愈。同一个补丁成了 A5P 的救命稻草。
+- **4A 网关侧铁证**（C5P 到底怎么了）：`ip neigh` 显示 `192.168.2.226 … probes 4 INCOMPLETE`（**连 ARP 都无应答**，而 A5P `.223` 是 REACHABLE）；hostapd 日志 `STA c0:8b:27:31:2c:01`（C5P 的 MAC）**13:03:29 disassociated due to inactivity**（已不关联 AP）；conntrack 里小电脑→`.226:8898` 多个 `SYN_SENT … packets=1 [UNREPLIED]`（SYN 出去连 RST 都没有）。**结论：C5P 已脱网（设备端掉线），需现场处置——这是「哪个机子铁证需要重启」的答案（只有它）**。
+- **教训**：v188 的因果（拉流与状态链路争同一根 WiFi → 压垮）**只验了 RTSP 一条通道就推广到全机型**，是「拿一台机器的先例硬套另一台」的变种（通道不同则负载形态不同：MJPEG 经本地代理 + 闪铸 8080 单客户端 + 帧率高 1~2 个数量级）。
+- **修**：①呼吸间隔**按通道分档**——MJPEG 走 `VISUAL_MJPEG_GAP_MS`（默认 5min，延时档才限；print 档=在打+尾随 30min 仍连续，打印全程录像是 v181 核心价值不动）；②**拉流挂死态（段超时）单列计数**——挂死 = 这台的流/链路此刻极不健康，普通失败 15s 后重试等于持续加害，挂死态连发 ≥2 次即长退避 30min（`VISUAL_WATCHDOG_BACKOFF_MS`），让链路自己缓过来。
+
+**v191 自查抓到的回归（差点把 v129 的防线修没）**
+- **问题**：v191 把熔断收窄为 `terminated && printer.halfDead`，但**分发链上的 printer 对象来自 `getAvailablePrinters()`（= `printerStates` 原始对象），而 `halfDead` 此前只在 `manager.getApiStates()` 的派生层附加** → 读到 `undefined` → 双条件恒 false → **真半死机永远不再熔断**（v129 建立的「确定性失败不烧 3 次重试」防线被修没了）。
+- **修**：①`dispatcher._flashforgeHalfDead(printerId)` **实时查 `client.serviceHalfDead`**（真源唯一，`manager.getClient` 取），不读对象快照；②`manager.updateState`（printerStates 唯一写入口）双写同步 `halfDead`，观察台与分发链同源。
+- 附：同批修了自己写错的一条断言（`includes('halfDead')` 撞驼峰 `ffHalfDead` 恒 false——大小写敏感的 `includes` 是隐形坑，同「注释撞锚」教训：断言自己写错时红的是测试不是代码）。
+
+**测试**：dispatcher-test +2（v191 双 P0 锚 + v192 通道分档锚 + 实时查 client 锚）、flashforge-client-test 断言修正、visual-recorder-test 锚更新（旧断言写死了 RTSP-only，正是 v192 要改的盲区）。部署前闸门拦下一次（flashforge-client-test 红）——断言修正后全绿再上线。
