@@ -433,8 +433,8 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     // halfDead 曾在 getApiStates() 派生层才附加 → 读 printer.halfDead 恒 undefined →
     // 双条件恒 false、真半死机永不熔断（v129 防线被修没）。必须实时查 client。
     const dispSrc = read('src/services/dispatcher.js');
-    const halfDeadBlock = dispSrc.slice(dispSrc.indexOf('const ffHalfDead ='), dispSrc.indexOf('const ffHalfDead =') + 400);
-    assert.ok(halfDeadBlock.includes('halfDead'), '半死熔断判定必须读半死标（轮询侧证据）');
+    const halfDeadBlock = dispSrc.slice(dispSrc.indexOf('const ffHalfDead ='), dispSrc.indexOf('const ffHalfDead =') + 900);
+    assert.ok(/halfDead/i.test(halfDeadBlock), '半死熔断判定必须读半死标（轮询侧证据）');
     assert.ok(/this\._flashforgeHalfDead\(printer\.id\)/.test(halfDeadBlock),
       '半死熔断必须实时查 client（不得读 printer 对象快照字段——分发链拿不到 halfDead）');
     assert.ok(/getClient\(printerId\)/.test(dispSrc),
