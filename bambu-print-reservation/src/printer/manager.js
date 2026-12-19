@@ -298,6 +298,15 @@ class PrinterManager {
       }
     }
     const next = { ...prev, ...patch, lastUpdate: new Date() };
+    // v192（自查抓到的回归修正）：**半死标双写到 printerStates 底层**——
+    // v191 把分发层熔断收窄为 `terminated && printer.halfDead`，但分发链上的 printer
+    // 对象来自 getAvailablePrinters()（= printerStates 原始对象），而 halfDead 此前
+    // **只在 getApiStates() 的派生层附加** → 分发链读到 undefined → 双条件恒 false
+    // → **真半死机永远不再熔断**（把 v129 的确定性失败防线修没了）。
+    // 修法：半死标在 updateState（printerStates 唯一写入口）同步落一次，
+    // getApiStates() 那层保留（派生层再算一次，值同源）。
+    const client = this.clients[printerId];
+    if (client) next.halfDead = Boolean(client.serviceHalfDead);
     this.printerStates[printerId] = next;
   }
 

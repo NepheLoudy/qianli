@@ -411,7 +411,15 @@ check('v191 静态锚：上传通道 RST ≠ 机器半死（熔断收窄到轮�
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   const ff = fs.readFileSync(path.join(__dirname, '../src/printer/flashforge.js'), 'utf8');
   // 半死熔断必须双条件
-  assert.ok(/printer\.halfDead === true/.test(disp), '半死熔断必须要求轮询亦不通（printer.halfDead）');
+  assert.ok(/printer\.halfDead === true/.test(disp) || /this\._flashforgeHalfDead\(printer\.id\)/.test(disp),
+    '半死熔断必须读半死标（轮询侧证据）');
+  // v192 自查抓到的回归：printer 对象来自 getAvailablePrinters()（printerStates 原始对象），
+  // halfDead 曾在 getApiStates() 派生层才附加 → 直接读 printer.halfDead 恒 undefined
+  // → 双条件恒 false → 真半死机永不熔断（v129 防线被修没）。必须实时查 client。
+  assert.ok(/this\._flashforgeHalfDead\(printer\.id\)/.test(disp),
+    '熔断判定必须实时查 client（不得读 printer 对象快照字段——分发链拿不到 halfDead）');
+  assert.ok(disp.includes('_flashforgeHalfDead(printerId)'), '必须有 _flashforgeHalfDead 辅助方法');
+  assert.ok(/getClient\(printerId\)/.test(disp), '半死标真源是 client.serviceHalfDead（经 manager.getClient 取）');
   // 上传通道不得置半死标
   const rawFetch = ff.slice(ff.indexOf('async rawFetch('), ff.indexOf('async postJson('));
   assert.ok(!rawFetch.includes('serviceHalfDead = true'), '上传/开打通道不得置半死标（v191 P0）');
@@ -421,6 +429,20 @@ check('v191 静态锚：上传通道 RST ≠ 机器半死（熔断收窄到轮�
   const block = disp.slice(disp.indexOf('const ffHalfDead ='), disp.indexOf('const ffHalfDead =') + 900);
   assert.ok(block.includes('建议断电重启'), '双条件成立时的断电建议文案保留');
   assert.ok(block.includes('判为本次上传失败可重试（非机器半死）'), '仅上传 RST 时须如实归因为可重试');
+});
+
+check('v192 静态锚：录像呼吸间隔按通道分档（v188 只覆盖 RTSP 的通道盲区）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../src/services/visualRecorder.js'), 'utf8');
+  assert.ok(src.includes('MJPEG_TIMELAPSE_GAP_MS'), 'MJPEG 通道必须有独立呼吸间隔常量');
+  assert.ok(/camera === 'mjpeg' \? MJPEG_TIMELAPSE_GAP_MS/.test(src), 'MJPEG 通道必须走自己的间隔');
+  assert.ok(!/tier === 'timelapse' && printer\.camera === 'rtsp'/.test(src),
+    '呼吸间隔不得只对 rtsp 生效（闪铸/A1mini/P1S 全程无间隔 = 通道盲区）');
+  // 挂死态（段超时）单列计数：拉流挂死是「持续加害」，不得按普通失败 15s 重轰
+  assert.ok(src.includes('watchdogFired'), '段超时须有独立标记');
+  assert.ok(src.includes('watchdogFailCount'), '挂死态须单列计数（不占普通失败名额）');
+  assert.ok(src.includes('WATCHDOG_BACKOFF_MS'), '挂死态须有长退避常量');
 });
 
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {

@@ -209,15 +209,29 @@ check('v188 RTSPS timelapse 呼吸间隔（曼波归因令：v181 常驻拉流�
   const src = fs.readFileSync(path.join(__dirname, '../src/services/visualRecorder.js'), 'utf8');
   // 常量在位且默认 20 分钟（VISUAL_TIMELAPSE_GAP_MS 可 env 覆盖，0=关闭）
   assert.ok(src.includes('TIMELAPSE_GAP_MS = Number(process.env.VISUAL_TIMELAPSE_GAP_MS'), '呼吸间隔常量必须在位（env 可覆盖）');
-  // 分流逻辑：timelapse+rtsp 走长间隔，print 档（在打）仍连续 5s
-  assert.ok(/tier === 'timelapse' && printer\.camera === 'rtsp'/.test(src), '呼吸间隔只作用于 RTSPS 通道的 timelapse 档');
-  assert.ok(src.includes('scheduleLoop(name, TIMELAPSE_GAP_MS)'), 'timelapse 档段间必须走呼吸间隔');
+  // 分流逻辑：timelapse 档按通道分档走长间隔（v192 前只对 RTSP 生效——通道盲区），
+  // print 档（在打）仍连续 5s
+  assert.ok(/if \(tier === 'timelapse'\)/.test(src), 'timelapse 档必须走呼吸间隔分支');
+  assert.ok(/camera === 'rtsp'[\s\S]{0,120}?TIMELAPSE_GAP_MS/.test(src), 'RTSP 通道走长间隔');
+  assert.ok(src.includes('scheduleLoop(name, gap)'), 'timelapse 档段间必须走按通道分档的间隔');
   // 失联断路器（傍晚实锤升级：呼吸间隔后 H2D 仍断+C5P 跟断——对失联设备重连轰炸是钉死主因）
   assert.ok(/if \(printer\.stateStale\)/.test(src), 'loopTick 必须有失联断路器');
   assert.ok(src.includes('scheduleLoop(name, STALE_RETRY_MS)'), '失联期间必须停拉流只留复查节拍');
   // v190 持闸让位（004 件实拍被录像占流饿死，闸挂 9.8h 摘不掉——闪铸 8080 单客户端雷复发）
   assert.ok(/if \(printer\.receiptHold\)/.test(src), '持闸期必须让位视觉验收（录像不占流）');
   assert.ok(src.includes('录像让位视觉验收拉流'), '让位需日志点名（可观测）');
+  // v192 通道盲区（12-19 晚 C5P 实证：段超时连发 → 8898+8080 双 timeout → 整机失联，
+  // 断路器停拉流后仍未回线；同批 A5P 因挂取件闸被 v190 让位反而恢复）
+  assert.ok(src.includes('MJPEG_TIMELAPSE_GAP_MS'), 'MJPEG 通道必须有独立呼吸间隔常量（v188 只覆盖 RTSP）');
+  assert.ok(!/tier === 'timelapse' && printer\.camera === 'rtsp'/.test(src),
+    '呼吸间隔不得只对 rtsp 生效（通道盲区——闪铸/A1mini/P1S 全程无间隔）');
+  assert.ok(/camera === 'mjpeg' \? MJPEG_TIMELAPSE_GAP_MS/.test(src),
+    'MJPEG 通道必须走自己的间隔（v192 分档）');
+  // 挂死态单列计数：段超时是「持续加害」，不得按普通失败 15s 重轰
+  assert.ok(src.includes('watchdogFired'), '段超时须有独立标记（watchdogFired）');
+  assert.ok(src.includes('watchdogFailCount'), '挂死态须单列计数（不占普通失败名额）');
+  assert.ok(src.includes('WATCHDOG_BACKOFF_MS'), '挂死态须有长退避常量');
+  assert.ok(src.includes('拉流对链路是持续加害'), '挂死态退避需日志点名（可观测）');
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);

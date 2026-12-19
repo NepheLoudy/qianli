@@ -63,6 +63,19 @@ const FAIL_BACKOFF_MS = 10 * 60 * 1000;
 // v188：RTSPS timelapse 段间呼吸间隔（见 loopTick 注释）——H2D FN-LINK 被 24/7 拉流
 // 压垮的争用治理；0 = 关闭（恢复 v181 连续拉流行为）
 const TIMELAPSE_GAP_MS = Number(process.env.VISUAL_TIMELAPSE_GAP_MS || 20 * 60 * 1000);
+// v192（12-19 晚实锤）：MJPEG 通道的 timelapse 呼吸间隔——v188 的间隔只作用于 RTSP
+// （`camera === 'rtsp'`），闪铸/A1mini/P1S 走 MJPEG 全程无间隔（每 5s 续段，帧率自校准
+// 实测 10→16 fps 量级）。12-19 晚 C5P 录像段连续超时（拉流挂死）→ 8898+8080 双 timeout
+// → 整机网络层卡死、断路器停拉流后仍未回线；同批 A5P 因挂取件闸被 v190 让位反而恢复。
+// MJPEG 通道负载形态与 RTSP 不同（本地代理 + 闪铸 8080 单客户端 + 帧率高 1~2 个数量级），
+// 间隔取 5min（比 RTSP 短——延时录像密度需求更高）；0 = 关闭。
+const MJPEG_TIMELAPSE_GAP_MS = Number(process.env.VISUAL_MJPEG_GAP_MS || 5 * 60 * 1000);
+// v192（12-19 晚实锤）：拉流挂死（段超时）专用的长退避——挂死态说明这台的流/链路此刻
+// 极不健康（12-19 晚 C5P：段超时连发 → 8898+8080 双 timeout → 整机网络层卡死，
+// 断路器停拉流后仍未回线）。普通失败 15s 就重试、3 次后退 10min；挂死态不等同一套，
+// 连续 WATCHDOG_BACKOFF_AFTER 次段超时即退 WATCHDOG_BACKOFF_MS（默认 30min）。
+const WATCHDOG_BACKOFF_AFTER = Number(process.env.VISUAL_WATCHDOG_BACKOFF_AFTER || 2);
+const WATCHDOG_BACKOFF_MS = Number(process.env.VISUAL_WATCHDOG_BACKOFF_MS || 30 * 60 * 1000);
 // v188 失联断路器复查周期（stateStale 期间每 5 分钟看一眼是否回线）
 const STALE_RETRY_MS = Number(process.env.VISUAL_STALE_RETRY_MS || 5 * 60 * 1000);
 const PUSH_RETRY_MS = Number(process.env.VISUAL_PUSH_RETRY_MS || 5 * 60 * 1000); // NAS 失败退避 5min
@@ -227,7 +240,9 @@ async function recordSegment(printer, tier) {
     liveProcs.add(proc);
     let stderrTail = '';
     if (proc.stderr) proc.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString()).slice(-400); });
+    let watchdogFired = false;
     const watchdog = after(SEGMENT_SEC * 1000 + WATCHDOG_GRACE_MS, () => {
+      watchdogFired = true;
       warn(`${name} 段超时（>${Math.round((SEGMENT_SEC * 1000 + WATCHDOG_GRACE_MS) / 1000)}s）——taskkill 整树（拉流挂死态自退）`);
       killTree(proc);
     });
@@ -254,7 +269,11 @@ async function recordSegment(printer, tier) {
       }
       // 非正常收尾的 mp4 缺 moov（不可播）——删掉不留脏段
       if (file) { try { fs.unlinkSync(file); } catch { /* 清理失败忽略 */ } }
-      resolve({ ok: false, error: `ffmpeg 退出码 ${code}${stderrTail ? `：${stderrTail}` : ''}` });
+      // v192（12-19 晚实锤）：段超时（拉流挂死）与普通失败**分开记账**——
+      // 挂死态说明这台的流/链路此刻极不健康（12-19 晚 C5P：段超时 → ffmpeg 退出码 null
+      // → 8898+8080 双 timeout → 整机网络层卡死）。普通失败 15s 后就该再试，
+      // 挂死态再 15s 就重轰=持续加害；挂死态单列计数，达到阈值即长退避（默认 30min）。
+      resolve({ ok: false, error: `ffmpeg 退出码 ${code}${stderrTail ? `：${stderrTail}` : ''}`, watchdogFired });
     });
   });
 }
@@ -333,14 +352,46 @@ async function loopTick(name) {
     // 上线后 8700-10100/天，H2D 断网从 12-15 起爆发）。timelapse 档加呼吸间隔：录完一段
     // 歇 VISUAL_TIMELAPSE_GAP_MS（默认 20 分钟）再拉——延时档覆盖密度 1/3，print 档
     // （在打+尾随 30min）不受影响仍连续；视觉验收拍照走独立通道零损失。
-    if (tier === 'timelapse' && printer.camera === 'rtsp') {
-      scheduleLoop(name, TIMELAPSE_GAP_MS);
+    // v192（12-19 晚实锤）：**呼吸间隔原先只作用于 RTSP 一条通道**（`camera === 'rtsp'`）——
+    // 闪铸（A5P/C5P）与 A1mini/P1S 走 MJPEG 通道，全程无间隔（每 5s 续段、帧率自校准
+    // 实测能到 10→16 fps 量级），等于「只给 RTSP 那台限了流，MJPEG 那几台照旧全速拉」。
+    // 实证代价：12-19 晚 C5P 录像段连续超时（拉流挂死态自退）→ 8898 与 8080 双 timeout
+    // （整机网络层卡死）→ 轮询 5 连败；断路器停拉流后仍未回线。同批 A5P 反而恢复——
+    // 它挂着取件闸，v190 的「持闸期录像让位」正好让它停拉流。
+    // 教训：v188 的因果（拉流与状态链路争同一根 WiFi）只验了 RTSP 就推广到全机型，
+    // 属「拿一台的先例硬套另一台」变种——通道不同则负载形态不同（MJPEG 经本地代理 +
+    // 闪铸 8080 单客户端 + 帧率高 1~2 个数量级），须逐通道核。
+    // v192 修法：呼吸间隔**按通道分档**——MJPEG 通道用更短间隔（默认 5min，
+    // 可 env 覆盖 VISUAL_MJPEG_GAP_MS）；延时档（不在打）才限，print 档（在打+尾随
+    // 30min）仍连续（打印全程录像是 v181 的核心价值，不动）。
+    const gap = printer.camera === 'rtsp'
+      ? TIMELAPSE_GAP_MS
+      : (printer.camera === 'mjpeg' ? MJPEG_TIMELAPSE_GAP_MS : 5000);
+    if (tier === 'timelapse') {
+      scheduleLoop(name, gap);
     } else {
       scheduleLoop(name, 5000);
     }
   } else {
+    // v192（12-19 晚实锤）：挂死态（watchdogFired=段超时）单列计数——
+    // 拉流挂死 = 这台的流/链路此刻极不健康（12-19 晚 C5P 实证：段超时连发 → 8898+8080
+    // 双 timeout → 整机网络层卡死、断路器停拉流后仍未回线）。普通失败 15s 后再试，
+    // 挂死态再 15s 重轰就是持续加害——挂死态单列，≥WATCHDOG_BACKOFF_AFTER 次即长退避
+    // （默认 30min），让链路自己缓过来。failCount（普通失败）不占挂死态名额。
+    if (r.watchdogFired) {
+      st.watchdogFailCount = (st.watchdogFailCount || 0) + 1;
+      warn(`${name} 拉流挂死（第 ${st.watchdogFailCount}/${WATCHDOG_BACKOFF_AFTER} 次段超时）——拉流对链路是持续加害，长退避 ${Math.round(WATCHDOG_BACKOFF_MS / 60000)} 分钟让链路自愈`);
+      if (st.watchdogFailCount >= WATCHDOG_BACKOFF_AFTER) {
+        st.backoffUntil = Date.now() + WATCHDOG_BACKOFF_MS;
+        st.watchdogFailCount = 0;
+        scheduleLoop(name, WATCHDOG_BACKOFF_MS + 500);
+        return;
+      }
+      scheduleLoop(name, 15000);
+      return;
+    }
     st.failCount += 1;
-    warn(`${name} 录段失败（第 ${st.failCount}/${FAIL_BACKOFF_AFTER} 次）:`, r.error);
+    warn(`${name} 录段失败（第 ${st.failCount}/${FAIL_BACKOFF_AFTER} 次）: ${r.error}`);
     if (st.failCount >= FAIL_BACKOFF_AFTER) {
       st.backoffUntil = Date.now() + FAIL_BACKOFF_MS;
       st.failCount = 0;

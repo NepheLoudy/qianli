@@ -294,8 +294,25 @@ class Dispatcher {
   // releaseGate v167 死代码清理退役）历史上在 8+ 个方法里成组增删——v130/v131b/v145 多次
   // 「三 Map 同步清」热修就是漏删事故（v163 轮1 visualPending 孤儿又是同族）。
   // 这里收敛为三个原子操作，**现有字段名保留**（119 处调用点零改动渐进迁移）：
-  // 新代码一律走这三个方法；acceptance.js 拆分时整链搬迁不再散装。
+  // 新代码一律走这三个方法；acceptance.js 拆分后整链搬迁不再散装。
   // ============================================================
+
+  /**
+   * v192：闪铸半死标**实时查询**（不复用 printer 对象上的快照字段）——
+   * 分发链的 printer 来自 getAvailablePrinters()（printerStates 原始对象），
+   * 而 halfDead 曾在 manager.getApiStates() 的派生层才附加 → 直接读对象拿到 undefined，
+   * 会让「terminated && halfDead」双条件恒 false（真半死机永不熔断 = 把 v129 的
+   * 确定性失败防线修没了）。此处直接问 client 拿当前值，单一真源是 client 上的
+   * serviceHalfDead（只有轮询通道 /detail 不通才置位，v191 已把上传通道摘掉）。
+   */
+  _flashforgeHalfDead(printerId) {
+    try {
+      const client = printerManager.getClient(printerId);
+      return Boolean(client && client.serviceHalfDead);
+    } catch {
+      return false; // 取不到就不熔断（宁可多重试，不误伤可重试的单）
+    }
+  }
 
   /** 挂闸（原子）：六闸一键置位——hold 是 external-xxx / recordId / manual-xxx */
   _gateSet(printerId, hold) {
@@ -1322,12 +1339,16 @@ class Dispatcher {
       // C5P 三连失败实案：/uploadGcode 一次 terminated 就被熔断转放弃池 + 群播
       // 「建议断电重启」，而该机 8h 后连传两次小文件皆 code:0 Success（从未断电、
       // 从未需要重启）——「断电重启」是我们自己喊错的，三个本可重试的单被打进放弃池。
-      // 真判据 = **该机轮询通道也不通**（printer.halfDead：/detail 连续 terminated
-      // 才置位，v191 已把上传通道从置位路径摘掉）——半死标 + 轮询不通双条件才熔断。
-      // 只上传 RST 而轮询正常 = 本次上传失败（机器忙/固件拒收），走正常重试链。
+      // 真判据 = **该机轮询通道也不通**（/detail 连续 terminated 才置位，v191 已把
+      // 上传通道从置位路径摘掉）——半死标 + 轮询不通双条件才熔断。只上传 RST 而
+      // 轮询正常 = 本次上传失败（机器忙/固件拒收），走正常重试链。
+      // v192（自查抓到的回归修正）：半死标**实时查 client**，不读 printer 对象的
+      // 快照字段——分发链的 printer 来自 getAvailablePrinters()（printerStates 原始
+      // 对象），halfDead 曾在 getApiStates() 派生层才附加 → 读到的 undefined 会让
+      // 双条件恒 false（真半死机永不熔断 = 把 v129 的确定性失败防线修没了）。
       const ffHalfDead = printer.brand === 'flashforge'
         && (err.message || '').includes('terminated')
-        && printer.halfDead === true;
+        && this._flashforgeHalfDead(printer.id);
       if (ffHalfDead && !err.noRetry) {
         err.noRetry = true;
         console.warn(`[分发] ⚠️ ${printer.name} Web 服务半死（terminated RST 指纹 + 轮询亦不通）——首轮熔断转放弃池，建议断电重启`);
