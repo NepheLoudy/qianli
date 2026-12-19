@@ -352,6 +352,34 @@ check('v170s 静态锚：rstDialog 判定必须前置到 givenUp.set 之前（00
   assert.ok(declCount === 1, `rstDialog const 声明必须唯一（当前 ${declCount} 处）`);
 });
 
+check('v187 静态锚：闪铸自切片提取链（effBrand 按目标机 + bufferIs3mf 判定）——本批最核心改动面防重构回退', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
+  // effBrand：autoSliced 时按**目标机品牌**（不再硬写 'bambu'）——硬写会让闪铸自切片产物整包 3mf 上传
+  assert.ok(disp.includes('const effBrand = autoSliced'), 'effBrand 必须对 autoSliced 分支按目标机品牌判定');
+  assert.ok(disp.includes("printer.brand || 'bambu'"), 'autoSliced 分支必须取 printer.brand');
+  assert.ok(!/const effBrand = autoSliced \? 'bambu'/.test(disp), '旧硬写 \'bambu\' 已退役（闪铸产物会整包 3mf 误传）');
+  // bufferIs3mf：提取条件看 buffer 形态（autoSliced 产物 或 .3mf 直通），不按源文件名
+  assert.ok(disp.includes('const bufferIs3mf = autoSliced ||'), '提取条件必须含 bufferIs3mf（模型直投源名 .stl/.step 恒不匹配 .3mf）');
+  // 提取动作在位
+  assert.ok(disp.includes("getEntry('Metadata/plate_1.gcode')"), '闪铸提取动作在位');
+  assert.ok(disp.includes("effBrand === 'flashforge' && bufferIs3mf"), '提取闸必须用 effBrand+bufferIs3mf 组合');
+});
+
+check('v187 静态锚：工程 3mf 品牌闸豁免口径四处统一（谓词不等价会造「提交进得来、永远批不下」死单）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const pure = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');
+  assert.ok(pure.includes('function isEngineeringTask(task)'), 'pure 必须提供工程 3mf 单一判定（isEngineeringTask）');
+  const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
+  const mch = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/matching.js'), 'utf8');
+  const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
+  assert.ok(resv.includes('isEngineeringTask(reservation)'), '审批指定段品牌闸须豁免工程件');
+  assert.ok(mch.includes('isEngineeringTask(task)'), '选机候选品牌过滤须豁免工程件');
+  assert.ok(acc.includes('isEngineeringTask(task)'), '人工直发品牌闸须豁免工程件');
+});
+
 check('v170f 静态锚：群播收敛为「报错类双路、其余私信」（曼波令「打印完成这类不要群播」）', () => {
   const fs = require('fs');
   const path = require('path');

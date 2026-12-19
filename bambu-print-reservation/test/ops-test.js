@@ -162,6 +162,13 @@ check('审批通过：stl/step 放行（分发链自动切片）；v187 指定�
     /互不兼容|不同型号/,
     'v187 回归防线：切片产物跨品牌指定仍拦',
   );
+  // v187 出单核查 P1-2：工程 3mf（source=engineering）跨品牌指定必须放行——谓词若在提交口
+  // 与审批口不等价，autoDispatch 下会「提交进得来、永远批不下」死单
+  const eng = submitFile('mold.3mf', { embeddedParams: { source: 'engineering', machineModel: 'TEST-BAMBU-COMPAT', filaments: [] } });
+  if (ff) {
+    const aEng = await reservationService.approveReservation(eng.id, 'A', '', { assignedPrinter: ff.name });
+    assert.equal(aEng.status, '排队中', 'v187：工程 3mf 指定闪铸机应放行（按目标机型现场重切）');
+  }
   const mf = submitFile('done.3mf', { embeddedParams: { machineModel: 'TEST-BAMBU-COMPAT', filaments: [] } }); // 2026-11-06 fail-closed:无指纹切片件审批被拦
   const after = await reservationService.approveReservation(mf.id, 'A', '', { assignedPrinter: '联调拓竹机' }); // 切片件须指定（2026-10-28 曼波令）
   assert.equal(after.status, '排队中', '3mf 正常通过');

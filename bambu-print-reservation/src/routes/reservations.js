@@ -263,23 +263,11 @@ router.post('/', requireUser(), upload.fields([
         console.warn('[提交] 切片产物探测读取失败:', err.message);
       }
       if (looksSliced === false) {
-        // v155o：闪铸系工程 3mf 硬性禁止提交（曼波令「为什么没有硬性禁止」）——工程件
-        // 自动切片只覆盖拓竹系（Orca 档），闪铸机型没有自动切片档 → 工程件进来必然
-        // 转人工躺平（R20261201-001 曼波实案：Adventurer 5M Pro 工程 3mf 卡待审批一天）。
-        // 提交口直接打回讲清楚出路，不让用户在待审批池里等一个永远不会自动发生的分发。
-        let engBrandModel = null;
-        try {
-          const psRaw = JSON.parse(new (require('adm-zip'))(fs.readFileSync(file.path))
-            .getEntry('Metadata/project_settings.config').getData().toString('utf8'));
-          engBrandModel = String(psRaw.printer_model || psRaw.printer_settings_id || '');
-        } catch { /* 解析不出型号就按通用文案打回 */ }
-        if (/flashforge|adventurer|ad5m|creator/i.test(engBrandModel)) {
-          try { removeUploads(file, ...srcFiles); } catch { /* 已不存在 */ }
-          return res.status(400).json({
-            error: `「${fileName}」是未切片的工程 3mf（${engBrandModel || '闪铸机型'}）——闪铸机型不支持提交后自动切片，请先在 FlashPrint/Bambu Studio 完成切片后「导出切片文件」（.gcode.3mf）再提交`,
-            details: ['拓竹机型（H2D/X1C/P1S/A1mini）才支持模型直投自动切片；闪铸件必须预先切好'],
-          });
-        }
+        // v155o（2026-01 曼波令「为什么没有硬性禁止」）：闪铸系**工程 3mf** 曾硬性禁止提交
+        // ——当时闪铸无自动切片档，工程件进来必然转人工躺平（R20261201-001 实案）。
+        // v187：闪铸档已接入（Orca 2.4.2 Flashforge 档，2026-12-19 实测可切）→ 该硬拒闸
+        // 前提消失，改为**放行**（工程 3mf 按目标机型现场重切，与 stl/step 同族）。
+        // 保留解析失败/空网格的兜底打回（那两条是真失败：拆不出网格无法切）。
         let eng = null;
         let engErr = null;
         try { eng = require('../utils/engine3mf').parseEngineering3mf(fs.readFileSync(file.path)); } catch (err) { engErr = err; }

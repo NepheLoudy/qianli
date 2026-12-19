@@ -84,8 +84,23 @@ check('v187 拓竹档位 vendor/bedType 回归（BBL + Textured PEI 不变）', 
   assert.equal(x1.bedType, 'Textured PEI Plate');
 });
 
-check('未知闪铸机型：无档诚实报错（不静默回退）', () => {
-  assert.throws(() => resolveSliceProfiles('AD5X', 'PLA'), /没有对应的 Orca 机器档/);
+check('v187 闪铸料档名必须在 Orca vendor 目录真实存在（出单核查 P1-1：照 BBL 表推断的键名不存在→切片必败）', () => {
+  // 生产机实测档名（2026-12-19 小电脑 C:/qianli/opt/OrcaSlicer/resources/profiles/Flashforge/filament）
+  const REAL = {
+    PLA: 'Flashforge PLA Basic', 'PLA-CF': 'Flashforge PLA-CF', PETG: 'Flashforge PETG Basic',
+    'PETG-CF': 'Flashforge PETG-CF', ABS: 'Flashforge ABS Basic', ASA: 'Flashforge ASA Basic',
+    TPU: 'Flashforge Generic TPU', PA: 'Flashforge PA @FF G4', 'PA-CF': 'Flashforge PA-CF @FF C5P',
+  };
+  const ff = resolveSliceProfiles('C5P', 'PLA');
+  assert.equal(ff.filament, REAL.PLA);
+  for (const [mat, profile] of Object.entries(REAL)) {
+    const r = resolveSliceProfiles('AD5M Pro', mat);
+    assert.equal(r.filament, profile, `闪铸 ${mat} 料档应为实测存在的档名（不得照 BBL 表推断）`);
+  }
+  // 不存在的档名不得进表（PC 无通用档：FlashForge PC 只有 @FF G4/G4P 机后缀档）
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../src/services/autoSlice.js'), 'utf8');
+  assert.ok(!/Generic PC/.test(src), 'PC 无通用闪铸档——不得写进料档表（会落不存在的档）');
+  assert.ok(!/Generic PLA-CF/.test(src), 'PLA-CF 通用档名不存在（实档是 Flashforge PLA-CF）');
 });
 
 check('未知拓竹机型：无档诚实报错（不静默回退）', () => {

@@ -13,7 +13,7 @@ const config = require('../../config');
 const printerManager = require('../../printer/manager');
 const reservationStore = require('../reservationStore');
 const { isUnslicedFileName } = require('../../utils/fileTypes');
-const { brandForFileWithMeta, trayAllowed, trayPreferred, candidateTrays, materialMatch, colorDistance, parseTaskColors } = require('./pure');
+const { brandForFileWithMeta, trayAllowed, trayPreferred, candidateTrays, materialMatch, colorDistance, parseTaskColors, isEngineeringTask } = require('./pure');
 
 function installMatching(proto, helpers = {}) {
   const { announce, storeSafe, rgbToHex, notifyReviewersDm } = helpers;
@@ -200,14 +200,16 @@ function installMatching(proto, helpers = {}) {
     // （新任务开打自动顶掉残留；有在打痕迹的真故障仍拒绝）；
     // 文件格式↔品牌隔离（2026-10-14 双品牌批）：拓竹 3mf 与闪铸 gcode 切片格式互不
     // 兼容，跨品牌分发=打出废件，匹配层直接不可见。
-    // v187（曼波令「自切片产物通吃所有机型」）：未切片模型（stl/step）豁免本品牌过滤——
-    // 模型文件切片前无固有品牌，分发时刻按**目标机型**现场切片（拓竹/闪铸各自 Orca 档），
-    // 故模型直投单两种品牌的机都可入候选；切片件（3mf/gcode）仍硬隔离（内嵌品牌锁死）。
+    // v187（曼波令「自切片产物通吃所有机型」）：未切片模型（stl/step）**与工程 3mf** 豁免
+    // 本品牌过滤——两者切片前无固有品牌，分发时刻按目标机型现场切片（拓竹/闪铸各自 Orca 档），
+    // 故两种品牌的机都可入候选；切片产物（3mf/gcode）仍硬隔离（内嵌品牌锁死）。
+    // v187 出单核查 P1-2：工程 3mf 判定统一走 pure.isEngineeringTask（谓词不等价死单）。
     const fileIsUnsliced = isUnslicedFileName(task.fileName || '');
+    const fileIsEngineering = isEngineeringTask(task);
     const candidates = (available || []).filter(
       (p) => p.autoDispatch
         && (['空闲', '已完成'].includes(p.status) || printerManager.canDispatchResidueFailed(p))
-        && (fileIsUnsliced || brandForFileWithMeta(task.fileName, task.machineModel) === (printerManager.brandOf(p.model) || 'bambu'))
+        && (fileIsUnsliced || fileIsEngineering || brandForFileWithMeta(task.fileName, task.machineModel) === (printerManager.brandOf(p.model) || 'bambu'))
         // 取件闸硬条件：持闸机不可选（v128 与门 _autoGateOpen 因 releaseGate 零写入恒假，
         // v167 死链清理后等价化简；manual-* 人工置闸同样不经视觉自动放行）
         && !this.receiptHold.has(p.id)

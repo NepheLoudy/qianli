@@ -21,7 +21,7 @@ const printerManager = require('../../printer/manager');
 const reservationService = require('../reservation');
 const reservationStore = require('../reservationStore');
 const plaza = require('../plaza');
-const { buildLocalTask, isLocalTask, isMirrorTask, brandForFileWithMeta } = require('./pure');
+const { buildLocalTask, isLocalTask, isMirrorTask, brandForFileWithMeta, isEngineeringTask } = require('./pure');
 const { isUnslicedFileName } = require('../../utils/fileTypes');
 
 function installAcceptance(proto, helpers = {}) {
@@ -1113,12 +1113,14 @@ function installAcceptance(proto, helpers = {}) {
 
     // 品牌隔离硬校验（2026-10-27 改派批）：人工直发/改派同样不许跨品牌——3mf 打到
     // 闪铸、闪铸 gcode 打到拓竹都是废件。内嵌机型优先，扩展名兜底。
-    // v187：未切片模型（stl/step）豁免——模型文件切片前无固有品牌，分发/直发时刻按目标
-    // 机型现场切片（拓竹/闪铸各自 Orca 档）；切片产物仍硬拦（打废件防线不动）。
+    // v187：未切片模型（stl/step）**与工程 3mf** 豁免——两者切片前无固有品牌，分发/直发
+    // 时刻按目标机型现场切片（拓竹/闪铸各自 Orca 档）；切片产物仍硬拦（打废件防线不动）。
+    // v187 出单核查 P1-2：工程 3mf 判定统一走 pure.isEngineeringTask（谓词不等价死单）。
     {
       const fileBrand = brandForFileWithMeta(task.fileName, task.machineModel);
       const targetBrand = printerManager.brandOf(printer.model) || 'bambu';
-      if (!isUnslicedFileName(task.fileName || '') && fileBrand !== targetBrand) {
+      const brandExempt = isUnslicedFileName(task.fileName || '') || isEngineeringTask(task);
+      if (!brandExempt && fileBrand !== targetBrand) {
         throw new Error(
           `「${task.fileName}」是${fileBrand === 'flashforge' ? '闪铸' : '拓竹'}格式文件，` +
           `打不了${targetBrand === 'flashforge' ? '闪铸' : '拓竹'}机「${printer.name}」——两品牌切片格式互不兼容`

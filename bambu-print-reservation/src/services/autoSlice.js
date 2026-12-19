@@ -100,18 +100,22 @@ const MATERIAL_PROFILES = {
   'PA-CF': 'Bambu PA-CF @BBL X1C',
 };
 
-// v187：闪铸耗材档（Flashforge vendor 目录，2026-12-19 实测档名）。无 @机 后缀的通用档兜底
-// （PETG-CF/PLA Basic 等 Flashforge 官方通用档 AD5M/C5P 均适用）。
+// v187：闪铸耗材档（Flashforge vendor 目录，2026-12-19 生产机实测档名——**不照 BBL 表
+// 推断同名族**，该批推理曾造出两个不存在的档名致切片必败）。实测存在的通用档：
+// Flashforge PLA Basic / PLA Pro / PLA Matte / PLA Metal / PLA Galaxy / PLA Luminous /
+// PLA Color Change / PLA-CF / PETG Basic / PETG Pro / PETG Transparent / PETG-CF /
+// ABS Basic / ASA Basic / Generic TPU / PA-CF @FF C5P / ASA-CF @FF C5P。
+// ⚠ 无通用档的材料（如 PC 只有 FlashForge PC @FF G4/G4P 机后缀档）不进表——
+// 落到 v161 CF 纪律分支诚实抛错，不静默回落基材档。
 const FF_MATERIAL_PROFILES = {
   PLA: 'Flashforge PLA Basic',
-  'PLA-CF': 'Flashforge Generic PLA-CF',
+  'PLA-CF': 'Flashforge PLA-CF', // 实测：通用档存在（无 @G3U/@AD5X 机后缀那批才是专用档）
   PETG: 'Flashforge PETG Basic',
   'PETG-CF': 'Flashforge PETG-CF',
   ABS: 'Flashforge ABS Basic',
   ASA: 'Flashforge ASA Basic',
   TPU: 'Flashforge Generic TPU',
-  PC: 'Flashforge Generic PC',
-  PA: 'Flashforge PA-CF @FF C5P',
+  PA: 'Flashforge PA @FF G4', // 实测 PA 通用档不存在（只有 PA @FF G4 机后缀档）——用 PA 专属档而非 CF 档
   'PA-CF': 'Flashforge PA-CF @FF C5P',
 };
 

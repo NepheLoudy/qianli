@@ -104,6 +104,25 @@ function ffDialogBlockPrinter(printer) {
 }
 
 /**
+ * 工程 3mf 判定（v187 单一真源）：MakerWorld 下载的未切片 3mf（source='engineering'）。
+ * 语义=**未切片模型**：分发时刻按目标机型现场重切（dispatcher ensureSliced 触发），
+ * 内嵌作者机型不构成约束——故品牌闸/机型闸对其一律豁免（与 stl/step 同族）。
+ * ⚠ v187 出单核查 P1-2：此前谓词分散在四处且不等价（提交口用 isSlicedFinal、
+ * 审批/选机/人工直发用 isUnslicedFileName）——工程 3mf isSlicedFinal=false 且
+ * isUnslicedFileName=false，两侧都「不是未切片模型」→ 提交口豁免、另三处仍拦，
+ * autoDispatch 下形成「提交进得来、永远批不下」死单。统一走本函数消除口径漂移。
+ * @param {{fileName?:string, embeddedParams?:object, modelFeatures?:object}} task
+ */
+function isEngineeringTask(task) {
+  if (!task) return false;
+  if (!/\.3mf$/i.test(String(task.fileName || ''))) return false;
+  return Boolean(
+    (task.modelFeatures && task.modelFeatures.engineering === true)
+    || (task.embeddedParams && task.embeddedParams.source === 'engineering')
+  );
+}
+
+/**
  * 文件 → 品牌（内嵌机型优先版，2026-10-16 曼波真机反馈批）：切片文件自带目标机型
  * （project_settings.printer_model / slice_info.printer_model_id）——「拿闪铸机子切的
  * .gcode.3mf」用扩展名判断会误判为拓竹；有内嵌机型时以内嵌为准，无则退回扩展名
@@ -448,6 +467,7 @@ module.exports = {
   brandForFile,
   brandForFileWithMeta,
   ffDialogBlockPrinter,
+  isEngineeringTask,
   staleThresholdMs,
   isApprovalTask,
   isLocalTask,
