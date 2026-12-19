@@ -203,5 +203,16 @@ check('NAS 目标口径：2222 端口 + visual-archive 根目录', () => {
   assert.equal(NAS.dir, '/mnt/nas_data/visual-archive');
 });
 
+check('v188 RTSPS timelapse 呼吸间隔（曼波归因令：v181 常驻拉流把 H2D FN-LINK 压垮——connack ×40 实证）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../src/services/visualRecorder.js'), 'utf8');
+  // 常量在位且默认 20 分钟（VISUAL_TIMELAPSE_GAP_MS 可 env 覆盖，0=关闭）
+  assert.ok(src.includes('TIMELAPSE_GAP_MS = Number(process.env.VISUAL_TIMELAPSE_GAP_MS'), '呼吸间隔常量必须在位（env 可覆盖）');
+  // 分流逻辑：timelapse+rtsp 走长间隔，print 档（在打）仍连续 5s
+  assert.ok(/tier === 'timelapse' && printer\.camera === 'rtsp'/.test(src), '呼吸间隔只作用于 RTSPS 通道的 timelapse 档');
+  assert.ok(src.includes('scheduleLoop(name, TIMELAPSE_GAP_MS)'), 'timelapse 档段间必须走呼吸间隔');
+});
+
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
 process.exit(failures === 0 ? 0 : 1);

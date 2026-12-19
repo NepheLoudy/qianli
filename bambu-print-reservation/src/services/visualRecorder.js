@@ -60,6 +60,9 @@ const TAIL_MIN = Number(process.env.VISUAL_RECORD_TAIL_MIN || 30); // end 后保
 const MAX_CONCURRENT = Number(process.env.VISUAL_MAX_FFMPEG || 6);
 const FAIL_BACKOFF_AFTER = 3; // 单机连续失败 ≥3 → 退避 10min
 const FAIL_BACKOFF_MS = 10 * 60 * 1000;
+// v188：RTSPS timelapse 段间呼吸间隔（见 loopTick 注释）——H2D FN-LINK 被 24/7 拉流
+// 压垮的争用治理；0 = 关闭（恢复 v181 连续拉流行为）
+const TIMELAPSE_GAP_MS = Number(process.env.VISUAL_TIMELAPSE_GAP_MS || 20 * 60 * 1000);
 const PUSH_RETRY_MS = Number(process.env.VISUAL_PUSH_RETRY_MS || 5 * 60 * 1000); // NAS 失败退避 5min
 const WATCHDOG_GRACE_MS = 90 * 1000; // 段看门狗 = -t 时长 + 90s 网络抖动宽限
 const POLL_MS = 30 * 1000; // printing 池轮询周期（任务卡口径 30s）
@@ -295,7 +298,16 @@ async function loopTick(name) {
         log(`${name} MJPEG 帧率自校准: ${prev} → ${next} fps（墙钟 ${(r.wallMs / 60000).toFixed(1)}min）`);
       }
     }
-    scheduleLoop(name, 5000);
+    // v188（曼波 2026-12-19 归因令「最近才出现=程序问题」）：RTSPS 常驻拉流与 MQTT/FTPS
+    // 挤同一根 WiFi 链路把 FN-LINK 压垮（connack 量级 ×40 实证：11 月 200-250/天 → v181
+    // 上线后 8700-10100/天，H2D 断网从 12-15 起爆发）。timelapse 档加呼吸间隔：录完一段
+    // 歇 VISUAL_TIMELAPSE_GAP_MS（默认 20 分钟）再拉——延时档覆盖密度 1/3，print 档
+    // （在打+尾随 30min）不受影响仍连续；视觉验收拍照走独立通道零损失。
+    if (tier === 'timelapse' && printer.camera === 'rtsp') {
+      scheduleLoop(name, TIMELAPSE_GAP_MS);
+    } else {
+      scheduleLoop(name, 5000);
+    }
   } else {
     st.failCount += 1;
     warn(`${name} 录段失败（第 ${st.failCount}/${FAIL_BACKOFF_AFTER} 次）:`, r.error);
