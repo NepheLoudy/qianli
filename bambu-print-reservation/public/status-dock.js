@@ -54,14 +54,23 @@
     timer = setInterval(refresh, 30000);
   }
 
+  // v186-B：取件确认接状态机弹窗（dock 的宿主页 index/approve 已引 state-machine*.js；
+  // guide/train 未引——SMUI 缺席返回 null 按原行为直接放行，失败安全不挡回执）
   function qkReceipt(id) {
-    fetch('/api/reservations/' + encodeURIComponent(id) + '/receipt', { method: 'POST' })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (r) {
-        if (r.ok && window.toast) window.toast('📦 已回执 #' + id);
-        else if (window.toast) window.toast('❌ ' + (r.d.error || '回执失败'));
-        refresh();
-      }).catch(function () { if (window.toast) window.toast('❌ 回执请求失败'); });
+    var rec = records.find(function (r) { return r.id === id; }) || { id: id };
+    var p = (typeof SMUI !== 'undefined' && SMUI.confirmReservation)
+      ? SMUI.confirmReservation({ action: 'receipt', reservation: rec })
+      : Promise.resolve(null);
+    p.then(function (go) {
+      if (go === false) return; // 用户「返回修改」中止
+      return fetch('/api/reservations/' + encodeURIComponent(id) + '/receipt', { method: 'POST' })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (r) {
+          if (r.ok && window.toast) window.toast('📦 已回执 #' + id);
+          else if (window.toast) window.toast('❌ ' + (r.d.error || '回执失败'));
+          refresh();
+        });
+    }).catch(function () { if (window.toast) window.toast('❌ 回执请求失败'); });
   }
 
   function relTime(iso) {

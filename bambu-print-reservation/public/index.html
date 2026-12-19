@@ -251,7 +251,7 @@
         <div class="secHead" onclick="toggleSec('B')"><span class="secName">② 指定机与供料</span><span class="secBadge" id="secBadgeB">自动匹配</span><span class="secArrow">▾</span></div>
         <div class="secBody"><div class="secInner">
           <div class="row">
-            <div id="assignedPrinterBox"><label>指定打印机（STEP/STL 模型直投可留空自动匹配；<b>切片文件锁定内嵌机型</b>，审批时须指定同型号机）</label><input type="text" id="assignedPrinter" list="printerNameList" placeholder="如 X1C-01，模型直投可留空"><datalist id="printerNameList"></datalist></div>
+            <div id="assignedPrinterBox"><label>指定打印机（<b>默认留空自动指认</b>——切片文件按内嵌机型自动选机，模型直投按就绪度自动匹配；<b>若填了则遵从你的指定</b>，机器忙/等取件时本单排队，选中时会提示后果）</label><input type="text" id="assignedPrinter" list="printerNameList" placeholder="留空=自动指认；如 X1C"><datalist id="printerNameList"></datalist></div>
           </div>
           <!-- v124 特种耗材面板（曼波令）：AMS 未录入的特种料——机端料型只能占位，自动分发
                已把这些槽隔离（观察台 🧪 标记）；提单侧手动指定槽位是唯一入口 -->
@@ -415,6 +415,8 @@
   })();
 </script>
 <script src="/annotator.js?v=25"></script>
+<script src="/state-machine.js?v=1"></script>
+<script src="/state-machine-ui.js?v=1"></script>
 <script src="/index-core.js?v=20261216"></script>
 <script src="/index-submit.js?v=20261216"></script>
 <script src="/index-list.js?v=20261216"></script>

@@ -247,6 +247,34 @@ function materialMatch(required, trayType) {
   return 'family';
 }
 
+/**
+ * 指定机料位覆盖预检（v186 状态机提示）：文件用料逐条对该机实时料池（candidateTrays 单一
+ * 真源）匹配——指定机料不够时分发层会按材料不匹配拒收（dispatcher err.rejection：落已取消
+ * +残件闸），提单/审批选中指定机时提前告知。不可信态（失联/无料位/全特种隔离）ok=null
+ * 不误杀（与提交初审 precheckSlicedSubmission 同口径）。types 为空=无用料信息，按可信放行。
+ * @param {object} printer API 机态（getApiStates 条目：name/ams/nozzles/stateStale）
+ * @param {string|string[]|Array<{type:string}>} types 文件用料类型
+ * @param {string|string[]} [exclude] 标签反推的材料排除（与映射层 buildAmsMapping 同口径，
+ *        出单核查 P2-4：不透传则「弹窗说料够、分发层排除后无槽拒收」漏告警）
+ * @returns {{trusted:boolean, ok:boolean|null, missing:string[], usableTypes:string[]}}
+ */
+function materialCover(printer, types, exclude) {
+  const empty = { trusted: false, ok: null, missing: [], usableTypes: [] };
+  if (!printer) return empty;
+  const list = (Array.isArray(types) ? types : String(types || '').split(','))
+    .map((t) => String((t && t.type) || t || '').trim()).filter(Boolean);
+  // 池只取一次（candidateTrays 内 specialSlotsStore.get 是同步读盘，出单核查 P2-4 性能项）
+  // exclude 归一为数组（trayAllowed 只认数组，字符串形态会静默不排——同实案防漂移）
+  const excludeArr = Array.isArray(exclude) ? exclude
+    : String(exclude || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const pool = candidateTrays(printer, { exclude: excludeArr });
+  const usableTypes = [...new Set(pool.map((t) => t.type).filter(Boolean))];
+  if (!list.length) return { trusted: true, ok: true, missing: [], usableTypes };
+  if (printer.stateStale || !usableTypes.length) return Object.assign(empty, { usableTypes });
+  const missing = list.filter((t) => !pool.some((tr) => materialMatch(t.toUpperCase(), tr.type)));
+  return { trusted: true, ok: missing.length === 0, missing, usableTypes };
+}
+
 /** 单条用料 → 料位映射（材料精确/家族 + 颜色 redmean 最近；无匹配回落 AMS0 槽 0 并告警）。
  *  v97 曼波令「颜色分发+降级」：prefColorHex（提交口用户指定色，仅 hex 通道）优先作为
  *  匹配目标——色差≤阈值=用户色命中；超阈值=颜色降级（材料匹配里取最近色槽，由调用方
@@ -419,6 +447,7 @@ module.exports = {
   colorDistance,
   hexToRgb,
   materialMatch,
+  materialCover,
   autoMapEntry,
   buildAmsMapping,
   loadTaskFile,

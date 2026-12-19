@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v185c**（2026-12-19，材料覆盖三池归一——提交初审/自动选机/分发映射统一走 pure.candidateTrays（R20261219-001 实案：X1C AMS 装 PETG+外挂 PETG-CF，PETG-CF 件被自动审批判「无料」卡待审批）。全量闸过已部署，补审后 001@X1C、002@P1S 双单实弹开打。上一版 v185b（candidateTrays 单一真源接入选机层）。
+当前最新：**v186**（2026-12-19，交互状态机提示全批——单一真源矩阵 state-machine.js + 共用弹窗 state-machine-ui.js 接三页全按钮；曼波裁决「若填了则遵从」落地（自动审批遵从申请人指定机+切片件自动指认）；异源核查 P0/P1 连修（busyWaiting 补态/manual 闸守卫/工程件豁免/候选去重/stop-FAILED/auto 过度承诺）。Edge headless 六场景实测抓到 overlay 未挂载真 bug。上一版 v185c（材料覆盖三池归一）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -2554,3 +2554,36 @@
 - **测试**：tray-scorer-test +4（单喷嘴 AMS PETG+外挂 PETG-CF：PETG-CF 覆盖通过/PETG 被互斥 fail-closed；双喷嘴 AMS+外挂同池两需求都覆盖；候选缺 nozzles 按单喷嘴从严）；precheck-test +2（同场景初审放行/拦）；special-slots 静态锚改验 `candidateTrays(st)`。全量闸过，已部署。
 - **实弹**：R20261219-001（拨弹盘中心 PETG-CF，X1C 切片）补审走同一自动选机路径（`POST /:id/approve {dispatch:{auto:true}}`）→ 选机 X1C → 外挂 PETG-CF 开打 RUNNING；部署后新单 R20261219-002（拨爪打印件 PETG-CF，P1S 切片）提交当秒自动通过 → P1S 外部闸经视觉 cautious 二连自动摘除 → 外挂 PETG-CF（`ams_mapping:[254]`）开打 RUNNING。
 - 坑：手写 `checks.push` 结尾 `});` 少方括号致 precheck-test 整文件 SyntaxError——基线对照（git stash）才确认是自己引入。
+
+## v186 · 2026-12-19 · 交互状态机提示 + 申请人指定机遵从 · feat
+**全按钮状态机弹窗（曼波令「把所有按钮可能的状态机都加入」）+ 裁决「若填了则遵从」落地（自动审批遵从申请人指定机）+ 异源核查 P0/P1 连修批**
+
+### 一、交互状态机提示（新功能）
+- **单一真源矩阵** `public/state-machine.js`（UMD：浏览器全局 StateMachine + Node require，test 直接断言）：`classifyPrinter`/`dispatchOutcome`/`autoOutcome`/`reservationOutcome`/`controlOutcome` 五类纯函数，输入=页面已有的 /api/printers 机态 + /api/dispatch/queue 队列，输出=结构化结局 {level,verdict,title,lines}。level 五档 ok/info/queue/warn/block，判定口径逐条镜像后端事实源（matching.js 指定机分支/canDispatchResidueFailed/capabilities.STATE_SETS/审批选机候选集）。
+- **共用弹窗件** `public/state-machine-ui.js`：`notify*`（选中即告知，单键）+ `confirm*`（破坏性动作确认，双键，block 级不给继续键）。每次判定前拉实时数据（2.5s 缓存）；失败安全——SMUI 缺席/取数失败回退原生 confirm，绝不卡死业务。
+- **接线三页**：预约中心 index-submit.js（选指定机/选槽/切片件自动指认即告知 + 提交前确认）、审批台 approve.html（A 工位：通过分发/复刻/取消/改派/置顶/确认取件）、观察台 status.html + status-dock.js + index-list.js + index-fleet.js（B 工位：暂停/恢复/停止/动机械/gcode/SD卡开打/删卡/清残留/切槽 + 单据快捷操作；非空闲置灰按钮旁挂 ℹ️ notify 解释「为什么不能点」）。
+- **料位/喷嘴预告**：新增只读端点 `GET /api/printers/:id/material-cover`（内走 pure.materialCover→candidateTrays 单一真源）；dispatchOutcome 吃 fileNozzles/cover/prefSlot 三参，把「指定机料不够=分发必拒收」「喷嘴口径不符=审批转人工」「特种槽不在指定机」三类确定性失败在选中时就 block 预告。
+
+### 二、申请人指定机遵从（曼波裁决 2026-12-19「申请人指定只有切片文件自动指认的，其他情况默认不填，若填了则遵从」）
+- 提交链/复刻链 setImmediate 的 approveReservation 载荷从 `{auto:true}` 改为带 `assignedPrinter`（单据非空时透传）；`reservation.js` 自动分支：`dispatch.auto===true && dispatch.assignedPrinter` → 遵从指定机（不进机型学习选机），autoBasis=「遵从申请人指定机」入审计。指定即权威：忙/持闸/失联一律入队滞留自愈。
+- 前端 index-submit.js `slicedAutoDesignate`：切片件探测回兼容名单后——唯一机自动填入、多台留空交选机、用户已手填绝不覆盖。
+
+### 三、异源核查 P0/P1 连修（cross-check 工位实锤，防「弹窗替后端圆场」）
+- **busyWaiting 补态**（matching.js，P1-3）：指定机「暂停/准备中/切片中/externalBusy 对账窗口」此前落滞留分支（劝人改派 DM），与选机层 v159h/v131b 口径分叉——补进排队自愈。
+- **manual- 运维闸视觉守卫**（acceptance.js 两处，P1-4）：发单验收/cautious 连判两条放行分支此前无 manual- 前缀守卫，板空会误摘人工压闸——补守卫（运维意图优先，对齐候补路径 v150 语义）。
+- **工程 3mf 指定机豁免**（reservation.js，P1-6）：embeddedParams.source==='engineering' 豁免机型/指纹/喷嘴三道锁（v98「工程件可换机重切」语义收口，此前按扩展名视同切片件致指定机必转人工）。
+- **选机候选去重**（reservation.js，P2-15）：`[...cand,...busySame]` 静止残留 FAILED 机同进两列表致 basis「同型号 2 台」虚增（R20261219-002 悬案就此破）——按 id 去重。
+- **stop-FAILED 空操作**（state-machine.js，P0-1）：后端 /stop 对 FAILED+无在册任务提前返回不发指令、固件对 stop 免疫——弹窗改「不发指令，残留被下一任务顶掉/点清除残留」。
+- **autoOutcome ok 过度承诺**（P0-2）：叠加喷嘴+料位过滤（镜像 machineLearning nozzlesCover/_cover），无料/口径不符的唯一同型机不再谎报「将自动指认到 X 开打」。
+- 品牌门（P2-11）：controlOutcome 补闪铸/拓竹专属命令互斥 block；闪铸料位豁免（P2-12）：dispatchOutcome/autoOutcome 对 flashforge 不吃料位拒收语义（dispatcher 跳过 AMS 映射）。
+- 契约缺口经核为 correct-by-design：拓竹 temp/fan/speed/light 无状态可警告（capabilities SUPPORT=any、即时生效、空闲设温=预热真有效），硬弹只会弹窗疲劳——刻意不接（B 工位初报为缺口，主会话复核撤回）。
+
+### 四、测试与踩坑
+- 新增 `test/state-machine-test.js` 56 断言（矩阵全分支 + materialCover + 遵从/去重/守卫静态锚 + 异源核查 P0/P1 回归）；receipt-pool/reprint-lineage 两处静态锚随真源形态更新（busySame 去重、auto:true 载荷多键）。全量 npm test 过（尾部视觉矩阵 2 FAIL 为 A1mini/X1C 摄像头基准漂移存量，与本批无关）。
+- **Edge headless 六场景实测**：queue 琥珀⏳/block 红⛔不给继续/warn 橙⚠️/info 蓝——**抓到纯函数测试看不到的真 bug**：`ensureDom()` 建了 overlay 却从没 appendChild 到 body，弹窗渲染进游离节点页面永远看不到（纯矩阵测试无 DOM 全绿也漏网）。修 overlay 挂载 + 修「（无对应料不符）」文案重复 + fmtMin 去「约」字冗余。
+- 坑：`smConfirmControl` 初版 SMUI 内部 fail-open 返回 true 会吞掉调用方原生 confirm（破坏性动作零确认）——改「SMUI 在位先 load() 预热，不可达落 null 回退原生 confirm」统一契约。
+
+### 五、当夜运维（纯处置无代码，记此备查）
+- **H2D WiFi 今晚四度卡死**（01:03/01:40/02:20/02:51 前后，「关联着但 IP 不应答」态，4A 定向踢站点每次 2 秒恢复但 10-45 分钟又复发）——FN-LINK 无线模块硬件级反复，根治建议插网线（见记忆 h2d-wifi-associated-but-dead）。
+- **C5P Web 服务半死实锤**（terminated RST 指纹，8898 上传被掐/8080 拒连/录像连 3 次失败退避）：008-010 三单 cautious 二连放行摘闸后分发连试 3 次全灭进放弃池，手动恢复必败——**需现场断电重启后才能从放弃池恢复**（排队流该做的全对：007 直打完成→挂 external 闸→cautious 二连放行→分发，卡在机器本身）。
+- 012 特种单强制放行全链闭环（放闸→H2D RUNNING→完成→杨思萌取件回执）。

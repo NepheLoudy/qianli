@@ -332,8 +332,23 @@ function ensureInviteBox() {
 
 // 审批操作/通过并分发对话框已迁至独立审批台 public/approve.html（2026-10-18 曼波令）
 
+/**
+ * v186-B 单据动作确认（状态机弹窗）：SMUI 在位返回 Promise<boolean>（用户裁决）；
+ * SMUI 缺席返回 null——调用方回退原生 confirm 或按原行为放行（失败安全铁律：
+ * 提示件加载失败绝不能挡正常业务）。reservation 从 window.__records 缓存取
+ * （loadList 每轮填充，含 status/printer 判定字段），取不到退化为 { id }。
+ */
+async function smuiConfirmReservation(action, id) {
+  if (typeof SMUI === 'undefined' || !SMUI.confirmReservation) return null;
+  const rec = (window.__records || []).find((r) => r.id === id);
+  return await SMUI.confirmReservation({ action, reservation: rec || { id: id } });
+}
+
 async function cancelReservation(id) {
-  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
+  // v186-B：取消接状态机弹窗（打印中取消=停机+作废的 warn 预告）；SMUI 缺席回退原生 confirm
+  const go = await smuiConfirmReservation('cancel', id);
+  if (go === false) return;
+  if (go === null && !confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${id}/cancel`, { method: 'POST' });
   const data = await res.json();
   if (!res.ok) return toast('❌ ' + data.error);
@@ -553,6 +568,10 @@ async function loadGivenUp() {
  *  v163 P2-6 两段化：visualPending=true = 确认已受理但板面疑似有件/灰区，转视觉核对
  *  （闸尚未放行）——不撒花不报成功，如实报中间态；防连点（确认请求期间按钮置灰） */
 async function ackReceipt(recordId) {
+  // v186-B：确认取件接状态机弹窗（原本无 confirm 直接发——SMUI 在位时先弹「触发视觉核对/
+  // 放行下一单」知会，block 级（还在打印中）直接拦下）；缺席回退原行为直接放行
+  const go = await smuiConfirmReservation('receipt', recordId);
+  if (go === false) return;
   const btn = document.querySelector(`button[data-receipt][onclick*="'${recordId}'"]`);
   if (btn) { btn.disabled = true; btn.textContent = '确认中…'; }
   try {

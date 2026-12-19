@@ -117,7 +117,9 @@ check('v130 两段化：确认=fail-closed 闸保持（无基准照不冒险放�
 
 check('静态锚：选机排队语义 + 滞留升级接线 + 回执全民化', () => {
   const resv = fs.readFileSync(path.join(__dirname, '../src/services/reservation.js'), 'utf8');
-  assert.ok(resv.includes('[...cand, ...busySame].map((p) => ({'), 'v113：选机候选必须含忙机（打印中排队语义）');
+  // v186 锚更新：候选拼接加 id 去重（异源核查 P2-15，静止残留机同进两列表致 basis
+  // 「同型号 2 台」虚增实案）——「含忙机」语义不变，锚随真源形态改
+  assert.ok(resv.includes('[...cand, ...busySame.filter((p) => !cand.some((c) => c.id === p.id))].map((p) => ({'), 'v113：选机候选必须含忙机（打印中排队语义）+ v186 按 id 去重');
   assert.ok(resv.includes('held: holdHas(p.id)'), '候选必须带持闸标记（选机内部同型号内排序）');
   assert.ok(resv.includes('candStateOf'), 'v113：候选必须带就绪度标记（ready/held/busy）');
   assert.ok(resv.includes("storageHold.has(Number(id))"), 'v113：忙机候选必须排除存储熔断机');

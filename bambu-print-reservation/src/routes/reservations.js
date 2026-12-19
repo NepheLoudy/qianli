@@ -551,10 +551,18 @@ router.post('/', requireUser(), upload.fields([
     // 用正式 approveReservation 走完整语义（样本入库勾选/入队/状态机），审批人记自动分发。
     // v88 审查修复（P0）：必须传 { auto: true }——切片闸豁免+机型学习选机的触发信号，
     // 漏传会让每个切片 3mf 在自动审批时抛「仅对模型直投有效」静默回退人工（v86 实际状态）。
+    // v186（曼波裁决 2026-12-19「申请人指定只有切片文件自动指认的，其他情况默认不填，若填了
+    // 则遵从」）：申请人在表单填了指定机 → 随单透传，自动审批遵从（指定即权威：忙/持闸/
+    // 失联一律入队滞留等待，恢复即自动开打）；留空才走机型学习选机。此前自动分支一律
+    // 无视申请人填的机（同型号由就绪度/历史成功率定机）。硬校验（在册/品牌/机型/喷嘴口径）
+    // 仍由 approveReservation 的指定段兜底。
     // catch 内先查单据状态：提交响应与异步回调窗口内的用户取消是良性竞态，不再通知审批人
     if (config.dispatch.autoDispatch) {
       setImmediate(() => {
-        reservationService.approveReservation(reservation.id, config.dispatch.autoApproverName, '自动分发（审批复核制）', { auto: true })
+        reservationService.approveReservation(reservation.id, config.dispatch.autoApproverName, '自动分发（审批复核制）', {
+          auto: true,
+          assignedPrinter: String(reservation.assignedPrinter || '').trim() || undefined,
+        })
           .then(() => console.log(`[自动分发] ${reservation.id} 已自动通过入队`))
           .catch((err) => handleAutoDispatchFailure(reservation, err));
       });
@@ -905,7 +913,10 @@ router.post('/:id/reprint', requireUser(), async (req, res) => {
     // 自动通过失败转人工审批（通知审批人）；用户在窗口期取消属良性竞态不再通知
     if (config.dispatch.autoDispatch) {
       setImmediate(() => {
-        reservationService.approveReservation(reservation.id, config.dispatch.autoApproverName, '自动分发（审批复核制）·复刻', { auto: true })
+        reservationService.approveReservation(reservation.id, config.dispatch.autoApproverName, '自动分发（审批复核制）·复刻', {
+          auto: true,
+          assignedPrinter: String(reservation.assignedPrinter || '').trim() || undefined, // v186：复刻单若填了指定机同样遵从
+        })
           .then(() => console.log(`[自动分发] ${reservation.id}（复刻自 ${req.params.id}）已自动通过入队`))
           .catch((err) => handleAutoDispatchFailure(reservation, err, '（复刻）'));
       });

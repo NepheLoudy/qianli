@@ -426,6 +426,15 @@ function installAcceptance(proto, helpers = {}) {
     // holdQueue 换成 manual- 运维闸，摘闸前必须复核归属（越权摘 manual- 闸=运维压闸
     // 被静默推翻；对齐 v145 sweepVisualPending 防线语义）
     const rid0 = this.receiptHold.get(pid);
+    // v186（出单核查 P2-3）：manual- 运维闸入口直接跳过发单验收——候补路径本就排除
+    // （matching.js holdEntry），指定机路径此前会每轮 queue-sweep（60s）开灯拍照重判，
+    // 但守卫注定永不自动放行：白刷相机/灯+轨迹，grayStreak 每轮自增可刷穿 HISTORY_CAP。
+    // lastAcceptFor 保留（同单不再重入）；清闸后新单自然走正常验收。
+    if (String(rid0 || '').startsWith('manual-')) {
+      st.running = false;
+      this._externalWatchState.set(pid, st);
+      return;
+    }
     try {
       const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
       const printerName = fleetState.name || `printer=${pid}`;
@@ -589,6 +598,11 @@ function installAcceptance(proto, helpers = {}) {
             console.warn(`[视觉验收] ${printerName} cautious 连判达标但闸已非本单——放弃自动放行`);
             return;
           }
+          // v186（异源核查 P1-4 同族）：cautious 连判放行同受 manual- 守卫约束
+          if (String(rid0 || '').startsWith('manual-')) {
+            console.warn(`[视觉验收] ${printerName} cautious 连判达标但当前是人工置闸（${rid0}）——运维意图优先，不自动放行`);
+            return;
+          }
           const out = this.releaseHold(pid);
           this._externalWatchState.delete(pid);
           plaza.append({ event: 'cautious 稳定放行', title: `${printerName} 连续 ${st.grayStreak} 轮判空+cautious（edge 稳定在空板侧）——判定已取走，闸自动放行` });
@@ -617,6 +631,17 @@ function installAcceptance(proto, helpers = {}) {
         // v158b：摘闸前归属复核——闸已被换（manual- 运维闸/他单）则放弃自动放行
         if (this.receiptHold.get(pid) !== rid0) {
           console.warn(`[视觉验收] ${printerName} 板空但闸已非本单（${this.receiptHold.get(pid) || '无'}）——运维意图优先，放弃自动放行`);
+          return;
+        }
+        // v186（异源核查 P1-4）：manual- 运维闸守卫——v158b 归属复核只挡「拍照窗口内换闸」，
+        // 拍照前闸就是 manual- 时（人工压闸 + 有人发单触发验收）板空会把它自动摘掉，
+        // 违背 v150 候补路径「manual- 不经视觉自动放行」语义（运维压闸被静默推翻）。
+        // 运维意图优先：人工闸只认 /hold/release 显式清闸。
+        if (String(rid0 || '').startsWith('manual-')) {
+          console.warn(`[视觉验收] ${printerName} 板空但当前是人工置闸（${rid0}）——运维意图优先，不自动放行（清闸走审批台/hold/release）`);
+          st.lastAcceptFor = null;
+          st.running = false;
+          this._externalWatchState.set(pid, st);
           return;
         }
         const out = this.releaseHold(pid);

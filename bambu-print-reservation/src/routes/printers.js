@@ -104,6 +104,16 @@ router.post('/:id/special-slots', requireUser('admin'), (req, res) => {
 
 // ---------- :id 路由段（字面路径已全部声明完毕，以下才允许 :id） ----------
 
+// v186 状态机提示：指定机料位覆盖预检——文件用料逐条对该机实时料池（pure.materialCover，
+// 内走 candidateTrays 单一真源）匹配。只读；提单/审批台选中指定机时前端据此弹「分发时会按
+// 材料不匹配拒收」（指定机料不够=dispatcher err.rejection 确定性拒收+残件闸）。
+// query types=逗号分隔用料类型（PETG-CF,PLA）；不可信态（失联/无料位）回 trusted:false
+router.get('/:id/material-cover', requireUser(), (req, res) => {
+  const st = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
+  if (!st) return res.status(404).json({ error: '打印机不存在' });
+  res.json(require('../services/dispatch/pure').materialCover(st, String(req.query.types || ''), String(req.query.exclude || '')));
+});
+
 // v135 当前件切片预览（曼波令「切片图像预览也要在状态页看到」）：找该机在打任务对应的
 // 预约单（dispatch printing 池按 printerId 反查 recordId → 单据；机端直打/历史单无单据
 // 时按 subtaskName 文件名匹配最近单）→ 复用切片分层链返回 层元数据+缩略图地址。

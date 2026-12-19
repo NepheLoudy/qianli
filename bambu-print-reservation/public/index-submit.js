@@ -505,11 +505,59 @@ async function probeSlicedModel() {
   try {
     const r = await fetch('/api/print/probe-model', { method: 'POST', body: fd });
     const j = await r.json();
-    if (r.ok && j.ok) { SLICED_PROBE = j; applySlicedLocks(); renderSpecialTraySelect(); } // 探测回名单后补渲染特种槽选器（v124）
+    if (r.ok && j.ok) { SLICED_PROBE = j; applySlicedLocks(); renderSpecialTraySelect(); slicedAutoDesignate(); } // 探测回名单后补渲染特种槽选器（v124）+ v186 自动指认
     else { releaseSlicedLocks(); console.warn('[机型探测]', j.error || ('HTTP ' + r.status)); }
   } catch (err) { releaseSlicedLocks(); console.warn('[机型探测] 失败:', err.message); }
   refreshPrinterDatalist();
   updateAssignedPrinterHint();
+}
+
+/**
+ * v186 自动指认（曼波裁决 2026-12-19「申请人指定只有切片文件自动指认的，其他情况默认不填，
+ * 若填了则遵从」）：切片件探测回兼容名单后——
+ *   名单唯一机 → 直接填入（申请人看到明确机位；该机忙/失联时单子按指定机排队自愈，
+ *   比留空转人工「等管理员捞单」更优）；
+ *   多台 → 留空交自动选机（就绪度/历史成功率定机，basis 入审计）；
+ *   用户已手填 → 绝不覆盖（若填了则遵从，手填即权威）。
+ * 填完按当下机队状态告知结局（SMUI ok 级不弹——忙/排队/做不了才弹）。
+ */
+function slicedAutoDesignate() {
+  const ap = $('assignedPrinter');
+  if (!ap || !SLICED_PROBE || !SLICED_PROBE.machineModel) return;
+  const allowed = Array.isArray(SLICED_PROBE.allowedPrinters) ? SLICED_PROBE.allowedPrinters : [];
+  if (!ap.value.trim() && allowed.length === 1) {
+    ap.value = allowed[0].name;
+    if (typeof updateSecBadges === 'function') updateSecBadges();
+  }
+  smNotifyCurrent();
+}
+
+/** 当前表单的派单结局告知（选中指定机/自动指认共用；SMUI 缺失静默） */
+function smNotifyCurrent() {
+  if (typeof SMUI === 'undefined') return;
+  const chosen = String($('assignedPrinter').value || '').trim();
+  const args = smSubmitArgs();
+  if (chosen) SMUI.notifyDispatch(Object.assign({ printerName: chosen }, args.dispatch));
+  else if (!args.probePending) SMUI.notifyAuto(Object.assign({ candidates: args.auto.candidates, mode: args.auto.mode, noFingerprint: args.auto.noFingerprint }, args.dispatch));
+}
+
+/** 提交确认/告知共用参数装配：指定机路径带料位/喷嘴/特种槽；自动路径带候选名单与模式。
+ *  出单核查 P2-5：切片件探测在途（SLICED_PROBE 未回）时返回 probePending——调用方跳过
+ *  弹窗（此刻给不出可靠结局，误报「机队里没有对应机型」比不弹更糟；后端提交链自有兜底） */
+function smSubmitArgs() {
+  const common = {
+    filaments: slicedFilaments(),
+    fileNozzles: (SLICED_PROBE && Array.isArray(SLICED_PROBE.nozzleDiameters)) ? SLICED_PROBE.nozzleDiameters : [],
+    prefSlot: ($('specialTrayToggle') && $('specialTrayToggle').checked && $('specialTraySelect').value) || '',
+  };
+  const sliced = isSlicedFile();
+  const probePending = sliced && !SLICED_PROBE;
+  // 探测回但无机型指纹（老切片器/提取失败）：后端选机 fail-closed 转人工——弹窗同口径预告
+  const noFingerprint = sliced && !probePending && !SLICED_PROBE.machineModel;
+  const candidates = sliced
+    ? ((SLICED_PROBE && Array.isArray(SLICED_PROBE.allowedPrinters)) ? SLICED_PROBE.allowedPrinters.map((p) => p.name) : [])
+    : (window.__printers || []).filter((p) => p.brand !== 'flashforge' && p.autoDispatch !== false).map((p) => p.name);
+  return { dispatch: common, auto: { candidates, mode: sliced ? 'sliced' : 'model', noFingerprint }, probePending };
 }
 
 function updateAssignedPrinterHint() {
@@ -542,7 +590,8 @@ function updateAssignedPrinterHint() {
   } else if (isSlicedFile()) {
     label.innerHTML = '切片文件无法识别内嵌机型（老切片器产物/外来件）——<b>请勿随意选机</b>，选错将被拒；无法确认时留空转人工审批';
   } else {
-    label.innerHTML = '指定打印机（STEP/STL 模型直投可留空自动匹配；<b>切片文件锁定内嵌机型</b>，审批时须指定同型号机）';
+    // v186 文案随裁决更新（「若填了则遵从」后端已落地——填了不再被选机器覆盖）
+    label.innerHTML = '指定打印机（<b>默认留空自动指认</b>——切片件按内嵌机型自动选机，模型直投按就绪度自动匹配；<b>若填了则遵从你的指定</b>，选中时提示该机会不会排队）';
   }
 }
 
@@ -974,7 +1023,7 @@ function askSourceFileThenSubmit(file) {
     </div>
     <input type="file" id="srcInput" accept=".step,.stp,.stl,.obj" multiple style="display:none">`;
   document.body.appendChild(dlg);
-  dlg.querySelector('#srcSkip').onclick = () => { dlg.close(); doSubmit(); };
+  dlg.querySelector('#srcSkip').onclick = () => { dlg.close(); smConfirmThenSubmit(); };
   dlg.querySelector('#srcPick').onclick = () => dlg.querySelector('#srcInput').click();
   dlg.querySelector('#srcInput').addEventListener('change', () => {
     const files = Array.from(dlg.querySelector('#srcInput').files || []);
@@ -987,11 +1036,11 @@ function askSourceFileThenSubmit(file) {
     const mism = verifySourceNames(SOURCE_FILE, file.name);
     if (mism.length) {
       confirmSourceMismatch(mism, file.name,
-        () => doSubmit(), // 确认对上：放行提交
+        () => smConfirmThenSubmit(), // 确认对上：放行提交（v186 状态机确认后）
         () => { clearSourceFile(); askSourceFileThenSubmit(file); }); // 交错了：清掉重走弹窗
       return;
     }
-    doSubmit();
+    smConfirmThenSubmit();
   });
   dlg.showModal();
 }
@@ -1036,6 +1085,27 @@ function splitFileSelection() {
   if (others.length) toast(`已忽略不支持的文件：${others.map((f) => f.name).join('、')}`);
 }
 
+// ---------- v186 状态机提示接线（曼波令「把所有按钮可能的状态机都加入」） ----------
+// 自建绑定（不碰 index-fleet.js 的 file change 链）：指定机改选/特种槽切换 → 按当下机队
+// 状态告知结局（ok 级 SMUI 内部不弹）；提交链确认见 smConfirmThenSubmit。
+(function () {
+  function bind() {
+    const ap = $('assignedPrinter');
+    if (ap) {
+      let tm = null;
+      ap.addEventListener('change', () => {
+        clearTimeout(tm); tm = setTimeout(smNotifyCurrent, 250); // datalist 选择/手打完字停顿即告知
+      });
+    }
+    const tog = $('specialTrayToggle');
+    if (tog) tog.addEventListener('change', () => setTimeout(smNotifyCurrent, 100));
+    const sel = $('specialTraySelect');
+    if (sel) sel.addEventListener('change', () => setTimeout(smNotifyCurrent, 100));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+})();
+
 function submitReservation() {
   const file = $('file').files[0];
   if (!file) return toast('请选择模型/切片文件');
@@ -1051,7 +1121,21 @@ function submitReservation() {
   }
   // 显式配对提醒（2026-10-28 曼波令）：切片直通件提交前拦一次问源文件
   if (isSlicedFile() && !SOURCE_FILE) return askSourceFileThenSubmit(file);
-  doSubmit();
+  smConfirmThenSubmit();
+}
+
+/** v186 提交前状态机确认：指定机/自动指认结局非 ok 时弹窗讲清后果，确认才发请求。
+ *  SMUI 不可用（脚本加载失败）静默直提——提示件绝不卡死提交主链。 */
+function smConfirmThenSubmit() {
+  if (typeof SMUI === 'undefined') return doSubmit();
+  const chosen = String($('assignedPrinter').value || '').trim();
+  const args = smSubmitArgs();
+  // 探测在途且未指定机：无可靠结局可演算——直接提交（后端提交链兜底），不弹误报窗
+  if (!chosen && args.probePending) return doSubmit();
+  const p = chosen
+    ? SMUI.confirmDispatch(Object.assign({ printerName: chosen }, args.dispatch))
+    : SMUI.confirmAuto(Object.assign({ candidates: args.auto.candidates, mode: args.auto.mode, noFingerprint: args.auto.noFingerprint }, args.dispatch));
+  p.then((go) => { if (go) doSubmit(); });
 }
 
 function doSubmit() {

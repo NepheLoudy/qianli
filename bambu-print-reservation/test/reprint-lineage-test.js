@@ -260,7 +260,10 @@ Promise.all(pending).then(() => {
     assert.ok(cancelIdx > routeIdx, '锚文本存在且在 reprint 之后：cancel 路由（防 -1 让 routeBody 截断失真）');
     const routeBody = indexSrc.slice(routeIdx, cancelIdx);
     assert.ok(/config\.dispatch\.autoDispatch/.test(routeBody), 'reprint 路由应判 autoDispatch 开关');
-    assert.ok(/approveReservation\([\s\S]*?\{\s*auto:\s*true\s*\}/.test(routeBody), '自动通过必须传 { auto: true }（切片闸豁免+机型学习信号，v88 P0）');
+    // v186 锚更新：载荷对象在 auto:true 之外新增 assignedPrinter（曼波裁决「若填了则遵从」），
+    // 锚语义不变——auto:true 必须在场（v88 P0 切片闸豁免信号），不再要求载荷只有这一个键
+    assert.ok(/approveReservation\([\s\S]*?\{\s*auto:\s*true,/.test(routeBody), '自动通过必须传 { auto: true, … }（切片闸豁免+机型学习信号，v88 P0）');
+    assert.ok(routeBody.includes("assignedPrinter: String(reservation.assignedPrinter || '').trim() || undefined"), 'v186：复刻链须透传申请人指定机（若填了则遵从）');
     assert.ok(/setImmediate/.test(routeBody), '自动通过应 setImmediate 异步执行（响应不被审批链阻塞）');
     // notifyReviewers 合法出现位：①自动失败兜底（2026-11-05 起收敛进
     // handleAutoDispatchFailure 公共函数，提交链/复刻链共用）②else 人工分支；

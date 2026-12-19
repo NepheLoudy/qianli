@@ -138,6 +138,14 @@ class ReservationService {
     if (!dispatch.assignedPrinter && !isUnslicedFile(reservation) && dispatch.auto !== true) {
       throw new Error(`「${reservation.fileName}」是切片文件（内嵌机型锁定切片 profile）——自动分发仅对模型直投（STEP/STL）有效，请从登记打印机中指定同型号机后再审批`);
     }
+    // v186（曼波裁决 2026-12-19「申请人指定只有切片文件自动指认的，其他情况默认不填，若填了则遵从」）：
+    // 自动分发链带上指定机（提交/复刻链从单据 assignedPrinter 透传）时**遵从**——不进下方
+    // 机型学习选机。指定即权威对两类单同口径（matchPrinter 指定机分支）：忙/持闸/失联
+    // 一律入队滞留等待自愈，绝不静默改派他机；模型直投额外多一条改派提示通道（滞留 30min
+    // DM 建议一键改派），但那是滞留后的补救出口，不改变「先遵从」的事实。
+    if (dispatch.auto === true && dispatch.assignedPrinter) {
+      dispatch.autoBasis = '遵从申请人指定机';
+    }
     // v85 机型学习选择（autoDispatch 路径）：切片单无指定机时由历史统计选机。
     // v88 审查修复（P1）：候选补 stateStale 过滤（幽灵空闲——断电后 status 残留空闲，
     // 选机写死 assignedPrinter 后分发时刻指定即权威会静默滞留）。
@@ -205,7 +213,10 @@ class ReservationService {
         embeddedModel,
         // v97：候选机带机端实装喷嘴口径（选机喷嘴硬过滤的数据源）；v105：held 持闸标记；
         // v113：忙机（打印中）合并进候选带状态标记——同型号全生命周期可选（ready>held>busy）
-        [...cand, ...busySame].map((p) => ({
+        // v186（异源核查 P2-15，R20261219-002 basis「同型号 2 台」实案）：静止残留 FAILED 机
+        // 同进 cand 与 busySame，拼接不去重 → 同机双份进候选，basis 计数虚增（1 台说成 2 台）。
+        // busySame 排除 cand 已收的静止残留（真在打痕迹的 FAILED 仍只归 busySame）
+        [...cand, ...busySame.filter((p) => !cand.some((c) => c.id === p.id))].map((p) => ({
           name: p.name, model: p.model,
           nozzleDiameters: p.nozzleDiameters || null,
           held: holdHas(p.id), // v105：取件闸持闸标记
@@ -270,8 +281,14 @@ class ReservationService {
       // ——与初审/审批台前端三处同源。**无内嵌机型的切片件也拦（fail-closed）**：老文件/
       // 提取失败时扩展名兜底猜品牌已被证伪（R20261106-001 H2D 切片被兜成闪铸实案）——
       // 无法确认机型就转人工/让申请人重新导出，绝不放行猜。
+      // v186（异源核查 P1-6）：工程 3mf（embeddedParams.source==='engineering'，MakerWorld
+      // 下载件/自解析件）豁免本段三道锁（指纹/机型/喷嘴）——提交口 v98 已定「工程件可换机
+      // 重切，内嵌作者机型不该锁」，分发链按目标机现场重切，内嵌 profile 不构成约束；
+      // 此前按扩展名视同切片直通件，申请人给工程件填指定机 → 必然「指纹不符/无法识别指纹」
+      // 转人工（v186 遵从申请人指定机后该形态可达，就此收口）。
       const embeddedModel = reservation.embeddedParams && reservation.embeddedParams.machineModel;
-      if (!isUnslicedFile(reservation)) {
+      const isEngineering3mf = reservation.embeddedParams && reservation.embeddedParams.source === 'engineering';
+      if (!isUnslicedFile(reservation) && !isEngineering3mf) {
         const { modelCompatible } = require('../utils/printerModelKey');
         if (!embeddedModel) {
           throw new Error(`「${reservation.fileName}」无法识别内嵌机型指纹（老切片器产物或提取失败）——不能确认与「${pr.name}」机型兼容，请用切片软件重新导出后再提交`);

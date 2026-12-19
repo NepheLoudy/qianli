@@ -70,9 +70,13 @@ async function loadPrinters() {
   }).join('') + '</div>';
 }
 
-/** 打印机控制（admin）：pause/resume/stop，带确认 */
+/** 打印机控制（admin）：pause/resume/stop，带确认
+ *  v186-B：接状态机确认弹窗（SMUI 在位走弹窗，缺席回退原生 confirm——失败安全）。
+ *  index.html 已引 state-machine*.js；弹窗说的就是按下那一刻的机队实况。 */
 async function printerCtl(id, action, confirmText) {
-  if (!confirm(confirmText)) return;
+  if (typeof SMUI !== 'undefined' && SMUI.confirmControl) {
+    if (!(await SMUI.confirmControl({ action, printerId: id }))) return;
+  } else if (!confirm(confirmText)) return;
   const res = await fetch(`/api/printers/${id}/${action}`, { method: 'POST' });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) { location.reload(); return; }

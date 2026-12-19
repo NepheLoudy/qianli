@@ -281,15 +281,32 @@ function installMatching(proto, helpers = {}) {
       // 有在打痕迹的真故障才排队等恢复。此前一刀切排队 → 挂闸机摘闸后停在 FAILED 状态，
       // 排队单死等一个不会来的「重启恢复」（003 实案：辛弘毅取消后固件不清状态）
       const namedState = printerManager.getApiStates().find((p) => p.name === task.assignedPrinter) || {};
-      const busyWaiting = namedState.status === '打印中'
+      // v186（异源核查 P1-3，曼波令「恢复应该是排队流做的事」延伸）：busyWaiting 补
+      // 暂停/准备中/切片中/外部占用对账窗口——此前只认「打印中」与 FAILED，指定机处于
+      // 这些可自愈态时落到下方滞留分支（日志「当前不可用」+模型直投单每 30min 劝人改派
+      // DM），与选机层 v159h（暂停并入 busySame）/v131b（externalBusy 按忙排队）口径分叉：
+      // 选机认为能排队、分发当滞留处理。补后统一为「排队等待自愈」，FAILED 单独保留 DM 提醒。
+      // v186 出单核查 P1-1 收口：整体排除 stateStale——失联机的「最后报文状态」不可信
+      // （manager 对失联保留旧状态渲染），落它头上排队=静默死等且永不触发失联告警；
+      // 须放行到下方滞留分支走 v159d 失联 DM+群播（X1C 2026-12-02 实案同型）。
+      const busyWaiting = !namedState.stateStale && (
+        namedState.status === '打印中'
+        || namedState.status === '暂停'
+        || namedState.status === '准备中'
+        || namedState.status === '切片中'
+        || this.externalBusy.has(Number(namedState.id)) // v131b 同款：直打对账窗口（状态短暂空闲也不直打）
         || (namedState.status === '故障' && String(namedState.gcodeState || '').toUpperCase() === 'FAILED'
-          && !printerManager.canDispatchResidueFailed(namedState));
+          && !printerManager.canDispatchResidueFailed(namedState)));
       if (!named && busyWaiting) {
         const now = Date.now();
         if (!task._busyWaitLoggedAt || now - task._busyWaitLoggedAt > 10 * 60 * 1000) {
           task._busyWaitLoggedAt = now;
           const isFailedWait = namedState.status === '故障';
-          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${isFailedWait ? 'FAILED 挂态——本单排队等待重启恢复后自动开打' : '打印中——本单排队等待释放后自动开打'}`);
+          const waitWhy = isFailedWait ? 'FAILED 挂态——本单排队等待重启恢复后自动开打'
+            : namedState.status === '暂停' ? '暂停中——本单排队，续料恢复打完自动开打'
+              : this.externalBusy.has(Number(namedState.id)) ? '机端直打对账中——本单排队，直打件收尾后自动开打'
+                : `${namedState.status || '忙'}——本单排队等待释放后自动开打`;
+          console.log(`[分发] ${task.applicationNo || task.recordId} 指定机「${task.assignedPrinter}」${waitWhy}`);
           // v170c（同挂态探测 DM 批）：FAILED 挂态等待原实现只有 console.log（10min 节流）
           // ——申请人没人知道（A1mini/P1S 双挂实案）。打印中等待是正常排队不打扰；
           // FAILED=需要人现场处理机器，申请人 DM 3h 节流。

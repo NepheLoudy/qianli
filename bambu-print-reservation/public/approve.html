@@ -129,6 +129,8 @@ function toggleTheme() {
 <script src="/common.js?v=20261120"></script>
 <script src="/annotator.js?v=25"></script>
 <script src="/printer-model-key.js?v=1"></script>
+<script src="/state-machine.js?v=1"></script>
+<script src="/state-machine-ui.js?v=1"></script>
 <script>
 // 打印审批台（2026-10-18 曼波令：admin/reviewer 独立审批界面；预约中心列表回归纯状态展示）
 const $ = (id) => document.getElementById(id);
@@ -269,7 +271,7 @@ function renderQueuePool(qd, records) {
         if (heldRec.receipt) { wait = `🔐 ${target} 已确认取件，视觉核对中——见下方「📦 视觉取件待办」看图判定`; cls = 'color:var(--warn)'; }
         else {
           wait = `🔐 ${target} 已打完等取件——<b>谁都可以点「确认取件」</b>，确认后进视觉核对，判定放行后本单自动开打`; cls = 'color:var(--warn)';
-          confirmBtn = `<button class="mini primary" onclick="confirmReceipt('${esc(heldRid)}')">📦 确认取件</button>`;
+          confirmBtn = `<button class="mini primary" onclick="confirmReceipt('${esc(heldRid)}', '${esc(heldRec.assignedPrinter || heldRec.printer || '')}')">📦 确认取件</button>`;
         }
       }
     }
@@ -290,7 +292,7 @@ function renderQueuePool(qd, records) {
       ${confirmBtn}
       ${t.isUrgent
         ? `<button class="mini ghost" onclick="setQueueUrgent('${esc(t.recordId)}', false)">取消置顶</button>`
-        : `<button class="mini" onclick="setQueueUrgent('${esc(t.recordId)}', true)" title="插队到队首（加急）">⬆ 置顶</button>`}
+        : `<button class="mini" onclick="setQueueUrgent('${esc(t.recordId)}', true, '${esc(t.assignedPrinter || '')}')" title="插队到队首（加急）">⬆ 置顶</button>`}
       <button class="mini ghost" onclick="cancelActive('${esc(t.recordId)}')">取消排队</button>
     </div></div>`;
   });
@@ -413,8 +415,114 @@ async function visualVerdict(recordId, verdict) {
   } catch (err) { toast('❌ ' + err.message); }
 }
 
+/**
+ * v186 交互状态机提示（曼波令「把所有按钮可能的状态机都加入」）：审批台操作按钮
+ * 按下即演算结局——指定机在打/挂闸/失联会排队还是滞留，弹窗先告知再继续。
+ * 失败安全铁律：window.SMUI 未定义（state-machine*.js 任一没加载上）或取数异常一律
+ * 放行原动作——提示件坏了不能把审批业务拖死。confirm* 返回 Promise<boolean>，
+ * false=用户点「返回修改」必须中止原动作。
+ */
+/** 模型直投自动匹配候选=开了自动分发的拓竹机（与后端提交链选机范围一致；autoDispatch !== false 对齐 state-machine.js noAuto 口径） */
+function smModelCandidates() {
+  return (window.__printers || []).filter((p) => p.brand !== 'flashforge' && p.autoDispatch !== false).map((p) => p.name);
+}
+/** 切片件候选：内嵌机型锁 profile——同品牌 + modelMatch 归一同型号的登记机名（审批台无预约中心 SLICED_PROBE 探测，按登记机过滤） */
+function smSlicedCandidates(mm, fileIsFf) {
+  const mk = window.printerModelKey;
+  let list = (window.__printers || []).filter((p) => Boolean(p.brand === 'flashforge') === fileIsFf);
+  if (mm && mk) list = list.filter((p) => mk.modelMatch(mm, p.model));
+  return list.map((p) => p.name);
+}
+/** 通过并分发闸：指定机→confirmDispatch；切片件留空→confirmAuto(sliced)；模型直投留空→confirmAuto(model) */
+async function smGateApprove(rec, dispatch, isSlicedFile, slicedCandidates) {
+  if (typeof SMUI === 'undefined') return true;
+  try {
+    const emb = (rec && rec.embeddedParams) || {};
+    const fils = Array.isArray(emb.filaments) ? emb.filaments : [];
+    const nozz = Array.isArray(emb.nozzleDiameters) ? emb.nozzleDiameters : [];
+    const self = (rec && rec.id) || '';
+    // v186（出单核查 P2-7）：特种槽 prefSlot 透传——槽不在目标机时 dispatchOutcome block 预告
+    const prefSlot = (rec && rec.prefTray && rec.prefTray.slot) || '';
+    if (dispatch && dispatch.assignedPrinter) {
+      return await SMUI.confirmDispatch({ printerName: dispatch.assignedPrinter, filaments: fils, fileNozzles: nozz, selfRecordId: self, prefSlot });
+    }
+    if (isSlicedFile) {
+      // v186（出单核查 P2-6）：无机型指纹的切片件后端 fail-closed 转人工——noFingerprint 同口径预告
+      return await SMUI.confirmAuto({ candidates: slicedCandidates || [], mode: 'sliced', filaments: fils, fileNozzles: nozz, selfRecordId: self, noFingerprint: !emb.machineModel });
+    }
+    return await SMUI.confirmAuto({ candidates: smModelCandidates(), mode: 'model', selfRecordId: self });
+  } catch { return true; } // 提示件异常——放行原动作
+}
+/** 复刻闸：复刻单目标=用户改选机 || 源单机位；无指定机按源单文件形态走 sliced/model 自动选机 */
+async function smGateReprint(srcId, srcRec, targetPrinter) {
+  if (typeof SMUI === 'undefined' || !srcRec) return true; // 源单拉不到也无从演算——放行（后端复刻链自有校验）
+  try {
+    const emb = srcRec.embeddedParams || {};
+    const fils = Array.isArray(emb.filaments) ? emb.filaments : [];
+    const nozz = Array.isArray(emb.nozzleDiameters) ? emb.nozzleDiameters : [];
+    const self = srcRec.id || srcId;
+    // v186（出单核查 P2-7）：特种槽随复刻携带（v170g 链）——prefSlot 同口径预告
+    const prefSlot = (srcRec.prefTray && srcRec.prefTray.slot) || '';
+    if (targetPrinter) {
+      return await SMUI.confirmDispatch({ printerName: targetPrinter, filaments: fils, fileNozzles: nozz, selfRecordId: self, prefSlot });
+    }
+    const fileName = srcRec.fileName || '';
+    const mm = emb.machineModel || '';
+    if (/\.(3mf|gcode|gx|g)$/i.test(fileName)) {
+      const fileIsFf = mm ? /flashforge|ad5|5m|creator/i.test(mm) : /\.(gcode|gx|g)$/i.test(fileName);
+      return await SMUI.confirmAuto({ candidates: smSlicedCandidates(mm, fileIsFf), mode: 'sliced', filaments: fils, fileNozzles: nozz, selfRecordId: self, noFingerprint: /\.(3mf)$/i.test(fileName) && !mm });
+    }
+    return await SMUI.confirmAuto({ candidates: smModelCandidates(), mode: 'model', selfRecordId: self });
+  } catch { return true; }
+}
+/** 改派/恢复闸（POST /api/dispatch/manual）：目标机结局先告知，false 中止且对话框保留改选。
+ *  v186 补（A 工位遗留风险 1）：拉单据带 filaments/fileNozzles——改派目标机料不够/口径不符
+ *  正是要拦的形态（分发层 err.rejection 必拒收），缺参则 P0 预告对改派动作失效 */
+async function smGateManual(printerName, recordId) {
+  if (typeof SMUI === 'undefined') return true;
+  try {
+    let fils = []; let nozz = []; let prefSlot = '';
+    try {
+      const r = await fetch(`/api/reservations/${encodeURIComponent(recordId)}`);
+      if (r.ok) {
+        const rec = await r.json();
+        const emb = rec.embeddedParams || {};
+        fils = Array.isArray(emb.filaments) ? emb.filaments : [];
+        nozz = Array.isArray(emb.nozzleDiameters) ? emb.nozzleDiameters : [];
+        prefSlot = (rec.prefTray && rec.prefTray.slot) || ''; // v186 出单核查 P2-7
+      }
+    } catch { /* 单据拉不到按无参继续（机态结局仍有效） */ }
+    return await SMUI.confirmDispatch({ printerName: printerName, selfRecordId: recordId, filaments: fils, fileNozzles: nozz, prefSlot });
+  }
+  catch { return true; }
+}
+/** 取消闸：SMUI 在位时弹结局（打印中=立即停机+进度+排队接棒）替换原生 confirm，避免双弹窗；
+ *  SMUI 不可用 / 单据取不到时退回原生 confirm 兜底——破坏性动作不落在「无确认直接放行」上 */
+async function smConfirmCancel(id) {
+  const nativeMsg = `确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`;
+  if (typeof SMUI === 'undefined') return confirm(nativeMsg);
+  let rec = null;
+  try {
+    await SMUI.load(); // 预热机队/队列快照：快照不可达时退原生 confirm（confirmReservation 的 failOpen 不接破坏性动作）
+    const r = await fetch(`/api/reservations/${encodeURIComponent(id)}`);
+    if (r.ok) rec = await r.json();
+  } catch { /* 取数失败走原生兜底 */ }
+  if (!rec) return confirm(nativeMsg);
+  try {
+    if (await SMUI.confirmReservation({ action: 'cancel', reservation: rec }) === false) return false;
+  } catch { return confirm(nativeMsg); }
+  return true;
+}
+
 /** v125 排队池手动操作：置顶（加急插队）/取消排队——reviewer+ 按钮消费 */
-async function setQueueUrgent(recordId, urgent) {
+async function setQueueUrgent(recordId, urgent, assignedPrinter) {
+  // v186 状态机提示：置顶=加急插队到队首——弹结局（正在打的件不受影响）；取消置顶无结局可演算不弹
+  if (urgent && typeof SMUI !== 'undefined') {
+    try {
+      const smGo = await SMUI.confirmReservation({ action: 'urgent', reservation: { id: recordId, status: '排队中', assignedPrinter: assignedPrinter || '' } });
+      if (smGo === false) return;
+    } catch { /* 提示件失败不挡置顶 */ }
+  }
   try {
     const r = await fetch(`/api/dispatch/queue/${encodeURIComponent(recordId)}/urgent`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -431,8 +539,16 @@ async function setQueueUrgent(recordId, urgent) {
  * v126 确认取件（两段化）：POST /api/reservations/:id/receipt 返回 visualPending=true 时
  * **不弹完成 toast**——缓存快照路径（轮询接口不透出）+ 刷新出对比区引导 reviewer 看图判定；
  * visualPending=false（取件码通道直摘）时照旧完成提示。
+ * printerName=闸单机位（v186 状态机 receipt 结局演算用，排队池渲染处传入）。
  */
-async function confirmReceipt(recordId) {
+async function confirmReceipt(recordId, printerName) {
+  // v186 状态机提示：确认取件=摘取件闸并触发视觉核对（有排队单会告知接棒序列）；false 中止
+  if (typeof SMUI !== 'undefined') {
+    try {
+      const smGo = await SMUI.confirmReservation({ action: 'receipt', reservation: { id: recordId, assignedPrinter: printerName || '' } });
+      if (smGo === false) return;
+    } catch { /* 提示件失败不挡取件 */ }
+  }
   try {
     const res = await fetch(`/api/reservations/${encodeURIComponent(recordId)}/receipt`, { method: 'POST' });
     const j = await res.json().catch(() => ({}));
@@ -487,6 +603,8 @@ async function recoverGivenUp(recordId) {
 }
 async function doRecover(recordId, dlg) {
   const printerName = dlg.querySelector('#recoverPrinterSel').value;
+  // v186 状态机提示：目标机在打/挂闸/失联等结局先弹窗告知（本单已在队列——selfRecordId 排除自己算位次）
+  if (!(await smGateManual(printerName, recordId))) return; // false=返回修改，对话框保留可改选
   const res = await fetch('/api/dispatch/manual', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId, printerName }) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return toast('❌ ' + (data.error || '失败'));
@@ -495,7 +613,7 @@ async function doRecover(recordId, dlg) {
   loadAll();
 }
 async function cancelActive(id) {
-  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
+  if (!(await smConfirmCancel(id))) return; // v186 状态机弹窗（SMUI 不可用退原生 confirm 兜底）
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -794,6 +912,9 @@ async function openReprintDialog(id) {
   dlg.addEventListener('close', () => dlg.remove());
   const printers = (window.__printers || []);
   const autoMode = window.__autoDispatch === true; // 自动分发开启时复刻即自动入队（v91 续：链路对齐提交链）
+  // v186：拉源单全量——复刻闸演算要用源单机位/文件形态/内嵌机型（拉不到则闸内静默放行，不挡复刻）
+  let srcRec = null;
+  try { const r = await fetch(`/api/reservations/${encodeURIComponent(id)}`); if (r.ok) srcRec = await r.json(); } catch { /* 拉不到按无状态机提示处理 */ }
   dlg.innerHTML = `<h3 style="font-size:14px;margin-bottom:8px">♻️ 复刻（${esc(id)}）</h3>
     <div class="detail" style="margin-bottom:8px">以你的名义带原参数重提新单（免重传、${autoMode ? '提交后<b>自动入队打印</b>' : '重新走审批流'}）；以下留空则沿用原单值。</div>
     <label>颜色</label><input type="text" id="rpColor" placeholder="留空沿用原单颜色">
@@ -815,6 +936,9 @@ async function openReprintDialog(id) {
     if (color) body.color = color;
     if (Number.isFinite(qty) && qty > 0) body.quantity = qty;
     if (pr) body.assignedPrinter = pr;
+    // v186 状态机提示：复刻单目标=改选机 || 源单机位；无指定机按源单文件形态演算自动选机结局
+    const smGo = await smGateReprint(id, srcRec, body.assignedPrinter || (srcRec && srcRec.assignedPrinter) || '');
+    if (smGo === false) { go.disabled = false; go.textContent = '复刻'; return; } // 用户点「返回修改」——对话框保留
     const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/reprint`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
     const data = res ? await res.json().catch(() => ({})) : {};
     if (res && res.ok) {
@@ -833,7 +957,7 @@ async function openReprintDialog(id) {
 
 /** 总览行内取消（可取消状态才渲染按钮；打印中同 cancelActive 会下发停机） */
 async function cancelOverview(id) {
-  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
+  if (!(await smConfirmCancel(id))) return; // v186 状态机弹窗（SMUI 不可用退原生 confirm 兜底）
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -1273,7 +1397,7 @@ async function openApproveDialog(id) {
   document.body.appendChild(dlg);
   if (preselect) { dlg.querySelector('#apPrinter').value = preselect; renderApTrays(); }
   dlg.querySelector('#apCancel').onclick = () => dlg.close();
-  dlg.querySelector('#apGo').onclick = () => {
+  dlg.querySelector('#apGo').onclick = async () => {
     const dispatch = {};
     const pr = dlg.querySelector('#apPrinter').value;
     if (pr) dispatch.assignedPrinter = pr;
@@ -1289,6 +1413,10 @@ async function openApproveDialog(id) {
     if (nz !== '') dispatch.nozzleId = Number(nz);
     const sampleEntry = !!(dlg.querySelector('#apSample') && dlg.querySelector('#apSample').checked);
     const comment = dlg.querySelector('#apComment').value.trim();
+    // v186 状态机提示：按下即演算结局——指定机在打/挂闸/失联会排队还是滞留、留空的切片件
+    // 自动选机失败会转人工，弹窗先告知；false=用户点「返回修改」，对话框保留可改选重试
+    const smGo = await smGateApprove(rec, dispatch, isSlicedFile, usable.map((p) => p.name));
+    if (smGo === false) return;
     dlg.close();
     doReview(id, 'approve', comment, dispatch, sampleEntry);
   };

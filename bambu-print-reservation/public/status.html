@@ -125,6 +125,9 @@
 <script src="/common.js?v=20261120"></script>
 <script src="/vendor/jmuxer.min.js"></script>
 <script src="/viz.js?v=20261216"></script>
+<!-- v186-B 状态机提示（confirm 弹窗接线，须在页面逻辑之前加载；两文件挂全局 StateMachine/SMUI） -->
+<script src="/state-machine.js?v=1"></script>
+<script src="/state-machine-ui.js?v=1"></script>
 <script>
 function toggleTheme() { const c = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'; document.documentElement.setAttribute('data-theme', c); try { localStorage.setItem('qli-theme', c); } catch (e) {} const i = document.getElementById('themeIcon'); if (i) i.textContent = c === 'light' ? '☀' : '◐'; }
 const $ = (id) => document.getElementById(id);
@@ -138,6 +141,29 @@ let IS_ADMIN = false;    // admin：危险指令（停止/gcode/动机械）
 
 // 每台拓竹机的解码器现场（camera kind=p1stream/rtsp 共用）：ws / decoder / canvas 句柄
 const h264Sessions = new Map();
+
+// ---------- v186-B 状态机确认弹窗接线 ----------
+// 契约（主会话收口定稿）：返回最终 boolean=是否继续。SMUI 在位且数据可达 → 弹窗决断
+// true/false；SMUI 缺席或数据不可达（load 抛错）→ 回退原生 confirm（有文案才拦，无文案
+// 放行）——破坏性动作在提示件故障时仍有确认兜底，且调用点无需各自处理三态。
+async function smConfirmControl(action, printerId, file, confirmText) {
+  if (typeof SMUI !== 'undefined' && SMUI.confirmControl) {
+    try {
+      await SMUI.load(); // 预热取数：不可达即抛，落原生兜底（confirmControl 内部 fail-open 会吞掉兜底）
+      // forceText（出单核查 P1-2）：调用方原有原生 confirm 的动作，ok 级结局也弹一道
+      // info 确认——接弹窗不能把既有确认吞掉（删卡/动机械等）
+      return await SMUI.confirmControl({ action, printerId, file, forceText: confirmText || '' });
+    } catch { /* 数据不可达 → 原生兜底 */ }
+  }
+  return confirmText != null ? confirm(confirmText) : true;
+}
+// 置灰按钮旁「为什么不能点」的 notify 通道：disabled 按钮不触发 click，ℹ️ 图标挂父元素
+// onclick（stopPropagation 防误触相邻按钮），点开同 action 的状态机说明弹窗。
+function smWhyDisabled(ev, action, printerId) {
+  if (ev) ev.stopPropagation();
+  if (typeof SMUI !== 'undefined' && SMUI.notifyControl) SMUI.notifyControl({ action, printerId });
+}
+const smInfoIcon = (action, printerId) => `<span class="detail" style="cursor:pointer;margin-left:4px" title="为什么不可用？查看状态机说明" onclick="smWhyDisabled(event,'${action}',${printerId})">ℹ️</span>`;
 
 async function amsSync(btn) {
   btn.disabled = true; const old = btn.textContent; btn.textContent = '⏳ 同步中…';
@@ -160,6 +186,19 @@ function toast(msg) {
 // ---------- 单据快捷操作（v70 曼波令：回执/复刻/取消不用回主界面翻） ----------
 // 数据源同主界面 /api/reservations；操作按钮只对「我的单或 reviewer」显示（后端权限为准）
 let QUICK_ME = null;
+let QK_RECORDS = []; // v186-B：最近一轮单据缓存（状态机弹窗取 reservation 对象用，免再发请求）
+// v186-B 单据动作确认：SMUI 在位走状态机弹窗（返回 true/false=用户裁决）；缺席/取数失败
+// 返回 null 由调用方回退——cancel 回退原生 confirm（主会话收口：SMUI 内部 fail-open 会
+// 吞掉原生 confirm，破坏性动作先预热 load，不可达即落 null 走兜底），receipt 原本无 confirm
+// 直接放行（失败安全不误伤）
+async function smConfirmReservation(action, id) {
+  if (typeof SMUI === 'undefined' || !SMUI.confirmReservation) return null;
+  const rec = QK_RECORDS.find((r) => r.id === id);
+  try {
+    if (action === 'cancel') await SMUI.load(); // 预热：不可达抛错 → null → 原生 confirm 兜底
+    return await SMUI.confirmReservation({ action, reservation: rec || { id } });
+  } catch { return null; }
+}
 // v163 P2-2 取件确认两段化（与申请人页同款契约）：visualPending:true 的单进入
 // 「视觉核对中」中间态展示窗——35 分钟 TTL 对齐后端 30 分钟 sweep 重判节奏，
 // 过期后随 15s 刷新自然退场（不编造判定结果，只如实展示已知状态）
@@ -175,6 +214,7 @@ async function loadQuickOps() {
     if (res.status === 401) { QUICK_ME = null; return; }
     records = await res.json();
   } catch { return; } // 静默——下一轮再试
+  QK_RECORDS = Array.isArray(records) ? records : []; // v186-B：弹窗判定读这份实时缓存
   const isReviewer = QUICK_ME.role === 'reviewer' || QUICK_ME.role === 'admin';
   // 视觉核对中间态展示窗（P2-2）：回执已落但板面待视觉判定的单保持可见（黄色
   // 「视觉核对中」徽标），TTL 内不随 15s 刷新消失——防「点了确认页面无反馈」
@@ -228,6 +268,10 @@ async function loadQuickOps() {
   }).join('');
 }
 async function qkReceipt(id) {
+  // v186-B：确认取件接状态机弹窗（原本无 confirm 直接发——SMUI 在位时多一道「会触发视觉
+  // 核对/放行下一单」的知会；缺席时 null → 按原行为放行）
+  const go = await smConfirmReservation('receipt', id);
+  if (go === false) return;
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/receipt`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) {
@@ -255,7 +299,10 @@ async function qkReprint(id) {
   loadQuickOps();
 }
 async function qkCancel(id) {
-  if (!confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
+  // v186-B：取消接状态机弹窗（打印中取消=停机+作废的 warn 预告）；SMUI 缺席回退原生 confirm
+  const go = await smConfirmReservation('cancel', id);
+  if (go === false) return;
+  if (go === null && !confirm(`确认取消 ${id}？取消不可恢复（耗材作废）；打印中的单会同步停机。`)) return;
   const res = await fetch(`/api/reservations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => null);
   const data = res ? await res.json().catch(() => ({})) : {};
   if (res && res.ok) toast(`✅ ${id} 已取消`);
@@ -763,8 +810,8 @@ function controlPanelHtml(p) {
     <button onclick="cmdPost(${p.id},'light',{on:true,lamp:'${lamp}'},${jsq(`打开 ${p.name} ${label}？`)})">💡${label}开</button>
     <button onclick="cmdPost(${p.id},'light',{on:false,lamp:'${lamp}'},${jsq(`关闭${label}？`)})">🔅${label}关</button>`;
   const quickBar = `<div class="cmds">
-      ${p.status === '打印中' ? `<button onclick="cmdPost(${p.id},'pause',null,'暂停打印？')">⏸ 暂停</button>` : ''}
-      ${p.status === '暂停' ? `<button class="ok" onclick="cmdPost(${p.id},'resume',null,'恢复打印？')">▶ 恢复</button>` : ''}
+      ${p.status === '打印中' ? `<button onclick="cmdPost(${p.id},'pause',null,'暂停打印？',false,'pause')">⏸ 暂停</button>` : ''}
+      ${p.status === '暂停' ? `<button class="ok" onclick="cmdPost(${p.id},'resume',null,'恢复打印？',false,'resume')">▶ 恢复</button>` : ''}
       ${lampPair('chamber', '腔灯')}
       ${bambu ? lampPair('work', '工作灯') : ''}
       ${IS_ADMIN && ['打印中', '暂停', '准备中'].includes(p.status) ? `<button class="bad" onclick="stopPrinter(${p.id},${jsq(p.name)})">⏹ 停止</button>` : ''}
@@ -830,7 +877,7 @@ function controlPanelHtml(p) {
         ? `<div class="detail">余量约 ${remain}g</div>`
         : `<div class="pbar" style="height:4px;margin-top:3px"><div style="width:${Math.min(100, remain)}%"></div></div><div class="detail">剩余 ${remain}%</div>`) : ''}
       ${p.brand === 'flashforge' ? '' : `<div style="margin-top:4px"><button class="mini" ${idle && !t.active ? '' : 'disabled'} title="${idle ? '切到此槽进料' : '非空闲态/当前槽不可切'}"
-        onclick="cmdPost(${p.id},'ams/switch',{amsId:${switchArgs.amsId},trayId:${switchArgs.trayId}},${jsq(`切到 ${t.slot} 进料？（先退旧料再进新料）`)})">切此槽</button></div>`}</div>`;
+        onclick="cmdPost(${p.id},'ams/switch',{amsId:${switchArgs.amsId},trayId:${switchArgs.trayId}},${jsq(`切到 ${t.slot} 进料？（先退旧料再进新料）`)},false,'amsSwitch')">切此槽</button>${!idle ? smInfoIcon('amsSwitch', p.id) : ''}</div>`}</div>`;
   }).join('') : '<span class="detail">无料站信息</span>';
   // AMS 单元级数据（2026-10-16 全量排查）：湿度双值/AMS 内温/烘干倒计时
   const amsU = Array.isArray(p.amsUnits) ? p.amsUnits[0] : null;
@@ -855,21 +902,24 @@ function controlPanelHtml(p) {
       `<button class="${p.speedLevel === n ? 'on' : ''}" onclick="cmdPost(${p.id},'speed',{level:${n}},'切到${SPEED_NAMES[n]}档速度？')">${n} ${SPEED_NAMES[n]}</button>`).join('')}</span></div>
     ${fanRows}</div>`;
 
-  // 🕹 移动（Jog + 回原点）
-  const jog = (axis, d) => `<button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'move',{axis:'${axis}',distance:${d}},null,true)">${axis.toUpperCase()}${d > 0 ? '+' + d : d}</button>`;
-  const motionSection = IS_ADMIN ? `<div class="panel"><h4>🕹 移动 ${lockNote}</h4>
-    <div class="row"><button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'home',null,'回原点（G28）？')">🏠 回原点</button>
+  // 🕹 移动（Jog + 回原点）——v186-B：接状态机弹窗；非空闲置灰时旁边挂 ℹ️（disabled 按钮
+  // 不触发 click，ℹ️ 挂行容器可点，走 notifyControl 解释「为什么置灰」）
+  const jog = (axis, d) => `<button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'move',{axis:'${axis}',distance:${d}},null,true,false,'move')">${axis.toUpperCase()}${d > 0 ? '+' + d : d}</button>`;
+  const jogInfo = !idle ? smInfoIcon('move', p.id) : '';
+  const motionSection = IS_ADMIN ? `<div class="panel"><h4>🕹 移动 ${lockNote}${jogInfo}</h4>
+    <div class="row"><button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'home',null,'回原点（G28）？',false,'home')">🏠 回原点</button>${!idle ? smInfoIcon('home', p.id) : ''}
       <span class="detail">单步位移：XY ±10/±1mm（Z ±5/±1mm），相对移动</span></div>
     <div class="jog">${jog('x', -10)}${jog('x', -1)}${jog('x', 1)}${jog('x', 10)}<span></span>${jog('y', -10)}${jog('y', -1)}${jog('y', 1)}${jog('y', 10)}<span></span>${jog('z', -5)}${jog('z', -1)}${jog('z', 1)}${jog('z', 5)}</div></div>` : '';
 
-  // 🛠 维护（校准 + 退料 + 文件）
+  // 🛠 维护（校准 + 退料 + 文件）——v186-B：四键接状态机弹窗 + 置灰 ℹ️（校准/退料各挂自己 action 的说明）
   const files = filesCache.get(p.id);
   const maintSection = IS_ADMIN ? `<div class="panel"><h4>🛠 维护校准 ${lockNote}</h4>
     <div class="row">
-      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'full'},'全量校准？耗时较长')">🎯 全量校准</button>
-      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'level'},'自动调平？')">📏 自动调平</button>
-      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'vib'},'振动补偿校准？')">〰 振动补偿</button>
-      <button ${idle ? '' : 'disabled'} class="bad" onclick="cmdPost(${p.id},'unload',null,'退料？喷头会加热并抽丝')">⤴ 退料</button>
+      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'full'},'全量校准？耗时较长',false,'calibrate')">🎯 全量校准</button>
+      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'level'},'自动调平？',false,'calibrate')">📏 自动调平</button>
+      <button ${idle ? '' : 'disabled'} onclick="cmdPost(${p.id},'calibrate',{type:'vib'},'振动补偿校准？',false,'calibrate')">〰 振动补偿</button>
+      <button ${idle ? '' : 'disabled'} class="bad" onclick="cmdPost(${p.id},'unload',null,'退料？喷头会加热并抽丝',false,'unload')">⤴ 退料</button>
+      ${!idle ? `<span class="detail">ℹ️ 置灰原因：</span>${smInfoIcon('calibrate', p.id)}${smInfoIcon('unload', p.id)}` : ''}
     </div>
     <div class="row" style="margin-top:8px"><label>📂 打印机文件</label>
       <button class="mini" onclick="loadSdcardFiles(${p.id})">${files ? '刷新' : '加载列表'}</button>
@@ -898,10 +948,11 @@ function adjustTemp(id, kind, delta) {
 
 function renderFiles(p, files) {
   if (!files.length) return '<div class="detail">/sdcard 无切片文件</div>';
+  const canPrint = machineIdle(p);
   return files.map((f) => `<div class="fileRow">
     <span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
     <span class="detail">${(f.size / 1048576).toFixed(1)}MB</span>
-    <button class="mini" ${machineIdle(p) ? '' : 'disabled'} onclick="printSdcardFile(${p.id},${jsq(f.name)})">▶ 开打</button>
+    <button class="mini" ${canPrint ? '' : 'disabled'} onclick="printSdcardFile(${p.id},${jsq(f.name)})">▶ 开打</button>${canPrint ? '' : smInfoIcon('printSdcard', p.id)}
     <button class="mini bad" onclick="delSdcardFile(${p.id},${jsq(f.name)})">删</button>
   </div>`).join('');
 }
@@ -917,13 +968,15 @@ async function loadSdcardFiles(id) {
 }
 
 async function printSdcardFile(id, name) {
-  if (!confirm(`⚠️ 直接开打 /sdcard/${name}？（切片参数随文件，立即分发）`)) return;
+  // v186-B：SD 卡直开打接状态机弹窗（action=printSdcard，file 传文件名）
+  if (!(await smConfirmControl('printSdcard', id, name, `⚠️ 直接开打 /sdcard/${name}？（切片参数随文件，立即分发）`))) return;
   await cmdPost(id, 'print-sdcard', { fileName: name }, null, true);
   setTimeout(loadFleet, 1200);
 }
 
 async function delSdcardFile(id, name) {
-  if (!confirm(`删除 /sdcard/${name}？不可恢复`)) return;
+  // v186-B：删卡文件接状态机弹窗（打印中删除在打文件 → warn）
+  if (!(await smConfirmControl('deleteFile', id, name, `删除 /sdcard/${name}？不可恢复`))) return;
   const ok = await cmdPost(id, 'files/delete', { name }, null, true);
   // 审查修复（v62）：删除失败不更新本地缓存——原实现乐观过滤会让列表与机端不一致
   if (!ok) { setTimeout(loadFleet, 800); return; }
@@ -1024,9 +1077,10 @@ function errorSection(p) {
 async function clearResidue(id, name) {
   const machine = (FLEET || []).find((x) => x.id === id) || {};
   const ff = machine.brand === 'flashforge';
-  if (!confirm(ff
+  // v186-B：清残留/清屏接状态机弹窗（SMUI 缺席回退原生 confirm）
+  if (!(await smConfirmControl('clearError', id, undefined, ff
     ? `清除 ${name} 的屏幕弹窗？\n\n· 打印完成/取消后的屏幕弹窗会挡住灯/暂停/恢复等控制\n· 等价于在打印机屏幕上点掉弹窗，无物理动作`
-    : `清除 ${name} 的残留故障状态？\n\n· 机器当前已停止，本操作无物理动作（验证链最长约 1 分钟）\n· 清除成功后机器回「空闲」，队列中的任务会自动开始打印`)) return;
+    : `清除 ${name} 的残留故障状态？\n\n· 机器当前已停止，本操作无物理动作（验证链最长约 1 分钟）\n· 清除成功后机器回「空闲」，队列中的任务会自动开始打印`))) return;
   toast(ff ? '⏳ 正在发送清屏指令…' : '⏳ 正在清除并等待机器响应…');
   let res;
   let data = {};
@@ -1293,7 +1347,8 @@ async function loadFleet(force = false) {
 /** 停止打印（admin，2026-10-16 曼波真单批）：按机器实际状态如实回报——
  *  「指令被收下但机器没停」此前是黑盒（stop 回执 success ≠ 停机），不再一律报「已下发」 */
 async function stopPrinter(id, name) {
-  if (!confirm(`停止 ${name} 的打印？\n\n停机不可恢复，耗材作废`)) return;
+  // v186-B：状态机弹窗优先（SMUI 缺席回退原生 confirm——双重确认冗余不必要）
+  if (!(await smConfirmControl('stop', id, undefined, `停止 ${name} 的打印？\n\n停机不可恢复，耗材作废`))) return;
   toast('⏳ 已下发停止，等待机器响应…');
   let res;
   let data = {};
@@ -1310,8 +1365,12 @@ async function stopPrinter(id, name) {
   setTimeout(loadFleet, 2500);
 }
 
-async function cmdPost(id, path, body, confirmText, silentConfirm) {
-  if (confirmText && !confirm(confirmText)) return false;
+async function cmdPost(id, path, body, confirmText, silentConfirm, smAction) {
+  // v186-B：带 smAction 的机控走状态机确认弹窗（explain-before-fire）；smConfirmControl
+  // 恒返回 boolean（SMUI 在位=弹窗决断，缺席/取数失败=回退原生 confirm），false 中止
+  if (smAction) {
+    if (!(await smConfirmControl(smAction, id, (body && body.fileName) || undefined, confirmText || null))) return false;
+  } else if (confirmText && !confirm(confirmText)) return false;
   let res;
   try {
     res = await fetch(`/api/printers/${id}/${path}`, {
@@ -1335,8 +1394,11 @@ function sendGcode(id) {
   const input = $(`gcodeIn${id}`);
   const line = (input.value || '').trim();
   if (!line) return;
-  if (!confirm(`⚠️ 向打印机下发 G-code：\n\n${line}\n\n确认执行？`)) return;
-  cmdPost(id, 'gcode', { line }, null, true).then((ok) => { if (ok) input.value = ''; });
+  // v186-B：gcode 直控接状态机弹窗（异步确认后下发；SMUI 缺席回退原生 confirm）
+  smConfirmControl('gcode', id, undefined, `⚠️ 向打印机下发 G-code：\n\n${line}\n\n确认执行？`).then((go) => {
+    if (!go) return;
+    cmdPost(id, 'gcode', { line }, null, true).then((ok) => { if (ok) input.value = ''; });
+  });
 }
 
 // ---------- 拓竹画面：WS 中继 + WebCodecs H.264 解码（P1 裸流 / H2D RTSPS 通用） ----------
