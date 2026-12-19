@@ -429,11 +429,16 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(/type:\s*normalizeDeclaredType\(declaredType\)/.test(ffSrc),
       'getAmsTrays 的 type 必须走归一函数（不得原样 String(x||\"\").trim()）');
     // ③quater 分发层熔断收窄：半死熔断必须同时要求「上传 RST」+「轮询亦不通」
+    // v192 自查抓到的回归：printer 对象来自 getAvailablePrinters()（printerStates 原始对象），
+    // halfDead 曾在 getApiStates() 派生层才附加 → 读 printer.halfDead 恒 undefined →
+    // 双条件恒 false、真半死机永不熔断（v129 防线被修没）。必须实时查 client。
     const dispSrc = read('src/services/dispatcher.js');
     const halfDeadBlock = dispSrc.slice(dispSrc.indexOf('const ffHalfDead ='), dispSrc.indexOf('const ffHalfDead =') + 400);
-    assert.ok(halfDeadBlock.includes('halfDead'), '半死熔断判定必须读 printer.halfDead（轮询侧证据）');
-    assert.ok(/printer\.halfDead === true/.test(halfDeadBlock),
-      '半死熔断必须要求轮询亦不通（仅上传 RST 不熔断——v191 P0）');
+    assert.ok(halfDeadBlock.includes('halfDead'), '半死熔断判定必须读半死标（轮询侧证据）');
+    assert.ok(/this\._flashforgeHalfDead\(printer\.id\)/.test(halfDeadBlock),
+      '半死熔断必须实时查 client（不得读 printer 对象快照字段——分发链拿不到 halfDead）');
+    assert.ok(/getClient\(printerId\)/.test(dispSrc),
+      '半死标真源是 client.serviceHalfDead（经 manager.getClient 取）');
     assert.ok(dispSrc.includes('判为本次上传失败可重试（非机器半死）'),
       '仅上传 RST 时的如实归因日志必须在位（不喊半死/不喊断电重启）');
     // ④ 死链退役锚：三层裸 gcode 死链 + sftpPut/ssh2 不复存在
