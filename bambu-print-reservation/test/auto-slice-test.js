@@ -97,10 +97,12 @@ check('v187 闪铸料档名必须在 Orca vendor 目录真实存在（出单核�
     const r = resolveSliceProfiles('AD5M Pro', mat);
     assert.equal(r.filament, profile, `闪铸 ${mat} 料档应为实测存在的档名（不得照 BBL 表推断）`);
   }
-  // 不存在的档名不得进表（PC 无通用档：FlashForge PC 只有 @FF G4/G4P 机后缀档）
+  // PC 无通用档：null 占位 → 诚实抛错，绝不回落 PLA 档（回落=用 220/55 打该 250/85 的件=打废）
   const src = require('fs').readFileSync(require('path').join(__dirname, '../src/services/autoSlice.js'), 'utf8');
   assert.ok(!/Generic PC/.test(src), 'PC 无通用闪铸档——不得写进料档表（会落不存在的档）');
   assert.ok(!/Generic PLA-CF/.test(src), 'PLA-CF 通用档名不存在（实档是 Flashforge PLA-CF）');
+  assert.throws(() => resolveSliceProfiles('AD5M Pro', 'PC'), /无适配本机型的通用切片档/);
+  assert.throws(() => resolveSliceProfiles('C5P', 'PC'), /无适配本机型的通用切片档/);
 });
 
 check('未知拓竹机型：无档诚实报错（不静默回退）', () => {

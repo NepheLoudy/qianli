@@ -117,6 +117,10 @@ const FF_MATERIAL_PROFILES = {
   TPU: 'Flashforge Generic TPU',
   PA: 'Flashforge PA @FF G4', // 实测 PA 通用档不存在（只有 PA @FF G4 机后缀档）——用 PA 专属档而非 CF 档
   'PA-CF': 'Flashforge PA-CF @FF C5P',
+  // null = 「该材料在闪铸侧有档但无本机型通用档」——显式占位防回落 PLA 档（出单核查 P1-1 延伸）：
+  // PC 只有 FlashForge PC @FF G4/G4P **0.6 nozzle** 档（0.4 机型不适用），静默按 PLA 档切
+  // = 用 220/55 打该 250/85 的件=打废。null 触发 normalizeMaterial 诚实抛错（点名材料+去向）。
+  PC: null,
 };
 
 function normalizeMaterial(materialType, brand) {
@@ -124,6 +128,14 @@ function normalizeMaterial(materialType, brand) {
   const table = isFf ? FF_MATERIAL_PROFILES : MATERIAL_PROFILES;
   const raw = String(materialType || 'PLA').toUpperCase().replace(/\s+/g, '');
   const base = raw.split(/[+＋/、,，]/)[0] || 'PLA';
+  // v187：null 占位=该材料有档但无本机型通用档——诚实抛错，绝不静默回落基材档
+  // （PC 只有 0.6 喷嘴档，按 PLA 档切=用 220/55 打该 250/85 的件=打废）
+  if (Object.prototype.hasOwnProperty.call(table, base) && table[base] === null) {
+    throw new Error(
+      `材料「${base}」在${isFf ? '闪铸' : '拓竹'}侧无适配本机型的通用切片档` +
+      `（PC 仅 FlashForge 0.6 喷嘴档，本机 0.4 不适用）——请预先切好 gcode 提交，勿按基材档自动切片`
+    );
+  }
   if (table[base]) return { key: base, profile: table[base], note: '' };
   // v161（P1S 打废实案）：-CF 是碳纤维增强材料（硬化喷嘴专用+独立参数档），
   // 不再剥 CF 回落基材档切片——那是给 CF 件打普通料参数，直接打废。
