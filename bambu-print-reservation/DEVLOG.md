@@ -2612,3 +2612,9 @@
 ### 五、测试
 - `auto-slice-test` +3（闪铸档位/vendor/bedType/未知闪铸机型抛错/CF 跨品牌防线）；`ops-test` 拦截断言反转为放行断言（v187 语义变更旧断言反转惯例）+ 补切片件跨品牌仍拦回归；`dispatcher-test` 两处静态锚随真源形态改 + C5P/A5P 功能断言（AD5M Pro/5M=true，Creator 5 Pro/Creator 5=false）。全量 `npm test` REAL_EXIT=0（尾部视觉矩阵 2 FAIL 为基准漂移存量，与本批无关）。
 - 遗留：A5P 实弹已完成；C5P 008-010 放弃池三单待断电重启后恢复（terminated 真因待现场定性，勿臆断）。
+
+### 六、出单核查（cross-check 异源复核）双 P1 处置
+- **P1-1 闪铸料档表引用两个不存在的档**：`Flashforge Generic PLA-CF` / `Flashforge Generic PC` 是我照 BBL 表「合理推断」闪铸侧同名族存在——生产机实测 vendor 目录**无此二档**（实档 `Flashforge PLA-CF` 存在；PC 只有 `FlashForge PC @FF G4/G4P 0.6 nozzle` 档，0.4 机型不适用）。后果=模型直投闪铸机选该材料必在分发时刻切片失败。已改实测存在的档名；PC 无通用档 → **null 占位触发诚实抛错**（不静默回落 PLA 档——回落=用 220/55 打该 250/85 的件=打废，v161 纪律同源）。生产机真读 vendor 目录核验 **18/18 料档全命中实档、BAD_TOTAL=0**。
+- **P1-2 工程 3mf 品牌闸谓词四处不等价**：提交口按 `isSlicedFinal`（工程件 false→豁免）、审批/选机/人工直发按 `isUnslicedFileName`（工程件 false→**仍拦**）→ autoDispatch 下「提交进得来、永远批不下」死单。已统一到 `pure.isEngineeringTask` 单一判定（提交口/审批/选机/人工直发四处同源），提交口闪铸系工程 3mf 硬拒闸同步退役（闪铸档已接入，该闸前提消失）。
+- **P2 卫生项**：`[DBG-BRAND]` 调试日志拔除、`UNSLICED_HINT` 死常量清理（文案停在「自动切片上线前」旧口径）、补两条静态锚（提取链 effBrand/bufferIs3mf + 工程件豁免四处一致）防后续重构回退。
+- 修正锚点：`e891078`（v187 主批）→ 追加 `2bed562`（双 P1 处置）→ `85f3181`（PC 回落漏洞）。
