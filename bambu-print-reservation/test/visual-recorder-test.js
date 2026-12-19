@@ -212,6 +212,9 @@ check('v188 RTSPS timelapse 呼吸间隔（曼波归因令：v181 常驻拉流�
   // 分流逻辑：timelapse+rtsp 走长间隔，print 档（在打）仍连续 5s
   assert.ok(/tier === 'timelapse' && printer\.camera === 'rtsp'/.test(src), '呼吸间隔只作用于 RTSPS 通道的 timelapse 档');
   assert.ok(src.includes('scheduleLoop(name, TIMELAPSE_GAP_MS)'), 'timelapse 档段间必须走呼吸间隔');
+  // 失联断路器（傍晚实锤升级：呼吸间隔后 H2D 仍断+C5P 跟断——对失联设备重连轰炸是钉死主因）
+  assert.ok(/if \(printer\.stateStale\)/.test(src), 'loopTick 必须有失联断路器');
+  assert.ok(src.includes('scheduleLoop(name, STALE_RETRY_MS)'), '失联期间必须停拉流只留复查节拍');
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);

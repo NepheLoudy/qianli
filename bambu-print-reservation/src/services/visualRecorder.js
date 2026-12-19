@@ -63,6 +63,8 @@ const FAIL_BACKOFF_MS = 10 * 60 * 1000;
 // v188：RTSPS timelapse 段间呼吸间隔（见 loopTick 注释）——H2D FN-LINK 被 24/7 拉流
 // 压垮的争用治理；0 = 关闭（恢复 v181 连续拉流行为）
 const TIMELAPSE_GAP_MS = Number(process.env.VISUAL_TIMELAPSE_GAP_MS || 20 * 60 * 1000);
+// v188 失联断路器复查周期（stateStale 期间每 5 分钟看一眼是否回线）
+const STALE_RETRY_MS = Number(process.env.VISUAL_STALE_RETRY_MS || 5 * 60 * 1000);
 const PUSH_RETRY_MS = Number(process.env.VISUAL_PUSH_RETRY_MS || 5 * 60 * 1000); // NAS 失败退避 5min
 const WATCHDOG_GRACE_MS = 90 * 1000; // 段看门狗 = -t 时长 + 90s 网络抖动宽限
 const POLL_MS = 30 * 1000; // printing 池轮询周期（任务卡口径 30s）
@@ -283,6 +285,20 @@ async function loopTick(name) {
   const printer = findPrinterState(name);
   if (!printer) { scheduleLoop(name, POLL_MS); return; } // 机队名单暂未见（配置态过渡），稍后再查
   if (Date.now() < st.backoffUntil) { scheduleLoop(name, st.backoffUntil - Date.now() + 500); return; }
+  // v188 第二层（12-19 傍晚实锤升级：呼吸间隔上线后 H2D 仍断、C5P 跟断——失联设备被录像
+  // 重连轰炸正是它缓不过来的原因）：**失联断路器**——stateStale（MQTT 报文过期=链路已死/
+  // 半死）时绝不拉流，歇 5 分钟复查；设备回线（踢站点/自愈）后自动恢复录制。
+  // 拉流对健康链路是 1/3 占空比负载，对挣扎中的 FN-LINK 是压垮+钉死在挣扎态的最后一根稻草：
+  // RTSP 重连风暴与 MQTT 重连（13s 周期）抢同一根 WiFi，谁先抢到谁让另一路永远超时。
+  if (printer.stateStale) {
+    if (!st.stalePausedLogged) {
+      st.stalePausedLogged = true;
+      log(`${name} 失联（stateStale）——录像暂停拉流（断路器），5 分钟后复查；MQTT 链路优先自愈`);
+    }
+    scheduleLoop(name, STALE_RETRY_MS);
+    return;
+  }
+  st.stalePausedLogged = false;
   if (activeFfmpeg >= MAX_CONCURRENT) { scheduleLoop(name, 30000); return; } // 资源护栏满载让路，不计失败
   const tier = currentTier(name);
   const r = await recordSegment(printer, tier);
