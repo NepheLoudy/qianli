@@ -637,7 +637,21 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   // 板面异常转人工（014 语义保留）。occupiedHit 的 structuralBurst 分支同步收窄。
   const chromaStable = Math.abs(dChroma) < chromaEmp;
   const structuralBurstReal = structuralBurst && !chromaStable; // 板没了/换板（014 语义）
-  const residueRecompose = structuralBurst && chromaStable; // 残痕重构图（本次事故）
+  // v199 强暗块判据（2026-12-21 C5P R20261220-004 撞板未遂实案）：hot 块的 dB 残差 ≤ -15
+  // = 该块板面高光被强遮挡/几何改变（白色哑光件压住金属板高光，或床板位移让块内容错位）。
+  // 残痕重构的物理方向只会【变亮】（件占位反光重现）——全部可测空板帧强暗块实测为 0：
+  // 本地 H2D/C5P 残痕+玻璃透光帧负块幅度最大仅 -2.9（H2D 残痕 6 负块全是 -1.4 量级的
+  // dD 通道 hot 块），生产残痕帧负块 ≤2 个；004 生产配对实测强暗 7 块（dB -29.89~-17.98）。
+  // 门槛=3：生产残痕最大负块数（2）+1，004 裕度 2.3 倍；env 可调。
+  // ⚠ 方向【计数占比】不是判据（A1mini 橙件生产实测：负块 7/13 占多数但全是 -9 量级阴影环，
+  // 件本体是强正块 dB +42~+90——亮色件走色域剧变通道 dChroma -19.7 兜底，与强暗块判据互补：
+  // 强暗覆盖「白件/板位漂移」形态，色域覆盖「亮彩件」形态）。
+  const strongNegLevel = Number(process.env.VISUAL_STRONG_NEG_LEVEL || -15);
+  const strongNegMin = Number(process.env.VISUAL_STRONG_NEG_MIN || 3);
+  const strongNeg = blockDiff.available
+    ? blockDiff.blocks.filter((b) => b.hot && b.dB <= strongNegLevel).length : 0;
+  const shadeBurst = structuralBurst && chromaStable && strongNeg >= strongNegMin; // v199：遮挡/位移形态
+  const residueRecompose = structuralBurst && chromaStable && !shadeBurst; // 残痕重构图（v172a 语义，v199 收窄）
   const blockWarn = compositionStable && blockDiff.hotBlocks >= blockOcc; // 仅警示
   const adaptB = 1 + Math.min(2, Math.abs(blockDiff.driftB || 0) / 10);
   const adaptD = 1 + Math.min(2, Math.abs(blockDiff.driftD || 0) / 10);
@@ -647,7 +661,8 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const dDarkEmpEff = empBlob * adaptD;
   const occupiedHit = dEdgeEff >= occEdge || dBrightEff >= occBlobEff || dDarkEff >= dDarkBlobEff
     || Math.abs(dChroma) >= chromaOcc // v170r：色域剧变=板面本体变了（板没了/换板），结构性 occupy
-    || structuralBurstReal; // v170r+v172a：构图大变+离群爆发且色域剧变=板面本体变化（014 有件帧实锤）
+    || structuralBurstReal // v170r+v172a：构图大变+离群爆发且色域剧变=板面本体变化（014 有件帧实锤）
+    || shadeBurst; // v199：burst+色域稳定+强暗块≥3=板面被遮挡或板位漂移（004 撞板形态）——绝不判空放行
   const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff
     && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
@@ -663,6 +678,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     const envReconstruct = Math.abs(dChroma) < chromaEmp
       && pixelDiff != null && pixelDiff > 30
       && !structuralBurstReal
+      && !shadeBurst // v199：强暗块≥3=局部遮挡/位移证据，与「整帧系统性重构」解读互斥——004 撞板形态不得经此降级判空
       && dDarkEff < dDarkBlobEff; // 暗通道未独立超线（深色件 pixelDiff 大+色域可能稳定——暗件场景绝不降级）
     if (envReconstruct) {
       empty = true;
@@ -706,13 +722,16 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     // 是件取走后的反光重构（残痕帧 pixelDiff 37%/hotBlocks 12 实锤：件占位反光消失+门眩光）。
     // 判空+cautious 二连（自动轮询天然做二连）；漂移证据不作硬性要求（关灯重构帧
     // driftD 15.23 有，纯眩光移动帧可能没有——edge/dark/chroma 三通道干净已足证无件）。
+    // v199 收窄：shadeBurst（强暗块≥3）帧不走本分支——反光重构只会变亮，强暗=遮挡/位移
+    // （004 撞板形态：床板位移被 v172a 误读成残痕放行）。强暗帧 occupiedHit 已先拦截，
+    // 此处是语义闭环（residueRecompose 定义已排除 shadeBurst）。
     if (empty === null && residueRecompose && edgeCleanSide && darkCleanSide) {
       empty = true;
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 残痕重构图降级判空：构图大变（像素 ${pixelDiff}%）+块级离群爆发（${blockDiff.hotBlocks} 块）但色域稳定（dChroma ${dChroma}——板面本体在）+edge/dark 空板侧——判件取走后反光重构非板面变化，cautious 二连放行（基准不自校准）`);
     }
   }
-  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff };
+  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff, strongNeg }; // v199：强暗块计数随特征落样本（JSONL 可审计）
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）/色域${dChroma >= 0 ? '+' : ''}${dChroma}`;
   // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
   const lightGrayDowngraded = empty === true && cautious && !(emptyOk);
@@ -726,7 +745,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
       ? `板空（光照型灰区降级：${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——edge 空板侧+亮通道与全局漂移同源，判光照非异物）`
       : `板空（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——与空板基准一致${agedTip}）`)
     : empty === false
-      ? `板面异常（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——${Math.abs(dChroma) >= chromaOcc ? `色域剧变±${chromaOcc}：板面本体变了（板被拿走/换板）` : '超出空板基准'}）`
+      ? `板面异常（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——${Math.abs(dChroma) >= chromaOcc ? `色域剧变±${chromaOcc}：板面本体变了（板被拿走/换板）` : shadeBurst ? `强暗块 ${strongNeg}（dB≤${strongNegLevel}）：板面高光被遮挡（件在场或板位漂移）——非反光重构，不放行（v199）` : '超出空板基准'}）`
       : `灰区（差分 ${dTxt}）——转人工`;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
@@ -875,4 +894,13 @@ module.exports._internals = {
   cautionCheck: (pixelDiff, dEdge) => pixelDiff != null && pixelDiff > 15 && Math.abs(dEdge) > 1.5,
   // v159c：曝光态漂移判据（median 差超限=两帧不同曝光态，特征差分不可信）
   expShiftCheck: (curMedian, baseMedian, limit = Number(process.env.VISUAL_EXP_SHIFT || 15)) => Math.abs(curMedian - baseMedian) > limit,
+  // v199：强暗块判据纯函数（单测边界用例直调——blocks 为 blockDiff.blocks 同构数组）
+  shadeBurstCheck: (blocks, opts = null) => {
+    const strongNegLevel = Number((opts && opts.level) ?? process.env.VISUAL_STRONG_NEG_LEVEL ?? -15);
+    const strongNegMin = Number((opts && opts.min) ?? process.env.VISUAL_STRONG_NEG_MIN ?? 3);
+    const burst = opts ? opts.burst !== false : true;
+    const chromaStable = opts ? opts.chromaStable !== false : true;
+    const strongNeg = (blocks || []).filter((b) => b && b.hot && b.dB <= strongNegLevel).length;
+    return { strongNeg, shadeBurst: burst && chromaStable && strongNeg >= strongNegMin };
+  },
 };

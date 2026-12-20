@@ -30,8 +30,26 @@ const rows = [];
     const [printerName, frame] = [key.slice(0, key.indexOf('/')), key.slice(key.indexOf('/') + 1)];
     const fp = path.join(REPLAY_DIR, printerName, frame);
     if (!fs.existsSync(fp)) { rows.push({ key, verdict: 'MISSING', expect: meta.expect, pass: false }); continue; }
+    // v199：单帧可指定替代基准（labels 的 baseline 字段）——事故形态需要「老基准+板位错位」
+    // 才复现（本地夹具基准是几何对齐的，照它配对时 004 与残痕不可分、强暗块=0）。
+    // 例：004 实拍的 baseline 指向 production-old（2026-12-03 采的老基准照）。
+    // ⚠ 必须**用完即还原**：基准是按机名单文件，替换会污染后续帧的配对（顺序依赖）。
+    const defaultBase = path.join(REPLAY_DIR, printerName, 'standard-empty.jpg');
+    const defaultBaseTmp = path.join(REPLAY_DIR, printerName, '.standard-empty.default.bak');
+    let restoreBase = false;
+    if (meta.baseline) {
+      const alt = path.join(REPLAY_DIR, printerName, meta.baseline);
+      if (fs.existsSync(alt) && fs.existsSync(defaultBase)) {
+        try {
+          fs.copyFileSync(defaultBase, defaultBaseTmp);
+          fs.copyFileSync(alt, defaultBase);
+          restoreBase = true;
+        } catch { /* 复制失败则沿用默认基准 */ }
+      }
+    }
     let v = null, err = null;
     try { v = await ve.analyzeBedPlate(printerName, fp); } catch (e) { err = e; }
+    if (restoreBase) { try { fs.copyFileSync(defaultBaseTmp, defaultBase); fs.unlinkSync(defaultBaseTmp); } catch { /* 还原失败不阻塞 */ } }
     const verdict = v ? (v.empty === true ? 'empty' : v.empty === false ? 'occupied' : 'gray')
       : (err ? 'error' : 'null');
     const accepted = meta.expectAny ? meta.expectAny.includes(verdict) : verdict === meta.expect;
