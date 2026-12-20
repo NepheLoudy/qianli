@@ -1059,6 +1059,20 @@ class PrinterClient {
       pkt.write('bblp', 16, 'ascii');
       pkt.write(String(this.config.accessCode || ''), 48, 'ascii');
       sock.write(pkt);
+      // v194（12-20 P1S 段超时 50 次实锤）：**连上之后必须显式设空闲超时**——
+      // `tls.connect({timeout})` 的 timeout 选项**只覆盖连接建立阶段**，连接建立后
+      // 不再自动发 'timeout' 事件（除非调 sock.setTimeout）。原实现靠 'timeout' 兜底
+      // 拉流挂死 → 实测挂死后既不报错也不结束（'timeout' 永不触发、'close' 也未必来）
+      // → 代理端点的 onError 永不触发 → HTTP 响应挂着不结束 → 录像 ffmpeg 一直等 →
+      // 段看门狗 690s 杀进程（12-20 P1S 挂死 50 次，全走这条路）。
+      // 修：secureConnect 后 setTimeout(空闲超时) —— 任何一段静默超过阈值即判挂死并 fail，
+      // 让代理端点立刻 502/end，ffmpeg 立刻拿到 EOF，段快速失败走退避，而不是耗满 690s。
+      // 阈值取 30s（P1/A1 实测出帧 ~0.45fps，即每帧 ~2.2s；30s 静默=机器早该出帧了）。
+      const idleMs = Number(process.env.CAMERA_IDLE_TIMEOUT_MS || 30 * 1000);
+      sock.setTimeout(idleMs);
+      // setTimeout 设的是「socket 空闲超时」——socket 活跃（有数据）时自动重置；
+      // 挂死时触发 'timeout' → fail → 上层立刻收尾。
+      sock.on('timeout', () => fail(new Error(`拉流挂死（${idleMs / 1000}s 无数据）`)));
     });
     sock.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
@@ -1071,7 +1085,9 @@ class PrinterClient {
         if (!closed) onFrame(jpeg);
       }
     });
-    sock.on('timeout', () => fail(new Error('拉流超时（8s 无数据）')));
+    // v194：'timeout' 处理器已移到 secureConnect 内（连上后 setTimeout 设空闲超时）——
+    // 挂在这里的旧处理器只在「连接建立阶段」触发，连上后永不生效（tls.connect 的 timeout
+    // 选项语义所限），留着会给人「已有超时保护」的错觉。'error'/'close' 仍是兜底。
     sock.on('error', (err) => fail(err));
     sock.on('close', () => fail(new Error('连接被打印机关闭')));
     return { close() { closed = true; try { sock.destroy(); } catch { /* 已关 */ } } };

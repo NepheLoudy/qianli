@@ -423,8 +423,10 @@ check('v191 静态锚：上传通道 RST ≠ 机器半死（熔断收窄到轮�
   // 上传通道不得置半死标
   const rawFetch = ff.slice(ff.indexOf('async rawFetch('), ff.indexOf('async postJson('));
   assert.ok(!rawFetch.includes('serviceHalfDead = true'), '上传/开打通道不得置半死标（v191 P0）');
-  // 半死标只由轮询通道置位
-  assert.ok(/pollOnceInner[\s\S]{0,1400}?serviceHalfDead = true/.test(ff), '半死标只由轮询失败路径置位');
+  // 半死标只由轮询 catch（按方法体切片断言，不跨方法用宽正则——
+  // v194 教训：代码加长后宽正则的距离上限会失效，断言红的是测试不是代码）
+  const pollBody = ff.slice(ff.indexOf('async pollOnceInner()'), ff.indexOf('async pollOnceInner()') + 6000);
+  assert.ok(pollBody.includes('this.serviceHalfDead = true'), '半死标只由轮询失败路径（pollOnceInner）置位');
   // 群播口径：不得凭上传 RST 喊「建议断电重启」
   const block = disp.slice(disp.indexOf('const ffHalfDead ='), disp.indexOf('const ffHalfDead =') + 900);
   assert.ok(block.includes('建议断电重启'), '双条件成立时的断电建议文案保留');
