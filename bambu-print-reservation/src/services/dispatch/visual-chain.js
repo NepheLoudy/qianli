@@ -550,6 +550,8 @@ function installVisualChain(proto, helpers = {}) {
       const guard = await this._guardBaselineCapture(printerName, snap.path, null, { printerId }).catch(() => ({ ok: false, reason: '守卫链异常' }));
       if (!guard.ok) { console.warn(`[基准治理] ${printerName} 守卫拒收（不覆盖老基准——下轮再试）：${guard.reason}`); return; }
       const { saved } = this._commitBaseline(printerName, snap.path);
+      // v200：基准与板位档案同帧同源（板在这两拍之间动过 → 档案与基准描述的不是同一状态）
+      await this._writeBedProfile(printerName, snap.path, { source: 'auto-rebaseline' });
       plaza.append({ event: '基准自动重采', title: `🔄 ${printerName} 基准超龄，摘闸时板面刚确认板空——已自动重采新基准（守卫链全过）` });
       console.log(`[基准治理] ✅ ${printerName} 基准已自动重采 → ${saved}（老化放大器根治）`);
     } catch (err) {
@@ -617,7 +619,11 @@ function installVisualChain(proto, helpers = {}) {
   /**
    * v171c（L3 预留扩展位）：基准入库统一口——旧基准档龄+saveBaseline 收口成独立方法，
    * 后续多域基准库（亮/中/暗分域参照族+机会性补采）扩域只改此处，三处调用方不动。
-   * @returns {{saved:string, prevMtime:number|null}} 入库路径+旧基准 mtime（记账算档龄）
+   *
+   * v200：**同帧同源写板位档案**——基准照与板位档案必须是同一帧的两份产物：
+   * 基准照给「像素/特征参照」，板位档案给「板面在画面里的几何」；分两次采会漂
+   * （板在这两拍之间动过 → 档案与基准描述的不是同一状态 → 板位闸误判）。
+   * @returns {{saved:string, prevMtime:number|null, bedProfile:object|null}} 入库路径+旧基准 mtime+板位档案
    */
   proto._commitBaseline = function (printerName, snapPath) {
     const ve = require('../visualEvidence');
@@ -625,6 +631,32 @@ function installVisualChain(proto, helpers = {}) {
     try { prevMtime = fs.statSync(ve.baselinePath(printerName)).mtimeMs; } catch { prevMtime = null; }
     const saved = ve.saveBaseline(printerName, fs.readFileSync(snapPath));
     return { saved, prevMtime };
+  };
+
+  /**
+   * v200 板位档案写入（与基准入库同帧调用；也可独立标定）
+   * @param {string} printerName
+   * @param {string} snapPath 快照路径（板位几何取自这一帧）
+   * @returns {Promise<object|null>} 档案内容（定位失败= null）
+   */
+  proto._writeBedProfile = async function (printerName, snapPath, extra = {}) {
+    try {
+      const ve = require('../visualEvidence');
+      const bed = await ve.bedGeometry(snapPath);
+      if (!bed) {
+        console.warn(`[视觉] ${printerName} 板位档案写入失败：板面定位失败（该帧画面无足够均质区域）`);
+        return null;
+      }
+      const mod = require('../bedProfile');
+      const profile = mod.writeBedProfile(printerName, bed, { source: snapPath, ...extra });
+      if (profile) {
+        console.log(`[视觉] ${printerName} 板位档案已写：bbox 行 ${profile.bed.minR}-${profile.bed.maxR} 列 ${profile.bed.minC}-${profile.bed.maxC}（${profile.bed.blocks} 块，网格 ${profile.bed.cols}×${profile.bed.rows}）`);
+      }
+      return profile;
+    } catch (err) {
+      console.warn(`[视觉] ${printerName} 板位档案写入异常：${err.message}`);
+      return null;
+    }
   };
 
   /**
@@ -846,6 +878,8 @@ function installVisualChain(proto, helpers = {}) {
       return;
     }
     const { saved, prevMtime } = this._commitBaseline(name, snap.path);
+    // v200：基准与板位档案同帧同源
+    await this._writeBedProfile(name, snap.path, { source: 'candidate-recheck' });
     const ageDays = prevMtime ? Math.max(1, Math.round((Date.now() - prevMtime) / 86400000)) : null;
     this._baselineCandidate = null;
     this.persistState();

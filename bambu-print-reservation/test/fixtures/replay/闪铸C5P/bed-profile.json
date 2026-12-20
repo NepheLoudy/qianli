@@ -1,0 +1,24 @@
+{
+  "version": "v1",
+  "savedAt": "2026-12-20T21:21:58.455Z",
+  "printer": "闪铸C5P",
+  "bed": {
+    "cols": 20,
+    "rows": 15,
+    "minR": 8,
+    "maxR": 14,
+    "minC": 5,
+    "maxC": 17,
+    "blocks": 91,
+    "size": 53,
+    "cx": 0.55,
+    "cy": 0.7333,
+    "w": 0.65,
+    "h": 0.4667
+  },
+  "source": "replay-fixture",
+  "calib": {
+    "occEdge": 3,
+    "note": "生产定标：125 判空帧 dEdge max 2.5 / 事故帧 3.72 → 阈值 3.0"
+  }
+}

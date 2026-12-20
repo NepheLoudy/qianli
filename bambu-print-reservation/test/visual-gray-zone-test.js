@@ -89,7 +89,14 @@ t('降级分支五要素在位（edgeCleanSide/darkCleanSide/chromaCleanSide/dBr
 
 t('光照降级标记 lightGrayDowngraded 随返回值透出（note/样本 label 可区分）', () => {
   assert.ok(veSrc.includes('lightGrayDowngraded'), '标记变量');
-  assert.ok(veSrc.includes('return { empty, features, note, cautious, lowBed, lightGrayDowngraded }'), '出口透传');
+  // v200：出口 note 改为 noteFinal（板位闸结论附在 note 尾）——透传字段集合不变
+  // 断言仍需钉住四个字段在位（正则若只查 lightGrayDowngraded 会漏掉 cautious/lowBed 被删）
+  const exitMatch = veSrc.match(/return \{ empty, features, note[^}]*\};/g) || [];
+  const exit = exitMatch.find((x) => x.includes('lightGrayDowngraded'));
+  assert.ok(exit, '出口透传（须含 lightGrayDowngraded）');
+  for (const f of ['cautious', 'lowBed', 'lightGrayDowngraded']) {
+    assert.ok(exit.includes(f), `出口字段 ${f} 在位`);
+  }
   assert.ok(veSrc.includes('光照型灰区降级：'), 'note 文案分支');
 });
 

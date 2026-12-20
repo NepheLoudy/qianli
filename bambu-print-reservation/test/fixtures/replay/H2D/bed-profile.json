@@ -1,0 +1,20 @@
+{
+  "version": "v1",
+  "savedAt": "2026-12-20T21:21:58.713Z",
+  "printer": "H2D",
+  "bed": {
+    "cols": 20,
+    "rows": 12,
+    "minR": 3,
+    "maxR": 11,
+    "minC": 0,
+    "maxC": 16,
+    "blocks": 153,
+    "size": 79,
+    "cx": 0.4,
+    "cy": 0.5833,
+    "w": 0.85,
+    "h": 0.75
+  },
+  "source": "replay-fixture"
+}

@@ -1,0 +1,20 @@
+{
+  "version": "v1",
+  "savedAt": "2026-12-20T21:05:46.078Z",
+  "printer": "闪铸A5P",
+  "bed": {
+    "cols": 20,
+    "rows": 15,
+    "minR": 4,
+    "maxR": 14,
+    "minC": 0,
+    "maxC": 16,
+    "blocks": 187,
+    "size": 133,
+    "cx": 0.4,
+    "cy": 0.6,
+    "w": 0.85,
+    "h": 0.7333
+  },
+  "source": "replay-fixture"
+}

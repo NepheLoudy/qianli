@@ -1,0 +1,20 @@
+{
+  "version": "v1",
+  "savedAt": "2026-12-20T21:21:58.859Z",
+  "printer": "X1C",
+  "bed": {
+    "cols": 20,
+    "rows": 12,
+    "minR": 3,
+    "maxR": 11,
+    "minC": 0,
+    "maxC": 19,
+    "blocks": 180,
+    "size": 105,
+    "cx": 0.475,
+    "cy": 0.5833,
+    "w": 1,
+    "h": 0.75
+  },
+  "source": "replay-fixture"
+}

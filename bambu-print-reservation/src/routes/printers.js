@@ -14,6 +14,7 @@
 const express = require('express');
 const http = require('http');
 const fs = require('fs');
+const path = require('path');
 const { requireUser } = require('../auth');
 const config = require('../config');
 const dispatcher = require('../services/dispatcher');
@@ -1017,8 +1018,11 @@ router.post('/:id/empty-baseline', requireUser('admin'), async (req, res) => {
     }
     // v171c：入库统一走 _commitBaseline（多域基准库扩域只改该方法，调用方不动）
     const { saved } = dispatcher._commitBaseline(fleet.name, r.path);
+    // v200：板位档案与基准照同帧同源（曼波 12-21「所有机子的定制板位是你应该做的」）
+    const bedProfile = await dispatcher._writeBedProfile(fleet.name, r.path, { source: 'manual-baseline-capture' });
     res.json({
       ok: true, printer: fleet.name, baseline: saved,
+      bedProfile: bedProfile ? bedProfile.bed : null,
       luma: luma != null ? Math.round(luma) : null, darkWarning: darkBaseline,
       forced, firstBaseline: !hasBase, judge: judgeNote,
     });
@@ -1035,6 +1039,72 @@ router.get('/:id/empty-baseline', requireUser(), (req, res) => {
     const file = ve.baselinePath(fleet.name);
     const exists = fs.existsSync(file);
     res.json({ printer: fleet.name, hasBaseline: exists, at: exists ? fs.statSync(file).mtime.toISOString() : null });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------- v200 板位档案端点（曼波 12-21「所有机子的定制板位是你应该做的」） ----------
+// GET  /:id/bed-profile ——读该机板位档案 + 当前生效容差 + 与最近一帧的比对结果
+// POST /:id/bed-profile ——重新标定该机板位（现拍一帧 → 写档案）
+//   ⚠ 标定语义：档案描述「该机空板时板面在画面里的几何」。板被挪动/重装/翘起后，
+//     必须重标——否则板位闸会一直判「构图不可比」把判空全封锁（保守方向，不会撞板，
+//     但单会一直挂闸）。标定前请确认板上无件、且板位已回到正常状态。
+router.get('/:id/bed-profile', requireUser('admin'), async (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
+      || config.printers.find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const bp = require('../services/bedProfile');
+    const ve = require('../services/visualEvidence');
+    const profile = bp.readBedProfile(fleet.name);
+    const tol = bp.tolerancesFor(fleet.name);
+    // 最近一帧的比对（用快照目录里最新的一张 .jpg）
+    let current = null;
+    let cmp = null;
+    try {
+      const dir = path.dirname(ve.baselinePath(fleet.name));
+      const files = fs.existsSync(dir)
+        ? fs.readdirSync(dir).filter((f) => f.endsWith('.jpg') && f !== 'standard-empty.jpg')
+          .map((f) => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs }))
+          .sort((a, b) => b.m - a.m)
+        : [];
+      if (files.length) {
+        const bed = await ve.bedGeometry(path.join(dir, files[0].f));
+        current = { file: files[0].f, bed };
+        if (profile && bed) cmp = bp.compareBedPosition(profile, bed, fleet.name);
+      }
+    } catch (err) { current = { error: err.message }; }
+    res.json({
+      printer: fleet.name,
+      hasProfile: Boolean(profile),
+      profile: profile ? profile.bed : null,
+      savedAt: profile ? profile.savedAt : null,
+      source: profile ? profile.source : null,
+      tolerance: tol,
+      current,
+      compare: cmp,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+router.post('/:id/bed-profile', requireUser('admin'), async (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const WORKING = ['打印中', '暂停', '准备中', '切片中'];
+    if (WORKING.includes(fleet.status)) {
+      return res.status(409).json({ error: `${fleet.name} 当前 ${fleet.status}——在打机不标定板位` });
+    }
+    const dispatcher = require('../services/dispatcher');
+    const r = await dispatcher._snapBestView(fleet.id, fleet.name, 'bed-profile-capture');
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    const profile = await dispatcher._writeBedProfile(fleet.name, r.path, { source: 'manual-bed-profile' });
+    if (!profile) {
+      return res.status(409).json({ error: '板面定位失败（该帧画面无足够均质区域）——无法标定板位，请检查相机视角/照明后重试' });
+    }
+    res.json({ ok: true, printer: fleet.name, profile: profile.bed, savedAt: profile.savedAt, snap: r.path });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

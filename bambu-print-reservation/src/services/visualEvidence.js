@@ -121,13 +121,18 @@ async function compareWithBaseline(printerName, currentJpegPath) {
  *   occupied：F1≥10 或 F3≥5 或（F4≠null 且 ≥4）
  *   其余=uncertain（转人工——fail-closed，绝不冒险放行）
  */
-async function analyzeBedPlate(printerName, jpegPath, opts = null) {
-  // v170 lowBed 软复审（曼波令「板子姿态问题继续迭代解决」）：opts.wideBlock=true 时
-  // 放宽板面块判据（std<40、亮度窗 ±110、无位置先验）——lowBed 帧板面只露底边时，
-  // 严格判据定位不到够大的连通域直接 fail-closed；放宽窗能把「露出的板面+其上的大件」
-  // 收进 ROI 出一次尽力判定（明确判空/判有件才采信，仍灰区维持 lowBed 原判）。
-  // 只给闪铸系 lowBed 复审链调用（acceptance._lowBedSoftRetry）——主判定矩阵不透传。
-  const wideBlock = Boolean(opts && opts.wideBlock);
+/**
+ * v200 板面区域定位（独立实现——legacy 判定链与基准差分链共用）
+ *
+ * 抽出理由：板位档案（bedProfile）要比对「本帧板面在画面里的几何」，而几何只有这里
+ * 算得出；差分链此前只跑 extractFeatures（固定梯形带），拿不到板位。同一帧两处各自
+ * 定位会口径漂移（档案比的是什么就不可信）→ 单一实现。
+ *
+ * @param {string} jpegPath
+ * @param {boolean} wideBlock 放宽窗（lowBed 软复审用：板面只露底边时严格判据定位不到）
+ * @returns {Promise<null|object>} null=定位失败（画面无足够均质区域）
+ */
+async function locatePlateRegion(jpegPath, wideBlock = false) {
   const img = await Jimp.read(jpegPath);
   if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
   const W = img.bitmap.width;
@@ -215,33 +220,59 @@ async function analyzeBedPlate(printerName, jpegPath, opts = null) {
       if (score > bestScore) { bestScore = score; bestRegion = { size, minR, maxR, minC, maxC }; }
     }
   }
-  if (!bestRegion || bestRegion.size < 4) {
-    // 板面定位失败（极端视角/相机被挡）——fail-closed 转人工
-    return { empty: null, features: { roi: null, lowBed: true }, note: '板面定位失败（画面无足够均质区域，疑似板子降到低位看不到板面）——转人工判定', lowBed: true };
-  }
-  // v137（曼波令「板子位置比较低会看不到板子整体，件比较低就看不到——低位板 Z 抬升复审」）：
-  // 板面 ROI 占比过小=板子降到低位（板面大部分在画面外），本帧判定不可信 → lowBed 标记，
-  // 调用方（dispatcher）抬 Z 重拍复审，绝不凭本帧放行/拦人
+  if (!bestRegion || bestRegion.size < 4) return null;
   const roiFrac = bestRegion.size / (cols * rows);
-  // v156c（曼波令「每个机器的升板阈值都不够，要看到板子全底面」）：12% 时板面只露一条
-  // 边就「够用」了——判定质量没保障（P1S 露 25%、H2D 全底面 80%+，同一阈值没意义）。
-  // 30% = 板面必须接近画面主体才可信，否则 lowBed 抬 Z 复审取最完全帧。逐机精调走
-  // VISUAL_LOWBED_ROI_<机名>（大写无空格）环境变量覆盖。
-  const perPrinterKey = 'VISUAL_LOWBED_ROI_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const lowBedLimit = Number(process.env[perPrinterKey] || process.env.VISUAL_LOWBED_ROI || 0.30);
-  const lowBed = roiFrac < lowBedLimit;
   // ROI（块 bbox 放宽半块边距，换算像素）
   const roiX0 = Math.max(0, bestRegion.minC * BS - BS / 2);
   const roiX1 = Math.min(W - 1, (bestRegion.maxC + 1) * BS + BS / 2);
   const roiY0 = Math.max(0, bestRegion.minR * BS - BS / 2);
   const roiY1 = Math.min(H - 1, (bestRegion.maxR + 1) * BS + BS / 2);
-  // 板面基色（ROI 内亮度中位数）
+  // 板面基色（ROI 内亮度中位数）——采样口径与重构前逐字一致（不动判定结果）
   const roiGrays = [];
-  for (let y = Math.floor(roiY0); y <= roiY1; y++) {
+  for (let y = Math.floor(roiX0); y <= roiY1; y++) {
     for (let x = Math.floor(roiX0); x <= roiX1; x++) roiGrays.push(gray[y * W + x]);
   }
   roiGrays.sort((a, b) => a - b);
   const plateMedian = roiGrays[Math.floor(roiGrays.length / 2)] || 0;
+  return {
+    W, H, data, gray, BS, cols, rows, bestRegion, roiFrac, plateMedian,
+    roi: { x: Math.floor(roiX0), y: Math.floor(roiY0), w: Math.floor(roiX1 - roiX0), h: Math.floor(roiY1 - roiY0) },
+    // v200 板位几何（块网格坐标）——板位档案与板位一致性判据的原料
+    bedPos: {
+      cols, rows,
+      minR: bestRegion.minR, maxR: bestRegion.maxR,
+      minC: bestRegion.minC, maxC: bestRegion.maxC,
+      blocks: (bestRegion.maxR - bestRegion.minR + 1) * (bestRegion.maxC - bestRegion.minC + 1),
+      size: bestRegion.size,
+    },
+  };
+}
+
+/** 板面占比下限（低位板判据）——逐机可覆盖（VISUAL_LOWBED_ROI_<机名>） */
+function lowBedLimitFor(printerName) {
+  const key = 'VISUAL_LOWBED_ROI_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return Number(process.env[key] || process.env.VISUAL_LOWBED_ROI || 0.30);
+}
+
+async function analyzeBedPlate(printerName, jpegPath, opts = null) {
+  // v170 lowBed 软复审（曼波令「板子姿态问题继续迭代解决」）：opts.wideBlock=true 时
+  // 放宽板面块判据（std<40、亮度窗 ±110、无位置先验）——lowBed 帧板面只露底边时，
+  // 严格判据定位不到够大的连通域直接 fail-closed；放宽窗能把「露出的板面+其上的大件」
+  // 收进 ROI 出一次尽力判定（明确判空/判有件才采信，仍灰区维持 lowBed 原判）。
+  // 只给闪铸系 lowBed 复审链调用（acceptance._lowBedSoftRetry）——主判定矩阵不透传。
+  const wideBlock = Boolean(opts && opts.wideBlock);
+  const loc = await locatePlateRegion(jpegPath, wideBlock);
+  if (!loc) {
+    // 板面定位失败（极端视角/相机被挡）——fail-closed 转人工
+    return { empty: null, features: { roi: null, lowBed: true }, note: '板面定位失败（画面无足够均质区域，疑似板子降到低位看不到板面）——转人工判定', lowBed: true };
+  }
+  const { W, H, data, gray, bestRegion, roiFrac, plateMedian, roi, cols, rows } = loc;
+  const roiX0 = roi.x, roiY0 = roi.y, roiX1 = roi.x + roi.w, roiY1 = roi.y + roi.h;
+  // v137（曼波令「每个机器的升板阈值都不够，要看到板子全底面」）：12% 时板面只露一条
+  // 边就「够用」了——判定质量没保障（P1S 露 25%、H2D 全底面 80%+，同一阈值没意义）。
+  // 30% = 板面必须接近画面主体才可信，否则 lowBed 抬 Z 复审取最完全帧。逐机精调走
+  // VISUAL_LOWBED_ROI_<机名>（大写无空格）环境变量覆盖。
+  const lowBed = roiFrac < lowBedLimitFor(printerName);
   // 特征（只在 ROI 内算）
   let edgePix = 0, roiPix = 0, brightPix = 0, darkPix = 0;
   let chromaSum = 0;
@@ -309,6 +340,18 @@ async function analyzeBedPlate(printerName, jpegPath, opts = null) {
   const features = {
     edgeDensity, textureVar, brightBlob, darkBlob, chromaSpread, baselineDiff,
     plateMedian: +plateMedian.toFixed(0), roi: { x: Math.floor(roiX0), y: Math.floor(roiY0), w: Math.floor(roiX1 - roiX0), h: Math.floor(roiY1 - roiY0) },
+    // v200 板位几何（块网格坐标）——板位档案与板位一致性判据的原料（曼波 12-21
+    // 「所有机子的定制板位是你应该做的」）：板面连通区在 32×32 块网格上的包围盒 + 块数。
+    // 判定链此前用与板位无关的固定网格做块级差分 → 板一动（位移/翘起/掉轨）就拿错格子比
+    // （闪铸C5P 12-03 基准照板在左前方斜着、实拍在正下方平着 → 48.68% 像素差来自板位移
+    //  而非件事件 → 残痕规则误读 → 白件在场判空放行，撞板级）。
+    bedPos: {
+      cols, rows,
+      minR: bestRegion.minR, maxR: bestRegion.maxR,
+      minC: bestRegion.minC, maxC: bestRegion.maxC,
+      blocks: (bestRegion.maxR - bestRegion.minR + 1) * (bestRegion.maxC - bestRegion.minC + 1),
+      size: bestRegion.size,
+    },
   };
   // v170 软复审护栏：放宽窗判定只在「明确结论」时采信——仍灰区时维持 fail-closed
   // （调用方 _lowBedSoftRetry 按此语义消费），note 标注软复审来源可区分
@@ -496,7 +539,25 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
         // （低位板）时：判空降级灰区+cautious（视野不全绝不直摘，升板复审后再判）；
         // 判有件保持拦截（不放行）但 lowBed 透传驱动升板复审取更完全帧。
         let lowBed = null;
-        try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath, opts)).lowBed ?? null; } catch { lowBed = null; }
+        let intrinsicBedPos = null;
+        try {
+          const legacyLoc = await analyzeBedPlateLegacy(null, jpegPath, opts);
+          lowBed = legacyLoc.lowBed ?? null;
+          intrinsicBedPos = (legacyLoc.features && legacyLoc.features.bedPos) || null;
+        } catch { lowBed = null; }
+        // v200 板位一致性闸（本征路径）：本征判定不看基准，但板位档案是「板在哪」的
+        // 客观约束——板偏离档案（掉轨/翘起/重装）时本征看的可能根本不是板面那块区域
+        // → 判空不可信 → 转灰区（绝不因构图不可比而放行）。
+        // ⚠ 单向不变量：闸只封锁「判空」，**不封锁「判有件」**——件在板上是强信号，
+        // 把它降级成灰区=确定性信息丢失（下游「件还在板上」DM 会退成 reviewer 灰区链）。
+        const intrinsicBedGate = bedPosGate(printerName, intrinsicBedPos);
+        if (intrinsicBedGate.blocksEmpty && intrinsic.empty === true) {
+          console.warn(`[视觉] ${printerName || '?'} 本征路径板位闸：${intrinsicBedGate.note}`);
+          return {
+            ...intrinsic, empty: null, cautious: false, lowBed,
+            note: `本征判定被板位闸拦截：${intrinsicBedGate.note}——构图不可比，转人工/重新标定板位`,
+          };
+        }
         if (lowBed === true && intrinsic.empty === true) {
           return { ...intrinsic, empty: null, cautious: true, lowBed, note: `本征判定：板面干净但板位过低（ROI 占比过小）——升板复审后再判，本帧不直摘（${intrinsic.note}${agedTip}）` };
         }
@@ -530,8 +591,24 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   }
   // v158b：低位板定位（与差分判定解耦）——legacy(null) 只跑块级 ROI 定位取 lowBed；
   // v170：软复审（wideBlock）时透传放宽窗——lowBed 帧露底边时定位窗不塌方
+  // v200：同一次定位顺带取板位几何（features.bedPos）——板位档案比对用，
+  // 免得同一帧跑两遍定位（两处结果口径必须一致才有可比性）
   let lowBed = null;
-  try { lowBed = (await analyzeBedPlateLegacy(null, jpegPath, opts)).lowBed ?? null; } catch { lowBed = null; }
+  let curBedPos = null;
+  try {
+    // v200：一次定位同时取 lowBed 与板位几何（legacy(null) 的语义等价物）
+    const loc = await locatePlateRegion(jpegPath, wideBlock);
+    if (loc) {
+      curBedPos = loc.bedPos;
+      lowBed = loc.roiFrac < lowBedLimitFor(null);
+    } else {
+      // 定位失败 = 画面无足够均质区域（相机被挡/极端视角）——legacy 在这一步返回
+      // lowBed:true（把「看不到板面」映射成「疑似低位板 → 触发升板复审取更完全帧」的
+      // fail-safe）。v200 抽函数后此处若不显式置 true，lowBed 会掉成 null →
+      // 下游升板复审链不再触发（既有 fail-safe 丢失）。保持 legacy 语义。
+      lowBed = true;
+    }
+  } catch { lowBed = null; }
   let pixelDiff = null;
   if (hasBaseline(printerName)) {
     try { pixelDiff = (await compareWithBaseline(printerName, jpegPath)).diffPct; } catch { pixelDiff = null; }
@@ -663,10 +740,37 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     || Math.abs(dChroma) >= chromaOcc // v170r：色域剧变=板面本体变了（板没了/换板），结构性 occupy
     || structuralBurstReal // v170r+v172a：构图大变+离群爆发且色域剧变=板面本体变化（014 有件帧实锤）
     || shadeBurst; // v199：burst+色域稳定+强暗块≥3=板面被遮挡或板位漂移（004 撞板形态）——绝不判空放行
+
+  // ===== v201 逐机板位定制差分（补充的有件证据，保守方向）=====
+  // 动机（曼波 12-21「所有机子的定制板位是你应该做的」）：既有特征提取用**六机共用**的
+  // 固定梯形带——但每台机的板在画面里的位置/倾角/占比都不同，带里混着机舱/背景/料架/
+  // 玻璃门 → 特征量到的是环境不是板面。本通道把比较搬到**该机自己的板面窗口**里
+  // （窗口来自该机板位档案，与基准照同帧同源），逐机阈值另标。
+  // 方向纪律：只作为**有件证据**补充（拦住不放行 = 保守方向）；绝不用它放行。
+  // ⚠ 阈值逐机标定（VISUAL_WINDOW_CALIB_<机名> 或档案 calib 段），未标定的机不启用。
+  const windowVerdict = await windowOccupiedEvidence(printerName, jpegPath);
+  if (windowVerdict.hit) {
+    console.warn(`[视觉] ${printerName || '?'} 板位窗口通道判有件：${windowVerdict.note}`);
+  }
+  const occupiedByWindow = windowVerdict.hit;
+  const occupiedHitFinal = occupiedHit || occupiedByWindow;
   const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff
     && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
-  if (occupiedHit) {
+
+  // ===== v200 板位一致性闸（曼波 12-21「所有机子的定制板位是你应该做的」）=====
+  // 板位是**每台机自己的属性**，且板会自己动（C5P 床板在画面左前方↔正下方之间位移过；
+  // A1mini 床板翘起）。判定链此前用与板位无关的固定网格做块级差分 → 板一动就拿错格子比：
+  // 48.68% 的像素差主要来自**板位移**而非件事件 → 残痕规则把位移误读成「件已取走」→
+  // **白件在场被判空放行**（撞板级，闪铸C5P R20261219-004 实案）。
+  // 本闸：当前帧板位 vs 该机板位档案 → 偏离超阈值 = **构图不可比**（板位未知）→
+  //   **不得判空**。处置取「保守但不卡死」：转灰区（empty=null → 转人工），
+  //   而非直接判有件（误报有件=真空板被判有件=单无限卡死）。
+  // 板位档案缺失（未标定）时：不阻断判空，但**强制 cautious**（二连确认）且 note 点明
+  // 「板位未标定，判空不可信」——既不放行无证据的判空，也不让未标定的机全部卡死。
+  const bedGate = bedPosGate(printerName, curBedPos);
+
+  if (occupiedHitFinal) {
     // v180 轮2（曼波令「继续修视觉模块，一投生产就坏」——H2D 2026-12-13 玻璃透光实案，
     // 回放矩阵轮1基线 FAIL 行）：环境重构型假有件降级——整帧系统性差异（回放逐行带
     // 分析：透光帧 vs 216h 老基准全帧 50-70% 均匀差异=曝光/环境整体重构，非局部透光区）
@@ -675,10 +779,13 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     // **cautious 判空**（走二连确认链+每轮重验+残件闸，绝不直摘）。撞板守卫：低色差真件
     // 由二连期间的块级/色块复验+有件复验兜底；误降级的最坏结局=cautious 二连慢一拍，
     // 不是撞板（判定不对称原则：误判空需过二连，误有件卡闸）。
+    // v201：窗口通道命中**不得**被本降级吞掉——它测的是该机自己板面窗口内的实体变化，
+    // 与「整帧环境重构」互斥；被吞=004 撞板形态复活。
     const envReconstruct = Math.abs(dChroma) < chromaEmp
       && pixelDiff != null && pixelDiff > 30
       && !structuralBurstReal
       && !shadeBurst // v199：强暗块≥3=局部遮挡/位移证据，与「整帧系统性重构」解读互斥——004 撞板形态不得经此降级判空
+      && !occupiedByWindow // v201：窗口通道命中=板面窗口内有实体变化，不得降级放行
       && dDarkEff < dDarkBlobEff; // 暗通道未独立超线（深色件 pixelDiff 大+色域可能稳定——暗件场景绝不降级）
     if (envReconstruct) {
       empty = true;
@@ -725,13 +832,25 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     // v199 收窄：shadeBurst（强暗块≥3）帧不走本分支——反光重构只会变亮，强暗=遮挡/位移
     // （004 撞板形态：床板位移被 v172a 误读成残痕放行）。强暗帧 occupiedHit 已先拦截，
     // 此处是语义闭环（residueRecompose 定义已排除 shadeBurst）。
-    if (empty === null && residueRecompose && edgeCleanSide && darkCleanSide) {
+    // v201：窗口通道命中 → 本降级**不适用**（004 撞板形态的原始路径就是这条：
+    // 残痕规则把「床板位移导致的构图大变」误读成「件取走后的反光重构」→ 判空放行 →
+    // 白件在场 → 下一单压在件上。窗口通道在**该机自己的板面窗口**里看到实体变化
+    // （004 实测窗口 dEdge 3.72 vs 该机判空组最大 1.72），正是这条降级看不见的东西）。
+    if (empty === null && residueRecompose && edgeCleanSide && darkCleanSide && !occupiedByWindow) {
       empty = true;
       cautious = true;
       console.warn(`[视觉] ${printerName || '?'} 残痕重构图降级判空：构图大变（像素 ${pixelDiff}%）+块级离群爆发（${blockDiff.hotBlocks} 块）但色域稳定（dChroma ${dChroma}——板面本体在）+edge/dark 空板侧——判件取走后反光重构非板面变化，cautious 二连放行（基准不自校准）`);
     }
   }
-  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff, strongNeg }; // v199：强暗块计数随特征落样本（JSONL 可审计）
+  // v200 板位闸生效：构图不可比（板位偏离档案/几何不可得）→ 判空被封锁。
+  // 处置=转灰区（转人工）而非判有件——误判有件=真空板被判有件=单无限卡死；
+  // 判有件信号与板位无关，不受此闸影响（闸只拦「放行」方向）。
+  if (bedGate.blocksEmpty && empty === true) {
+    console.warn(`[视觉] ${printerName || '?'} 板位闸封锁判空：${bedGate.note}`);
+    empty = null;
+    cautious = false;
+  }
+  const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff, strongNeg, bedPos: curBedPos, bedGate: bedGate.reason, window: windowVerdict.hit ? { channel: windowVerdict.channel, value: windowVerdict.value, delta: windowVerdict.delta } : null }; // v199：强暗块计数随特征落样本（JSONL 可审计）；v201：窗口通道判定随特征落样本
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）/色域${dChroma >= 0 ? '+' : ''}${dChroma}`;
   // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
   const lightGrayDowngraded = empty === true && cautious && !(emptyOk);
@@ -747,12 +866,13 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     : empty === false
       ? `板面异常（差分 ${dTxt}${pixelDiff != null ? `/像素 ${pixelDiff}%` : ''}——${Math.abs(dChroma) >= chromaOcc ? `色域剧变±${chromaOcc}：板面本体变了（板被拿走/换板）` : shadeBurst ? `强暗块 ${strongNeg}（dB≤${strongNegLevel}）：板面高光被遮挡（件在场或板位漂移）——非反光重构，不放行（v199）` : '超出空板基准'}）`
       : `灰区（差分 ${dTxt}）——转人工`;
+  const noteFinal = bedGate.note ? `${note}｜板位：${bedGate.note}` : note;
   // 样本积累（真拟合数据集：特征+差分+判定落 JSONL，人工复核 label 后可训练）
   _logFeatures(printerName, features, empty);
   // v170 软复审：放宽窗判空必须 cautious（露底边帧视野不全，绝不能当干净判空直摘）——
   // V2 差分路径与 legacy 主矩阵同规（护栏②在 _lowBedSoftRetry 侧校验）
   if (wideBlock && empty === true) cautious = true;
-  return { empty, features, note, cautious, lowBed, lightGrayDowngraded }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记
+  return { empty, features, note: noteFinal, cautious, lowBed, lightGrayDowngraded }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记
 }
 
 /**
@@ -887,7 +1007,146 @@ function _logFeatures(printerName, features, empty) {  try {
   } catch { /* 不阻塞主流程 */ }
 }
 
-module.exports = { compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures, saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX };
+/**
+ * v200 板位一致性闸（曼波 12-21「所有机子的定制板位是你应该做的」）
+ *
+ * 背景（三起事故的共同根）：判定链用**与板位无关的固定网格**在画面上做块级差分，
+ * 而每台机的板在画面里的位置/倾角/占比都不同，且**板会自己动**（掉轨/翘起/重装）。
+ * 闪铸C5P 12-03 基准照里床板在画面**左前方斜着**、12-19/12-20 实拍在**正下方平着**
+ * → 48.68% 像素差主要来自**床板位移**而非件事件 → v172a 残痕规则把位移误读成
+ * 「件已取走」→ **白件在场被判空放行**（撞板级）。
+ *
+ * 本闸的语义（保守方向单向）：
+ *   - 有档案 + 板位可比 + 偏离在容差内 → 不干预判定；
+ *   - 有档案 + 板位偏离超容差 → **判空被封锁**（构图不可比 = 比的东西不是那块板）；
+ *   - 无档案 → 只在 note 点明「板位未标定」，**不改变判定**（档案缺失是基础设施状态，
+ *     不是「板动了」的证据——一律封锁会让未标定的机全部卡死）。
+ *
+ * @param {string} printerName
+ * @param {object|null} curBedPos 当前帧板位几何（features.bedPos）
+ * @returns {{blocksEmpty:boolean, note:string, reason:string}}
+ */
+function bedPosGate(printerName, curBedPos) {
+  const mod = require('./bedProfile');
+  const profile = mod.readBedProfile(printerName);
+  if (!profile) {
+    return { blocksEmpty: false, reason: 'no-profile', note: '该机板位未标定（无 bed-profile.json）——判空结论缺板位佐证' };
+  }
+  if (!mod.gateEnabled(printerName)) {
+    // 该机未开闸：容差未按该机实测 Z 行程标定前不开闸（板面几何随床身 Z 高度变，
+    // 容差失准会把「床在高位」误判成「板位漂移」→ 判空全封锁 → 单卡死）
+    return { blocksEmpty: false, reason: 'gate-off', note: '' };
+  }
+  if (!curBedPos) {
+    // 板面定位失败 → 拿不到板位几何 → 不可比。本帧若判空会落「定位失败但判空」的
+    // 自相矛盾态，封锁判空（判有件不受影响——有件信号与板位无关）。
+    return { blocksEmpty: true, reason: 'no-bedpos', note: '板位几何不可得（板面定位失败）——构图不可比，判空被封锁' };
+  }
+  const cmp = mod.compareBedPosition(profile, curBedPos, printerName);
+  if (!cmp.ok) {
+    return { blocksEmpty: true, reason: cmp.reason, note: cmp.detail || `板位与档案不可比（${cmp.reason}）` };
+  }
+  return { blocksEmpty: false, reason: 'match', note: cmp.detail || '板位与档案一致' };
+}
+
+/**
+ * v201 逐机板位定制差分——补充的有件证据（保守方向：只拦不放）
+ *
+ * 逐机阈值来源（优先级）：档案 calib 段 → env VISUAL_WINDOW_CALIB_<机名>（JSON）。
+ * 未标定的机 → 本通道不启用（返回 hit:false），不改变既有判定。
+ *
+ * ⚠ 阈值必须按该机**判空样本的最大偏差**留足余量后再抬到「判有件样本的最小偏差」之上
+ *   —— 2026-12-21 六机实测：这条通道只在 H2D/X1C/C5P 上可分（A5P 不可分：判空组
+ *   最大偏差 4.01 已越过判有件组最小 0.31），A1mini/P1S 样本不足。
+ */
+async function windowOccupiedEvidence(printerName, jpegPath) {
+  const none = { hit: false, channel: null, value: 0, note: '' };
+  if (!printerName || !hasBaseline(printerName)) return none;
+  let calib = null;
+  try {
+    const bp = require('./bedProfile');
+    const profile = bp.readBedProfile(printerName);
+    if (profile && profile.calib) calib = profile.calib;
+    const envKey = 'VISUAL_WINDOW_CALIB_' + String(printerName).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (process.env[envKey]) {
+      try { calib = { ...(calib || {}), ...JSON.parse(process.env[envKey]) }; } catch { /* 解析失败用档案 */ }
+    }
+  } catch { return none; }
+  if (!calib || !(calib.occDark || calib.occEdge || calib.occChroma)) return none;
+  try {
+    const vw = require('./visualWindow');
+    const bp = require('./bedProfile');
+    const profile = bp.readBedProfile(printerName);
+    if (!profile) return none;
+    const nwin = vw.normalizedWindow(profile);
+    if (!nwin) return none;
+    const baseFeats = await windowBaseFeatures(printerName, nwin);
+    if (!baseFeats) return none;
+    const cur = await decodeGray(jpegPath);
+    if (!cur) return none;
+    const win = vw.pixelWindow(nwin, cur.W, cur.H);
+    if (!win) return none;
+    const curFeats = vw.featuresInWindow(cur, win);
+    const delta = vw.windowDelta(baseFeats, curFeats);
+    if (!delta) return none;
+    const j = vw.judgeWindowOccupied(delta, calib);
+    return {
+      hit: j.hit,
+      channel: j.channel,
+      value: j.value,
+      delta,
+      note: j.hit
+        ? `窗口 ${j.channel} 偏差 ${j.value} ≥ 阈值 ${calib[`occ${j.channel.charAt(0).toUpperCase()}${j.channel.slice(1)}`]}（该机板面窗口内）`
+        : '',
+    };
+  } catch (err) {
+    console.warn(`[视觉] ${printerName} 板位窗口通道异常：${err.message}`);
+    return none;
+  }
+}
+
+/** 基准照窗口特征（mtime 缓存——基准更新自动重算） */
+const _winFeatCache = new Map(); // printerName → {mtime, feats}
+async function windowBaseFeatures(printerName, nwin) {
+  const file = baselinePath(printerName);
+  let mtime = 0;
+  try { mtime = fs.statSync(file).mtimeMs; } catch { return null; }
+  const hit = _winFeatCache.get(printerName);
+  if (hit && hit.mtime === mtime) return hit.feats;
+  const img = await decodeGray(file);
+  if (!img) return null;
+  const vw = require('./visualWindow');
+  const win = vw.pixelWindow(nwin, img.W, img.H);
+  if (!win) return null;
+  const feats = vw.featuresInWindow(img, win);
+  _winFeatCache.set(printerName, { mtime, feats });
+  return feats;
+}
+
+/** 解码 JPEG → 灰度图 + 像素数据（窗口特征提取用） */
+async function decodeGray(jpegPath) {
+  try {
+    const img = await Jimp.read(jpegPath);
+    if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+    const W = img.bitmap.width, H = img.bitmap.height, data = img.bitmap.data;
+    const g = new Float32Array(W * H);
+    for (let i = 0, p = 0; p < W * H; i += 4, p++) g[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+    return { g, W, H, data };
+  } catch { return null; }
+}
+
+module.exports = {
+  compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures,
+  saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX,
+  bedPosGate, locatePlateRegion, windowOccupiedEvidence,
+  /** v200：取某帧的板位几何（板位档案采集/标定用） */
+  async bedGeometry(jpegPath, opts = null) {
+    try {
+      const loc = await locatePlateRegion(jpegPath, Boolean(opts && opts.wideBlock));
+      return loc ? loc.bedPos : null;
+    } catch { return null; }
+  },
+};
 // v159b：内部函数导出（单测锚用——CommonJS 内部直调不吃 module.exports 换桩，
 // cautious 双向判据的单元回放走 _internals.cautionCheck）
 module.exports._internals = {
