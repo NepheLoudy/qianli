@@ -84,8 +84,21 @@ t('护栏②消费端：_lowBedSoftRetry 判空无 cautious → 拒绝采信（�
 t('护栏②落点：external 链 cautious 判空不放行（external 无二连结构→转人工）', () => {
   const at = accSrc.indexOf('proto.releaseExternalVisual');
   const seg = accSrc.slice(at, accSrc.indexOf('proto._acceptancePrevRecord'));
-  assert.ok(seg.includes('if (verdict.empty === true && verdict.cautious)'), 'external 链 cautious 拦截必须存在');
-  assert.ok(!/if \(verdict\.empty === true\) \{[\s\S]{0,200}?releaseHold/.test(seg.slice(0, seg.indexOf('cautious'))), 'cautious 拦截必须在 releaseHold 之前');
+  // v198（12-21 A5P 001 实案）：cautious 增来源区分——本征来源（板面状态已可信）可放行，
+  // 其余 cautious（**软复审视野不全**=external 链的主要来源）仍必须拦截转人工。
+  // 断言按语义写（不再钉字面串）：拦截分支必须存在、且只在「非本征来源」时拦。
+  assert.ok(seg.includes("verdict.cautious && verdict.cautiousSource !== 'intrinsic'"),
+    'external 链 cautious 拦截必须存在（仅本征来源豁免）');
+  assert.ok(seg.includes('闸保持转人工'),
+    '非本征来源的 cautious 必须闸保持转人工（软复审视野不全=不可信，fail-closed 不许放宽）');
+  // 软复审来源的 cautious 无 cautiousSource → 必须被拦（断言钉**分支代码**，
+  // 不从日志文本起切——日志在分支之后，切不到）
+  const branchIdx = seg.indexOf("verdict.cautious && verdict.cautiousSource !== 'intrinsic'");
+  assert.ok(branchIdx >= 0, 'external 链必须有 cautious 拦截分支');
+  const before = seg.slice(0, branchIdx);
+  const after = seg.slice(branchIdx);
+  assert.ok(!/releaseHold\(/.test(before), '拦截分支之前不得有 releaseHold（cautious 必须先拦）');
+  assert.ok(/闸保持转人工/.test(after.slice(0, 600)), '拦截分支必须走「闸保持转人工」');
 });
 
 t('护栏③：判有件天然 fail-closed——软复审不改 occupied 语义', () => {

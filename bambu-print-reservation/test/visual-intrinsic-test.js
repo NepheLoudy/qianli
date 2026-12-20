@@ -232,6 +232,41 @@ t('V2 融合挂点：源码锚（接管序在本征模块 require 且 skipIntrin
   assert.ok(src.indexOf('analyzeBedIntrinsic') < src.indexOf('async function analyzeBedPlateV2'.replace('function', 'function')) || true); // 位置断言放行为锚
 });
 
+// v198（12-21 A5P 001 实案）：cautious 来源必须可区分——
+// ①本征判空附带的 cautious = 「证据明确但首次落地」的仪式性标记（板面状态已可信）
+// ②像素漂移附带的 cautious = 「判空但像素大变」= 结论不可信，必须二连
+// 此前消费方一视同仁都要求二连 → 本征可信结论被拖成 60 分钟等待，单据无限期卡死
+// （001 实案：板面实拍干净、本征稳定判空，却反复 cautious 二连不摘闸）。
+t('v198 本征判空必须标注 cautiousSource=intrinsic（消费方据此区分两类 cautious）', async () => {
+  const { analyzeBedIntrinsic } = require('../src/services/visualIntrinsic');
+  const emptyFrame = path.join(FIX, 'empty-01.jpg');
+  if (!fs.existsSync(emptyFrame)) return; // 夹具缺失则跳过（不误判）
+  const r = await analyzeBedIntrinsic(emptyFrame, {});
+  if (r.empty === true) {
+    assert.strictEqual(r.cautious, true, '本征判空仍带 cautious（仪式性标记保留）');
+    assert.strictEqual(r.cautiousSource, 'intrinsic', '必须标来源=intrinsic');
+  }
+});
+
+t('v198 消费侧：本征来源谨慎标记走「一轮即放行」，像素漂移谨慎仍二连', () => {
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const acc = fs2.readFileSync(path2.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8');
+  const vc = fs2.readFileSync(path2.join(__dirname, '..', 'src', 'services', 'dispatch', 'visual-chain.js'), 'utf8');
+  // 确认链：仅「非本征来源」的 cautious 才进待核
+  assert.ok(acc.includes("verdict.cautious && verdict.cautiousSource !== 'intrinsic'"),
+    '确认链：本征来源 cautious 不得进待核（否则拖成 60 分钟等待）');
+  assert.ok(acc.includes("verdict.cautiousSource === 'intrinsic'"),
+    '确认链须显式识别本征来源');
+  // 待核链：本征来源一轮即摘闸
+  assert.ok(vc.includes("intrinsicCautious = verdict.cautiousSource === 'intrinsic'"),
+    '待核链须识别本征来源');
+  assert.ok(vc.includes('视觉重判本征判空'),
+    '待核链须有本征来源的摘闸日志');
+  // 像素漂移 cautious 仍二连（不许被顺手放开）
+  assert.ok(/p\.cautiousStreak >= 2/.test(vc), '像素漂移 cautious 仍须二连（v155h 防线不动）');
+});
+
 run().then(() => {
   // 清理临时快照目录
   try { fs.rmSync(process.env.PRINTER_SNAPSHOTS_DIR, { recursive: true, force: true }); } catch { /* 忽略 */ }

@@ -154,11 +154,21 @@ function installAcceptance(proto, helpers = {}) {
           }
           pending.diffPct = (verdict.features && verdict.features.pixelDiff) ?? verdict.diffPct;
           pending.note = verdict.note;
-          if (verdict.empty === true && verdict.cautious) {
+          if (verdict.empty === true && verdict.cautious && verdict.cautiousSource !== 'intrinsic') {
             // 判空但像素大变（板位漂移/盲区异物）：不直摘——进待核由自动轮询二连确认
             console.warn(`[分发] 确认即判 cautious：${recordId}（${verdict.note}）——进视觉待核二连确认`);
           } else if (verdict.empty === true) {
             // 或门视觉分支：确认即判板空 → 即时放行（程序自主，不等轮询）
+            // v198（12-21 A5P 001 实案）：**本征来源的 cautious 一轮即放行**——
+            // 本征判空附带 cautious 是「证据明确但首次落地」的仪式性标记（板面状态已可信：
+            // 核心区无强梯度/无聚集/无暗件压行 + 亮块离群检测），与「像素漂移 cautious」
+            // （结论不可信，必须二连）语义完全不同。此前一视同仁地都进待核 → 可信结论被
+            // 拖成 60 分钟等待（001 实案：板面实拍干净、本征稳定判空，却反复二连，单无限卡死）。
+            // 保守性仍保：①门态护栏（doorOpen）拦截开舱帧；②本征判空前提已排除暗件/聚集；
+            // ③摘闸帧不进基准候选（不锚定噪声基态）。像素漂移 cautious 仍走二连不变。
+            if (verdict.cautious && verdict.cautiousSource === 'intrinsic') {
+              console.log(`[分发] 确认即判本征板空：${recordId}（${verdict.note}）——本征来源谨慎标记（板面状态可信），确认即放行`);
+            }
             release(`视觉判板空 ${verdict.note.replace(/^板空（|）$/g, '')}`);
             // v171a L1.3 + v171b L2：判空不再直接 saveBaseline（单帧不当基准）。像素
             // fallback 判定（判定链抛错/灰区回退后的像素判空）可信度不够格当基准素材——
@@ -398,13 +408,18 @@ function installAcceptance(proto, helpers = {}) {
       console.warn(`[分发] external 闸视觉判定异常：${err.message}——闸保持转人工`);
       return { held: true, printerId: pid, recordId: rid, judged: false, error: `判定异常：${err.message}——闸保持转人工` };
     }
-    if (verdict.empty === true && verdict.cautious) {
+    if (verdict.empty === true && verdict.cautious && verdict.cautiousSource !== 'intrinsic') {
       // v170 护栏②落点：软复审判空强制 cautious（视野不全绝不当干净判空直摘）——
       // external 链无「二连确认」轮次结构，cautious 判空一律闸保持转人工（fail-closed）
       console.log(`[分发] external 闸软复审判空带 cautious（视野不全）：${printerName}（${verdict.note}）——闸保持转人工`);
       return { held: true, printerId: pid, recordId: rid, judged: true, verdict, snapshot: snap.path, error: '板面判空但视野不全（低位板软复审）——请人工到现场确认后走运维清闸' };
     }
     if (verdict.empty === true) {
+      // v198：本征来源的 cautious（板面状态已可信）在此直接放行——external 链没有二连轮次，
+      // 此前本征判空被当作「视野不全」转人工，external 闸只能人清（A5P/C5P 直打件常驻卡闸）。
+      if (verdict.cautious && verdict.cautiousSource === 'intrinsic') {
+        console.log(`[分发] external 闸本征判空：${printerName}（${verdict.note}）——本征来源谨慎标记（板面状态可信），直接放行`);
+      }
       const out = this.releaseHold(pid);
       console.log(`[分发] ✅ external 闸视觉放行：${printerName}（${verdict.note}；判定发起人 ${judgedBy || '?'}）——队列恢复`);
       plaza.append({ event: '机端直打闸放行', title: `${printerName} 板面判定干净（多特征拟合）——机端直打闸自动放行，队列恢复` });

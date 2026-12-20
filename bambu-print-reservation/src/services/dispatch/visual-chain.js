@@ -136,7 +136,32 @@ function installVisualChain(proto, helpers = {}) {
             // 56% → 每轮 cautious → 闸死锁）。连续 ≥2 轮 cautious 且差分主判据一致判空
             // → 场景合法变化（门位/光照），信任多特征判定：摘闸 + 基准自校准吸收新场景。
             // 单轮 cautious 仍保留待核（保留 v134 对「板位漂移误判空」的防线）。
+            //
+            // v198（12-21 A5P 001 实案）：**区分 cautious 来源**——本征判空附带的 cautious
+            // 是「证据明确但首次落地」的仪式性标记（板面状态已可信），拖进二连会让可信结论
+            // 变成 60 分钟等待（001：板面实拍干净、本征稳定判空，却因 cautious 恒附带
+            // 反复二连，单据无限期卡死）。**漂移 cautious**（像素大变=结论不可信）仍必须二连。
+            // 判定：verdict.cautiousSource === 'intrinsic' → 本征来源，一轮即摘；
+            // 其余 cautious（像素漂移/软复审视野不全）→ 保持二连不变。
+            const intrinsicCautious = verdict.cautiousSource === 'intrinsic';
             p.cautiousStreak = (p.cautiousStreak || 0) + 1;
+            if (intrinsicCautious) {
+              // 本征来源：板面状态可信（核心区无强梯度/无聚集/无暗件压行 + 亮块离群检测），
+              // cautious 仅为仪式性标记 —— 轮次二连没有额外信息增益，直接按可信判空摘闸。
+              // 保守性仍保：①门态护栏（doorOpen）已在上面拦下开舱帧；②本征判空前提
+              // 本身已排除暗件压行/聚集/强梯度；③摘闸帧不进基准候选（不锚定噪声基态）。
+              if (this.receiptHold.get(Number(p.printerId)) !== recordId) {
+                console.warn(`[分发] 视觉重判回调时闸已非本单（${recordId}）——放弃自动放行`);
+                return;
+              }
+              this._gateClear(p.printerId); // v165：六闸原子摘
+              this.trigger('receipt-ack');
+              console.log(`[分发] ✅ 视觉重判本征判空：${recordId}（${verdict.note}）——本征来源谨慎标记（板面状态可信）一轮即摘闸放行`);
+              plaza.append({ event: '视觉取件确认', title: `${p.printerName} 本征判定板面干净——取件闸自动放行` });
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `视觉复查本征判定板面已清——取件闸自动放行，队列继续`, { type: 'visual-round', data: { verdict: 'empty', source: 'intrinsic' } }), 'visual-recheck-history');
+              return;
+            }
             if (p.cautiousStreak >= 2) {
               if (this.receiptHold.get(Number(p.printerId)) !== recordId) {
                 console.warn(`[分发] 视觉重判回调时闸已非本单（${recordId}）——放弃自动放行`);

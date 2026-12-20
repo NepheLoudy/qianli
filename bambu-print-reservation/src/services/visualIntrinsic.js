@@ -247,11 +247,23 @@ async function analyzeBedIntrinsic(jpegPath, opts = null) {
     // cautious=true：本征判空走既有「二连确认」防线（自动轮询天然做二连，单帧不直摘）
     // ——v133「无基准不放行」安全底线在本征范式下的等价物：证据明确但首次落地，
     // 消费方（acceptance）对 cautious 判空要求复核，不降低闸门安全性。
+    // v198（12-21 A5P 001 实案）：**标注 cautious 来源**（cautiousSource='intrinsic'）——
+    // cautious 有两个语义完全不同的来源：
+    //   ①本征判空附带（本处）：板面状态**已可信**（核心区无强梯度/无聚集/无暗件压行
+    //     + 亮块离群检测），cautious 只是「首次落地需复核」的仪式性标记；
+    //   ②像素漂移附带（acceptance.js 的 diffPct>15）：「判空但像素大变」= 结论**不可信**
+    //     （板位漂移/门位/光照），**必须**二连。
+    // 消费方（待核链 sweepVisualPending）此前把两者一视同仁地都要求二连 → 本征可信结论
+    // 被拖成 60 分钟（30min×2 轮）才摘闸，单据无限期卡死（001 实案：板面实拍干净、
+    // 本征稳定判空，却因 cautious 恒附带来回二连）。
+    // 修：来源显式化，消费方对 intrinsic 来源走「一轮即摘」（保守性由本征自身保证：
+    // 它判空的前提就是核心区无聚集无暗件压行，且亮块离群 ≥8 已能抓出大部分真件）。
     return {
       empty: true,
       features,
       note: `本征判定：板面干净（核心区无强梯度无聚集无暗件压行——${stats}）`,
       cautious: true,
+      cautiousSource: 'intrinsic', // v198：来源标记（消费方据此区分仪式性 cautious 与漂移 cautious）
       lowBed: null,
       confidence: 0.82,
     };
