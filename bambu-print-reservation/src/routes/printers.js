@@ -1020,9 +1020,11 @@ router.get('/:id/empty-baseline', requireUser(), (req, res) => {
 // ---------- 视觉巡检端点（v179 曼波令「巡检视觉模块+跑通升板回板策略」） ----------
 // GET /:id/visual-inspect?lift=0|1（admin）——无副作用巡检：带灯快照+亮度+判定链全景，
 // 零入库/零摘闸/零验收语义。默认**不动机械**（lift=0：lowBed 时只走软复审/原帧）；
-// lift=1 且拓竹系+canJogMachine 合法态才允许 _snapBestView 真抬 Z（40×2mm 梯度带灯
-// 重拍+精确归位）——升板回板全链的真机验证入口。打印工作态一律拒绝 lift。
-// 在打机（打印中/暂停/准备中）整体拒绝（巡检开灯/拍照不打架原则，灯常闭策略）。
+// lift=1 且拓竹系+canJogMachine 合法态才允许 _snapBestView 真升板（按机型配置的
+// 方向/步长梯度带灯重拍+精确归位——v195 H2D 负方向标定）——升板回板全链的真机验证
+// 入口。v195 门禁三分支：挂闸机（板面待确认语义）可抬板复查，manual- 运维闸与
+// 在打机一律拒绝。在打机（打印中/暂停/准备中/切片中）整体拒绝（巡检开灯/拍照
+// 不打架原则，灯常闭策略）。
 router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
   try {
     const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id));
@@ -1034,11 +1036,17 @@ router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
     }
     const ve = require('../services/visualEvidence');
     const dispatcher = require('../services/dispatcher');
+    const { canLiftForInspect } = require('../services/dispatch/lift-config');
     const st = printerManager.getPrinterState(fleet.id) || fleet;
-    const canLift = lift
-      && st.brand === 'bambu'
-      && printerManager.canJogMachine(st.gcodeState)
-      && !dispatcher.receiptHold.has(Number(fleet.id)); // 挂闸机不抬 Z（板上有件语义）
+    // v195（003 卡单链路）门禁修订：「挂闸机不抬 Z」放宽为三分支——闸语义=板面待确认，
+    // 升板复查正是确认手段（闸状态不变、拍完精确归位），闸机（单据/external/recover-）
+    // 允许抬板；在打机（canJogMachine 只放 IDLE/FINISH/FAILED）与 manual- 运维闸仍拒绝
+    // （撞板风险与运维意图优先，绝不放宽）。判定收编 lift-config.js 纯函数（单测覆盖）。
+    const canLift = lift && canLiftForInspect({
+      brand: st.brand,
+      jogOk: printerManager.canJogMachine(st.gcodeState),
+      gate: dispatcher.receiptHold.get(Number(fleet.id)) || null,
+    });
     // ① 首拍（带灯+黑帧护栏）——lift 走 _snapBestView（内含 lowBed 梯度抬 Z+精确归位）；
     //    默认路径用 _snapWithLight 单拍（零机械动作），lowBed 时软复审/原帧
     const snap = canLift

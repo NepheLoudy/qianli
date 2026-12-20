@@ -596,9 +596,10 @@ function installAcceptance(proto, helpers = {}) {
       }
       const ve = require('../visualEvidence');
       let verdict = null;
-      // v194（缺陷②，H2D 003 卡单实案）：「板面根本不可见且抬 Z 无效」标记。
-      // 判据=_recheckWithLift 返回契约里 lifted=true 且 snapPath=null——梯度抬 Z
-      // 至多 2 步共 80mm、每步带灯重拍重判 lowBed，**没有任何一帧板面 ROI 达标**才落
+      // v194（缺陷②，H2D 003 卡单实案）：「板面根本不可见且升板无效」标记。
+      // 判据=_recheckWithLift 返回契约里 lifted=true 且 snapPath=null——按机型配置升板
+      // （v195：默认正方向 2 步 80mm；H2D 负方向 3 步 120mm——lift-config 单一真源）、
+      // 每步带灯重拍重判 lowBed，**没有任何一帧板面 ROI 达标**才落
       // 这个返回形状（lifted>0 证明确实动了 Z 轴、snapPath=null 证明每帧都 lowBed）。
       // 闪铸/A1mini 的 lowBed 是「板降到低位暂时看不到」（抬 Z/回中能救回视野）；
       // H2D 这类是相机装位问题（热床根本不在画面里，抬 Z 后画面不变）——两者用

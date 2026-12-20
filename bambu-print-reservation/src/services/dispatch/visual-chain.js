@@ -15,6 +15,9 @@ const fs = require('fs');
 const printerManager = require('../../printer/manager');
 const plaza = require('../plaza');
 const reservationStore = require('../reservationStore');
+// v195 升板配置单一真源：两处抬升逻辑（_snapBestView/_recheckWithLift）共用一份
+// 方向/步长/步数解析——H2D 12-21 生产实测负方向标定落 lift-config.js，此处零常量
+const { resolveLiftPlan } = require('./lift-config');
 
 function installVisualChain(proto, helpers = {}) {
   const { storeSafe, notifyUserDm } = helpers;
@@ -614,11 +617,73 @@ function installVisualChain(proto, helpers = {}) {
   };
 
   /**
+   * v195 分步归位执行体（_snapBestView/_recheckWithLift 共用）：按 |movePerStep| 分批
+   * 反向回滚，返回**剩余未归位位移**（带符号）。失败即停保进度——半途回滚中断后重试
+   * 只回剩余量，绝不超回。分批原因：client.moveAxis 单发 ≤100mm 上限，3 步×40=120mm
+   * 一发归位必被拒（throw）→ 归位失败留 Z 残留；分批即「抬 N 步回 N 步，方向取反」。
+   */
+  proto._returnLiftedZSteps = async function (printerId, printerName, remaining, plan) {
+    let left = Number(remaining) || 0;
+    const chunk = Math.abs(plan.movePerStep) || 40;
+    while (left !== 0) {
+      const mv = -Math.sign(left) * Math.min(Math.abs(left), chunk); // 方向取反、按步回滚
+      try {
+        await printerManager.moveAxisOnPrinter(printerId, 'Z', mv);
+        left += mv;
+      } catch (err) {
+        console.warn(`[视觉] ${printerName} Z 分步归位失败（本步 ${mv}mm，仍偏 ${left}mm 未回）：${err.message}`);
+        return left;
+      }
+    }
+    return 0;
+  };
+
+  /**
+   * v195 升板归位总控（单一真源——两处抬升逻辑共用；v179 归位加固语义随迁至此）：
+   * 抬了多少回多少（方向取反）；归位失败醒目日志 + 滑动床 G28 绝对归位兜底。
+   * @returns {Promise<boolean>} 是否完全归位（false=有残留，下次开打自动回零兜底）
+   */
+  proto._returnLiftZ = async function (printerId, printerName, liftedMm, plan, printer) {
+    if (!liftedMm) return true;
+    let remaining = liftedMm; // 剩余未归位位移（带符号；负方向升板时 liftedMm<0，归位=+）
+    // v179：归位加固——重试 1 次，仍失败且滑动床机型走 G28 绝对归位兜底（A1 床回中
+    // =归位同语义）；非滑动床保留「下次开打自动回零」既有兜底
+    let homed = false;
+    for (let i = 0; i < 2 && !homed; i++) {
+      remaining = await this._returnLiftedZSteps(printerId, printerName, remaining, plan);
+      if (remaining === 0) {
+        homed = true;
+        console.log(`[视觉] ${printerName} Z 已归位（${-liftedMm}mm，${i ? '重试成功，' : ''}抬 ${plan.steps} 步回 ${plan.steps} 步方向取反）——升板闭环完成`);
+      } else {
+        console.warn(`[视觉] ${printerName} Z 归位未完成（第 ${i + 1} 次，仍偏 ${remaining}mm 未回滚）`);
+      }
+    }
+    if (!homed && this._isBedMover(printer)) {
+      try {
+        await printerManager.homeOnPrinter(printerId);
+        await new Promise((r) => setTimeout(r, 25000));
+        console.warn(`[视觉] ${printerName} Z 归位两次失败——G28 全轴归零兜底完成（滑动床回中=归位）`);
+        return true;
+      } catch (err) {
+        console.warn(`[视觉] ${printerName} G28 兜底也失败（下次开打会自动回零）：${err.message}`);
+        return false;
+      }
+    }
+    if (!homed) {
+      // 醒目日志（归位失败必须有人看得见）：残留偏移会留给下次开打回零兜底
+      console.warn(`[视觉] ${printerName} ⚠ Z 归位失败（残留 ${remaining}mm，下次开打会自动回零）——升板未回位，开打首层前请留意`);
+    }
+    return homed;
+  };
+
+  /**
    * v155f 最完全值取图协议（曼波令「不可能是歪的，板子需要抬升/下降一下来取最完全值」）：
    * X1C/P1S 相机视角下板面只露底边（18%/25%）不是装机歪——是板位高度让板面沉出视野下缘。
    * 基准采集取「板面最完整帧」：首拍 → lowBed（板面 ROI 占比过小）→ 沿 _recheckWithLift
-   * 同款协议抬 Z（40mm/步×2）每步重拍，取板面可见（非 lowBed）的帧，采完精确归位。
-   * 基准与验收共用「lowBed→抬 Z」协议（v153 验收侧已有），保证两侧取图同态。
+   * 同款协议升板每步重拍，取板面可见（非 lowBed）的帧，采完精确归位。
+   * 基准与验收共用「lowBed→升板」协议（v153 验收侧已有），保证两侧取图同态。
+   * v195：升板方向/步长/步数按机型配置（resolveLiftPlan 单一真源）——H2D 实证负方向
+   * （正方向抬 160mm 画面不变、−120mm 床面入画），历史正方向机型行为不变。
    */
   proto._snapBestView = async function (printerId, printerName, tag) {
     const ve = require('../visualEvidence');
@@ -646,16 +711,18 @@ function installVisualChain(proto, helpers = {}) {
       console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? `非拓竹系无法抬 Z ${poseTxt}` : `状态 ${printer.gcodeState} 不允许动机械`}——按原帧采（判定侧人工兜底）`);
       return snap;
     }
-    console.log(`[视觉] ${printerName} 首拍板面不可见（lowBed）——抬 Z 取最完全帧`);
-    let liftedMm = 0;
+    const plan = resolveLiftPlan(printer); // v195 按机型取升板方向/步长/步数（单一真源）
+    console.log(`[视觉] ${printerName} 首拍板面不可见（lowBed）——升板取最完全帧（${plan.desc}）`);
+    let liftedMm = 0; // v195：带符号累计（负方向机型为负值），归位=-liftedMm 对称回滚
     let best = snap;
-    for (const step of [40, 40]) {
+    for (let i = 0; i < plan.steps; i++) {
+      const step = plan.movePerStep;
       try {
         await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
         liftedMm += step;
         await new Promise((r) => setTimeout(r, 2500));
       } catch (err) {
-        console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}`);
+        console.warn(`[视觉] ${printerName} Z 升板失败：${err.message}`);
         break;
       }
       const snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
@@ -663,17 +730,14 @@ function installVisualChain(proto, helpers = {}) {
       let v2 = null;
       try { v2 = snapN.ok ? await ve.analyzeBedPlate(printerName, snapN.path) : null; } catch { v2 = null; }
       if (v2 && !v2.lowBed) {
-        console.log(`[视觉] ${printerName} 抬 Z ${liftedMm}mm 后板面可见——取该帧`);
+        console.log(`[视觉] ${printerName} 升板 ${liftedMm}mm 后板面可见——取该帧`);
         break;
       }
     }
-    if (liftedMm > 0) {
-      try {
-        await printerManager.moveAxisOnPrinter(printerId, 'Z', -liftedMm);
-        console.log(`[视觉] ${printerName} Z 已精确归位（-${liftedMm}mm）——取图完成`);
-      } catch (err) {
-        console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）：${err.message}`);
-      }
+    // v195：归位判定改 liftedMm!==0（负方向机型 liftedMm<0，锚 >0 会让归位整体不触发
+    // → Z 残留）；归位逻辑统一走 _returnLiftZ（分步回滚+重试+G28 兜底，两处共用）
+    if (liftedMm !== 0) {
+      await this._returnLiftZ(printerId, printerName, liftedMm, plan, printer);
     }
     return best;
   };
@@ -765,10 +829,9 @@ function installVisualChain(proto, helpers = {}) {
   };
 
   /**
-   * v137/v143b 梯度抬 Z 复审：板面不可见（lowBed）或无基准判有件（不可信）时——
-   * 拓竹系 + canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不抬）自动上抬 Z 重拍。
-   * v143b 曼波令「不要人工兜底，板子应该上抬」：步长 40mm（X1C 低位板 8mm 不够进视野
-   * 实案），梯度至多 2 步共 80mm，每步重拍重判 lowBed，可见即正常判定。
+   * v137/v143b 梯度升板复审：板面不可见（lowBed）或无基准判有件（不可信）时——
+   * 拓竹系 + canJogMachine 合法态（IDLE/FINISH/FAILED，打印中绝不抬）自动升板重拍。
+   * v143b 曼波令「不要人工兜底，板子应该上抬」：每步重拍重判 lowBed，可见即正常判定。
    * @param preVerdict 调用方已判定的结果（跳过首拍直接抬）——null 则先拍首帧
    * @param forceLift 跳过 lowBed 检查强制抬（无基准判有件的不可信帧）
    */
@@ -777,9 +840,12 @@ function installVisualChain(proto, helpers = {}) {
    * 先看能不能看到板底，抬升到刚好能看到——此时说明没有高件，不用担心高件撞顶；
    * 底板再做审查」）：
    *   ①首拍（带灯）：板面可见（非 lowBed）→ 直接判定返回（高件在视野里 = 本来就看得到）
-   *   ②lowBed/无基准 forceLift → 梯度抬 Z（40mm/步，至多 2 步）每步带灯重拍判 lowBed
-   *     ——抬到「刚好能看到板底」：可见即说明无高件挡视野，板底审查安全
-   *   ③归位：抬了多少降多少（精确回滚，不留 Z 偏移给下次打印）
+   *   ②lowBed/无基准 forceLift → 按机型配置升板（v195：resolveLiftPlan 单一真源——
+   *     默认正方向 40mm×2；H2D 生产标定负方向 40mm×3 共 120mm，12-21 实测 −120 床面
+   *     完整入画、正方向无效）每步带灯重拍判 lowBed——抬到「刚好能看到板底」：可见即
+   *     说明无高件挡视野，板底审查安全
+   *   ③归位：抬了多少降多少（精确回滚，不留 Z 偏移给下次打印）——v195 走 _returnLiftZ
+   *     分步回滚（moveAxis 单发 ≤100mm 上限，3 步累计 120mm 一发必被拒）
    *   ④任何一步失败 → 归位兜底 + 返回原判定（fail-closed 下轮再试）
    * 仅拓竹系 + canJogMachine 合法态（IDLE/FINISH/FAILED）执行，打印中绝不动 Z。
    */
@@ -808,7 +874,8 @@ function installVisualChain(proto, helpers = {}) {
       console.warn(`[视觉] ${printerName} 板面不可见但 ${printer.brand !== 'bambu' ? `非拓竹系无法抬 Z ${poseTxt}` : `状态 ${printer.gcodeState} 不允许动机械`}——转人工`);
       return { verdict, lifted: false, poseTxt };
     }
-    let liftedMm = 0;
+    const plan = resolveLiftPlan(printer); // v195 按机型取升板方向/步长/步数（单一真源）
+    let liftedMm = 0; // v195：带符号累计（负方向机型为负值），归位=-liftedMm 对称回滚
     let finalVerdict = null;
     let finalSnapPath = null;
     // v179（曼波令「a1mini 要回中，不同机器的位移不一样」）：滑动床机型纯 lowBed 时
@@ -829,13 +896,15 @@ function installVisualChain(proto, helpers = {}) {
         }
       }
     }
-    for (const step of [40, 40]) {
+    console.log(`[视觉] ${printerName} 板面不可见——升板复审（${plan.desc}）`);
+    for (let i = 0; i < plan.steps; i++) {
+      const step = plan.movePerStep; // v195：带符号步长（H2D 负方向=−40，历史机型=+40）
       try {
         await printerManager.moveAxisOnPrinter(printerId, 'Z', step);
         liftedMm += step;
         await new Promise((r) => setTimeout(r, 2500));
       } catch (err) {
-        console.warn(`[视觉] ${printerName} Z 抬升失败：${err.message}`);
+        console.warn(`[视觉] ${printerName} Z 升板失败：${err.message}`);
         break;
       }
       let snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}`);
@@ -843,47 +912,28 @@ function installVisualChain(proto, helpers = {}) {
         // v179：单步重试一次（帧可能时序糊/流瞬断——v158b EOF 实案形态；Z 已动不浪费该步）
         await new Promise((r) => setTimeout(r, 1200));
         snapN = await this._snapWithLight(printerId, printerName, `${tag}-lifted${liftedMm}r`);
-        if (!snapN.ok) { console.warn(`[视觉] ${printerName} 抬升后重拍失败×2：${snapN.error}`); continue; }
+        if (!snapN.ok) { console.warn(`[视觉] ${printerName} 升板后重拍失败×2：${snapN.error}`); continue; }
       }
       let v2 = null;
       try { v2 = await ve.analyzeBedPlate(printerName, snapN.path); } catch { v2 = null; }
       if (v2 && !v2.lowBed) {
         finalVerdict = v2;
         finalSnapPath = snapN.path;
-        console.log(`[视觉] ${printerName} 抬 Z ${liftedMm}mm 后板底可见（无高件挡视野）——复审：${v2.note}`);
+        console.log(`[视觉] ${printerName} 升板 ${liftedMm}mm 后板底可见（无高件挡视野）——复审：${v2.note}`);
         break;
       }
     }
-    if (liftedMm > 0) {
-      // v179：归位加固——重试 1 次，仍失败且滑动床机型走 G28 绝对归位兜底（A1 床回中
-      // =归位同语义）；非滑动床保留「下次开打自动回零」既有兜底
-      let homed = false;
-      for (let i = 0; i < 2 && !homed; i++) {
-        try {
-          await printerManager.moveAxisOnPrinter(printerId, 'Z', -liftedMm);
-          homed = true;
-          console.log(`[视觉] ${printerName} Z 已归位（-${liftedMm}mm${i ? '，重试成功' : ''}）`);
-        } catch (err) {
-          console.warn(`[视觉] ${printerName} Z 归位失败（第 ${i + 1} 次）：${err.message}`);
-        }
-      }
-      if (!homed && this._isBedMover(printer)) {
-        try {
-          await printerManager.homeOnPrinter(printerId);
-          await new Promise((r) => setTimeout(r, 25000));
-          console.warn(`[视觉] ${printerName} Z 归位两次失败——G28 全轴归零兜底完成（滑动床回中=归位）`);
-        } catch (err) {
-          console.warn(`[视觉] ${printerName} G28 兜底也失败（下次开打会自动回零）：${err.message}`);
-        }
-      } else if (!homed) {
-        console.warn(`[视觉] ${printerName} Z 归位失败（下次开打会自动回零）`);
-      }
+    // v195：归位判定改 liftedMm!==0（负方向机型 liftedMm<0，锚 >0 会让归位整体不触发
+    // → Z 残留）；归位统一走 _returnLiftZ（分步回滚不超 moveAxis 100mm 上限+重试+G28 兜底）
+    if (liftedMm !== 0) {
+      await this._returnLiftZ(printerId, printerName, liftedMm, plan, printer);
     }
     // v158b P1-3 修复：返回复审帧路径——调用方基准自校准/取证必须用「判定所依据的那一帧」
     // （原实现只回 verdict，确认链把首拍低位帧存成基准 = v137 P1S 脏基准同款成因）
     if (finalVerdict) return { verdict: finalVerdict, lifted: true, liftedMm, snapPath: finalSnapPath };
-    console.warn(`[视觉] ${printerName} 累计抬 Z ${liftedMm}mm 板面仍不可见——维持原判定下轮再试`);
-    return { verdict, lifted: liftedMm > 0, liftedMm, snapPath: null };
+    console.warn(`[视觉] ${printerName} 累计升板 ${liftedMm}mm 板面仍不可见——维持原判定下轮再试`);
+    // v195：lifted 判定同步改 !==0（负方向抬升同样算「抬过」——bedUnseen 消费口径不变）
+    return { verdict, lifted: liftedMm !== 0, liftedMm, snapPath: null };
   };
 
 };

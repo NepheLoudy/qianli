@@ -18,9 +18,14 @@ check('巡检端点存在且默认不动机械（lift 需显式 opt-in）', () =
   assert.ok(pr.includes("router.get('/:id/visual-inspect'"), '端点注册');
   const seg = pr.slice(pr.indexOf("router.get('/:id/visual-inspect'"), pr.indexOf('visual-inspect') + 4000);
   assert.ok(seg.includes("requireUser('admin')"), 'admin 权限');
-  assert.ok(seg.includes("WORKING.includes(fleet.status)"), '在打机拒绝（曼波令「已经在工作的机子先不做」）');
+  assert.ok(seg.includes('WORKING.includes(fleet.status)'), '在打机拒绝（曼波令「已经在工作的机子先不做」）');
   assert.ok(seg.includes('const canLift = lift'), 'lift 显式开关');
-  assert.ok(seg.includes('!dispatcher.receiptHold.has'), '挂闸机不抬 Z');
+  // v195 门禁修订（003 卡单链路）：「挂闸机不抬 Z」放宽为三分支——闸机（板面待确认）
+  // 可抬板复查，manual- 运维闸与在打机仍拒；判定收编 lift-config.canLiftForInspect
+  const lc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/lift-config.js'), 'utf8');
+  assert.ok(seg.includes('canLiftForInspect'), '门禁走 lift-config 纯函数（三分支单测覆盖）');
+  assert.ok(lc.includes("startsWith('manual-')"), 'manual- 运维闸仍拒绝（运维意图优先）');
+  assert.ok(lc.includes('canJogMachine 口径') || lc.includes('非静止态'), '在打机不可抬注释留痕');
   assert.ok(seg.includes('_snapBestView') && seg.includes('_snapWithLight'), '双路径：lift 走升板链/默认单拍');
 });
 
