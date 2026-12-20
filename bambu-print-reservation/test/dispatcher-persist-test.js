@@ -193,6 +193,31 @@ check('状态文件缺失时静默跳过', () => assert.equal(d5.queue.length, 0
   d9.restoreState();
   check('failTask 让位任务随落盘恢复（与 5 呼应）', () => assert.ok(d9.givenUp.has('f1')));
 
+  // ---------- v197：取件码随档（服务重启不得让在途码失效）----------
+  // 001 实案：码承诺 24h 有效，但纯内存态 → 服务重启（部署/崩溃/OOM 都算）后
+  // 申请人拿 DM 里的码回「未知码」→ 闸摘不掉 → 排队单无限卡死。
+  d9.pickupCodes = new Map([
+    ['123456', { recordId: 'r-pick', printerId: 3, expiresAt: Date.now() + 3600000 }],
+    ['999999', { recordId: 'r-expired', printerId: 4, expiresAt: Date.now() - 1000 }],
+  ]);
+  d9.flushState();
+  const d10 = freshDispatcher();
+  d10.restoreState();
+  check('v197 取件码随档恢复（重启后码仍可用）', () => {
+    assert.ok(d10.pickupCodes.has('123456'), '有效码应恢复');
+    const v = d10.pickupCodes.get('123456');
+    assert.equal(v.recordId, 'r-pick');
+    assert.equal(v.printerId, 3);
+  });
+  check('v197 过期码不恢复（不得让过期凭证复活）', () => {
+    assert.ok(!d10.pickupCodes.has('999999'), '过期码不应恢复');
+  });
+  check('v197 落盘载荷含 pickupCodes（单一真源在 statePayload）', () => {
+    const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    assert.ok(Array.isArray(raw.pickupCodes), 'state 载荷必须含 pickupCodes 数组');
+    assert.ok(raw.pickupCodes.some(([c]) => c === '123456'), '有效码须在载荷里');
+  });
+
   try { fs.unlinkSync(STATE_FILE); } catch { /* 已删 */ }
   console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
   process.exit(failures === 0 ? 0 : 1);

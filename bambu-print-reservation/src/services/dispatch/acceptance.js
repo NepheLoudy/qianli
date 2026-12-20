@@ -1043,6 +1043,9 @@ function installAcceptance(proto, helpers = {}) {
     let code;
     do { code = String(Math.floor(100000 + Math.random() * 900000)); } while (this.pickupCodes.has(code));
     this.pickupCodes.set(code, { recordId, printerId, expiresAt: now + PICKUP_CODE_TTL_MS });
+    // v197：码随档落盘——承诺有效期 24h，服务在 24h 内重启是常态，码丢了申请人的
+    // DM 凭证就作废（001 实案：码随重启丢失 → 闸摘不掉 → 单无限卡死）
+    this.persistState();
     return { code, expiresInHours: Math.round(PICKUP_CODE_TTL_MS / 3600000) };
   };
 

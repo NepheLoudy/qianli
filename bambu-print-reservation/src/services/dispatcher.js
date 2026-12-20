@@ -753,6 +753,11 @@ class Dispatcher {
       receiptHold: [...this.receiptHold.entries()],
       receiptHoldAt: [...this.receiptHoldAt.entries()], // v99：TTL 计时源随档
       visualPending: [...this.visualPending.entries()], // v126：视觉待核随档
+      // v197（12-21 P1S/001 实案）：**取件码随档**——此前纯内存态，服务一重启所有人手里的
+      // 6 位码全部失效（码的承诺有效期 24h，而部署/重启在 24h 内是常态）：
+      // 申请人拿着 DM 里的码回「未知码/已失效」→ 闸永远摘不掉 → 排队单无限卡死
+      // （001 实案：曼波自己的单，打完 4.3h 无人确认，闸仍在，码已随重启丢失）。
+      pickupCodes: [...this.pickupCodes.entries()],
       baselineCandidate: this._baselineCandidate || null, // v171b：候选基准随档（复核窗跨重启不丢）
     };
   }
@@ -802,6 +807,18 @@ class Dispatcher {
       this.visualPending = new Map(
         (Array.isArray(data.visualPending) ? data.visualPending : []).map(([k, v]) => [String(k), v])
       );
+      // v197：取件码恢复——码是「一次性强确认凭证」，承诺有效期 24h；纯内存态时
+      // 服务重启（部署/崩溃/OOM 都算）会让所有在途码失效，申请人拿着 DM 里的码
+      // 回「未知码」→ 闸摘不掉 → 排队单无限卡死（001 实案：曼波自己的单打完后
+      // 闸挂 4.3h，码随重启丢失）。恢复时顺带清掉过期码。
+      {
+        const now = Date.now();
+        this.pickupCodes = new Map(
+          (Array.isArray(data.pickupCodes) ? data.pickupCodes : [])
+            .filter(([, v]) => v && Number(v.expiresAt) > now)
+            .map(([k, v]) => [String(k), { recordId: String(v.recordId), printerId: Number(v.printerId), expiresAt: Number(v.expiresAt) }])
+        );
+      }
       // v171b：候选基准恢复（判空摘闸登记的候选帧引用——复核窗跨重启继续有效）
       this._baselineCandidate = (data.baselineCandidate && typeof data.baselineCandidate === 'object' && data.baselineCandidate.path)
         ? data.baselineCandidate : null;
