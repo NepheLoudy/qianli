@@ -111,6 +111,11 @@ class FlashforgeClient {
     this.base = `http://${printerConfig.host}:8898`;
     this.auth = { serialNumber: printerConfig.serial || '', checkCode: printerConfig.accessCode || '' };
     this.consecutiveErrors = 0;
+    // v194：失败按种类分计数（RST=服务端断开 vs 其它=我方超时/链路抖）——
+    // 「半死」判据必须看 RST 指纹（12-20 C5P 实证：刚重启时我方超时连 5 次被误判半死，
+    // 而机器照打）。其它类失败只报「响应慢」，不喊断电重启。
+    this.consecutiveRstErrors = 0;
+    this.consecutiveOtherErrors = 0;
     this.serviceHalfDead = false; // v129 半死指纹（terminated）——v163 B 线接线批起被 manager/观察台消费
   }
 
@@ -162,6 +167,9 @@ class FlashforgeClient {
     try {
       data = await this.postJson('/detail', this.auth);
       this.consecutiveErrors = 0;
+      // v194：RST/非 RST 两类失败计数各自清零（半死标复位见下）
+      this.consecutiveRstErrors = 0;
+      this.consecutiveOtherErrors = 0;
       // v163 接线批：轮询成功即摘半死标——只写不清的话徽标会在服务恢复后粘死
       // （原实现仅非 terminated 错误路径复位，成功路径漏了）
       this.serviceHalfDead = false;
@@ -178,16 +186,42 @@ class FlashforgeClient {
       // v129：半死指纹透传——err.message 带 terminated 时标记服务半死（分发层熔断识别）
       // v178 P1 修复（审查工位D P1-5）：普通 timeout/网络错误不再清位——半死机 8080 RST
       // 与超时交替出现时徽标抖动失真（复位只在轮询成功处，157 行）
-      if (String(err.message || '').includes('terminated')) {
+      // v194（12-20 实证修正）：**半死判据必须是「服务端 RST 指纹」而非「任意错误」**——
+      // 12-20 C5P 刚断电重启后连 5 次 `This operation was aborted`（= 我们自己的 8s
+      // HTTP 超时 abort，不是服务端 RST），就被判「疑似半死·建议断电重启」——而这台机
+      // 重启后照样开打 002（layer 0→3 正常推进）。**「建议断电重启」这个断言已被证伪两次**
+      // （12-19 夜 C5P 自愈连传两次成功；12-20 重启后照打），继续喊会误导人做无效处置。
+      // 修：①半死标只在**服务端 RST（terminated）**时置位；②超时/abort 类（我们自己掐的）
+      //   不置半死标——那是我们自己的超时，不是机器挂死；③健康告警改口径（见下）。
+      const isServerRst = String(err.message || '').includes('terminated');
+      if (isServerRst) {
         this.serviceHalfDead = true;
+        this.consecutiveRstErrors = (this.consecutiveRstErrors || 0) + 1;
+      } else {
+        // 非 RST 的失败（超时/abort/网络抖动）单独计数：连成串说明是我们自己的超时
+        // 或链路抖，不构成「机器半死」的证据，但值得换措辞报（不喊断电重启）。
+        this.consecutiveOtherErrors = (this.consecutiveOtherErrors || 0) + 1;
       }
       // v129 健康告警（曼波令架构修复）：连续 5 次轮询失败 → plaza 播报一次（仅恰好在第 5 次触发，无周期重报；2026-11-25 审查批订正注释与实现一致）
+      // v194：措辞按「错误种类」分——RST 连 5 次 = 服务端反复断连（真半死，仍建议断电重启，
+      // 这条在 A5P 上有实证）；非 RST 连 5 次 = 我们的超时/链路抖（**不喊断电重启**，
+      // C5P 12-20 实证：刚重启时固件起流慢导致我们超时，连喊 5 次半死而机器好着）。
       if (this.consecutiveErrors === 5) {
-        console.error(`[闪铸] ⚠️ ${this.config.name} Web 服务连续 ${this.consecutiveErrors} 次无响应——疑似半死，建议断电重启`);
-        try {
-          const plaza = require('../services/plaza'); // 2026-11-25 审查批修 P1：原 './plaza' 解析到 src/printer/plaza.js（不存在），MODULE_NOT_FOUND 被静默吞=死钩子
-          plaza.append({ event: '打印机服务异常', title: `${this.config.name} Web 服务疑似半死（连续无响应）——分发将失败，建议断电重启` });
-        } catch { /* 播报失败不阻塞轮询 */ }
+        const rstRun = this.consecutiveRstErrors || 0;
+        const otherRun = this.consecutiveOtherErrors || 0;
+        if (rstRun >= 5) {
+          console.error(`[闪铸] ⚠️ ${this.config.name} Web 服务连续 ${rstRun} 次被服务端断开（RST 指纹）——疑似半死，建议断电重启`);
+          try {
+            const plaza = require('../services/plaza'); // 2026-11-25 审查批修 P1：原 './plaza' 解析到 src/printer/plaza.js（不存在），MODULE_NOT_FOUND 被静默吞=死钩子
+            plaza.append({ event: '打印机服务异常', title: `${this.config.name} Web 服务反复被服务端断开（RST 指纹）——疑似半死，建议断电重启，恢复后从放弃池恢复任务` });
+          } catch { /* 播报失败不阻塞轮询 */ }
+        } else {
+          console.warn(`[闪铸] ${this.config.name} 连续 ${otherRun} 次轮询超时/链路抖动（我方 HTTP 超时，非服务端 RST）——不判半死；机器可能正在忙（固件起流慢/大文件解析），系统自动继续轮询`);
+          try {
+            const plaza = require('../services/plaza');
+            plaza.append({ event: '打印机响应慢', title: `${this.config.name} 连续 ${otherRun} 次状态轮询超时（我方超时，非服务端断开）——机器可能正忙；系统持续重试，若长时间不恢复请现场查看` });
+          } catch { /* 播报失败不阻塞轮询 */ }
+        }
       }
       // 从成功转失败即刻对外断开（轮询型连接没有半开态）
       if (this.connected) {

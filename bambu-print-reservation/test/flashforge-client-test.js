@@ -414,11 +414,14 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(rawFetchBlock.length > 0, 'rawFetch 方法体必须在位');
     assert.ok(!rawFetchBlock.includes('this.serviceHalfDead = true'),
       'rawFetch 不得置 serviceHalfDead（上传通道 RST 不等于机器半死——v191 P0）');
-    assert.ok(!/rawFetch[\s\S]{0,900}?terminated[\s\S]{0,200}?serviceHalfDead = true/.test(ffSrc),
-      '上传/开打通道的 terminated 不得写半死标（半死标只由轮询通道 pollOnceInner 置位）');
-    // 半死标只能来自轮询 catch
-    assert.ok(/pollOnceInner[\s\S]{0,1400}?serviceHalfDead = true/.test(ffSrc),
-      'serviceHalfDead=true 必须只在轮询失败路径（/detail 不通）置位');
+    // 半死标只能来自轮询 catch（按方法体切片断言，不跨方法用宽正则——
+    // v194 教训：跨方法的宽正则会匹配到别处的同名串，断言红的是测试不是代码）
+    const pollBody = ffSrc.slice(ffSrc.indexOf('async pollOnceInner()'), ffSrc.indexOf('async pollOnceInner()') + 6000);
+    assert.ok(pollBody.includes('this.serviceHalfDead = true'),
+      'serviceHalfDead=true 必须在轮询失败路径（pollOnceInner 的 catch）置位');
+    assert.ok(!ffSrc.slice(ffSrc.indexOf('async uploadBuffer('), ffSrc.indexOf('async uploadBuffer(') + 2500)
+      .includes('this.serviceHalfDead = true'),
+      'uploadBuffer 不得置半死标');
     // ③ter v191 P0（料型哨兵）：固件把「未申报」写成字符串 "None"，原样采信=凭空造出
     // 一个叫 "None" 的假料型 → 分发层 v189 核对判「申报与用料不符」→ 带材料的闪铸
     // 模型直投单被确定性拒收（料位日志「右进料口:None」实证）。必须归一为空。
@@ -441,6 +444,21 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
       '半死标真源是 client.serviceHalfDead（经 manager.getClient 取）');
     assert.ok(dispSrc.includes('判为本次上传失败可重试（非机器半死）'),
       '仅上传 RST 时的如实归因日志必须在位（不喊半死/不喊断电重启）');
+    // ③quinquies v194：半死判据必须是「服务端 RST」而非「任意错误连 5 次」
+    // 12-20 实证：C5P 刚断电重启后连 5 次 `This operation was aborted`（= 我方 8s 超时
+    // abort，不是服务端 RST）被判「疑似半死·建议断电重启」——而那台机重启后照打 002。
+    // 「建议断电重启」这个断言已被证伪两次（12-19 夜自愈连传两次成功；12-20 重启后照打）。
+    const pollBlock = ffSrc.slice(ffSrc.indexOf('async pollOnceInner()'), ffSrc.indexOf('async pollOnceInner()') + 4200);
+    assert.ok(/isServerRst/.test(pollBlock), '轮询失败必须按「服务端 RST 指纹 vs 其它」分类（isServerRst）');
+    assert.ok(/consecutiveRstErrors/.test(pollBlock), 'RST 类失败必须单独计数（consecutiveRstErrors）');
+    assert.ok(/consecutiveOtherErrors/.test(pollBlock), '非 RST 类失败必须单独计数（不与 RST 混同）');
+    assert.ok(!/consecutiveErrors === 5[\s\S]{0,200}?连续 \$\{this\.consecutiveErrors\} 次无响应/.test(pollBlock),
+      '健康告警不得再按「任意错误连 5 次」判半死');
+    assert.ok(/打印机响应慢/.test(pollBlock), '非 RST 连败须有「响应慢」措辞（我方超时≠机器半死）');
+    // 前端徽标与状态机文案同步（别在前端继续喊已被证伪的断电重启）
+    assert.ok(!statusSrc.includes('疑似半死·建议断电重启'), '观察台徽标不得再喊「建议断电重启」（该断言已证伪两次）');
+    const smSrc = read('public/state-machine.js');
+    assert.ok(!smSrc.includes('需要断电重启机器'), '状态机 halfDead 文案不得断言「需要断电重启」');
     // ④ 死链退役锚：三层裸 gcode 死链 + sftpPut/ssh2 不复存在
     assert.ok(!routes.includes("router.post('/:id/print'"), 'POST /:id/print 端点应已退役（零活调用方）');
     assert.ok(!/\bstartPrintOnPrinter\s*\(/.test(managerSrc), "manager.startPrintOnPrinter 应已退役（函数与调用形态零残留；注释留痕提及函数名不计）");
@@ -474,7 +492,7 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(statusSrc.includes('已受理，机端尚未体现'), '202/reflected:false 中间态文案必须存在');
     assert.ok(statusSrc.includes('已钳位到'), 'clamped:true 必须渲染钳位标注');
     assert.ok(statusSrc.includes('视觉核对中'), 'P2-2 视觉核对中间态必须存在');
-    assert.ok(statusSrc.includes('疑似半死·建议断电重启'), '半死徽标必须存在');
+    assert.ok(statusSrc.includes('服务端反复断开（RST）'), '半死徽标必须存在（v194 改措辞：不再断言「建议断电重启」）');
     // ⑥ P2-2 语义锚：visualPending 分支不得撒花
     const qk = statusSrc.slice(statusSrc.indexOf('async function qkReceipt'));
     const pend = qk.slice(qk.indexOf('if (data.visualPending)'), qk.indexOf('} else {', qk.indexOf('if (data.visualPending)')));

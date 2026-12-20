@@ -1287,7 +1287,7 @@ function cardHtml(p) {
       <span class="badge ${p.brand === 'flashforge' ? 'brandB' : 'brandT'}">${p.brand === 'flashforge' ? '闪铸' : '拓竹'}</span>
       <span class="detail">${esc(p.model)} · ${esc(p.host)}</span>
       ${statusBadge(p)}
-      ${p.halfDead ? '<span class="staleTag" style="font-weight:600">💀 疑似半死·建议断电重启</span>' : ''}
+      ${p.halfDead ? '<span class="staleTag" style="font-weight:600">💀 服务端反复断开（RST）· 疑似半死</span>' : ''}
       ${p.autoDispatch ? '' : '<span class="detail">⚙️ 人工机型</span>'}
     </div>
     ${camSection(p)}
