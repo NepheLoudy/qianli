@@ -47,18 +47,46 @@ function installMatching(proto, helpers = {}) {
         // 有件则提醒清板。v146 发单触发只在「发单被挡那一刻」跑一次，闸是那之后挂上的
         // 单（如先审批后直打完成的序列）会错过触发——queue-sweep 每 60s 重试匹配，
         // 在这里补触发（按 recordId 去重防刷）正好覆盖所有「排队中+持闸挡路」的组合
-        const holdEntry = [...this.receiptHold.entries()]
-          .find(([hpid, hrid]) => {
-            const hst = printerManager.getApiStates().find((x) => String(x.id) === String(hpid));
-            // v174b（X1C 008 卡 20h 实案续）：FAILED 残留态持闸（人因取消后固件不回
-            // IDLE，canDispatchResidueFailed 温度证据空闲）也算「可收尾持闸」——
-            // 否则闸挂着但机器显示故障，holdEntry 不命中走缺料分支误报
-            // 「缺 PETG×#161616」（AMS 2 就是该色实锤）。与 matchPrinter candidates
-            // 的 ['空闲','已完成']||canDispatchResidueFailed 口径对齐。
-            return hst && (['空闲', '已完成'].includes(String(hst.status || ''))
-              || printerManager.canDispatchResidueFailed(hst))
-              && !String(hrid).startsWith('manual-');
-          });
+        // v194（H2D 003 卡单实案 12-20，缺陷①）：持闸候补必须**先认本任务的目标机**——
+        // 原实现全队 entries().find() 按遍历序取第一个「空闲/可收尾」持闸机，完全不看
+        // 任务指定：003 指定 H2D（H2D 挂 external 直打闸），遍历序里 A1mini（FAILED
+        // 残留态同样可收尾）先命中 → 视觉模块跑去验 A1mini 的板面、003 的单据轨迹
+        // 被写进「A1mini 板面初判为空」的假进度、H2D 那道闸反而没人验。
+        // 目标机两源：task.assignedPrinter 指定 / 本单自身恢复闸（sweepGivenUpDialogRecovery
+        // 的 _gateSet(pid, 'recover-<recordId>')）所在机。目标机没挂闸或不可收尾时
+        // 才退回全队搜索（v150 旧行为兜底：无指定单被任意持闸机挡，仍要有人去验板）。
+        const holdAcceptable = ([hpid, hrid]) => {
+          const hst = printerManager.getApiStates().find((x) => String(x.id) === String(hpid));
+          // v174b（X1C 008 卡 20h 实案续）：FAILED 残留态持闸（人因取消后固件不回
+          // IDLE，canDispatchResidueFailed 温度证据空闲）也算「可收尾持闸」——
+          // 否则闸挂着但机器显示故障，holdEntry 不命中走缺料分支误报
+          // 「缺 PETG×#161616」（AMS 2 就是该色实锤）。与 matchPrinter candidates
+          // 的 ['空闲','已完成']||canDispatchResidueFailed 口径对齐。
+          return hst && (['空闲', '已完成'].includes(String(hst.status || ''))
+            || printerManager.canDispatchResidueFailed(hst))
+            && !String(hrid).startsWith('manual-');
+        };
+        // 目标机解析：按机名（assignedPrinter）或按闸 rid=本单 recordId（恢复闸）定位
+        let holdEntry = null;
+        const targetEntry = (() => {
+          if (task.assignedPrinter) {
+            const tp = printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter);
+            if (tp) {
+              for (const [hpid, hrid] of this.receiptHold.entries()) {
+                if (String(hpid) === String(tp.id)) return [hpid, hrid];
+              }
+            }
+          }
+          for (const [hpid, hrid] of this.receiptHold.entries()) {
+            if (task.recordId && String(hrid) === String(task.recordId)) return [hpid, hrid];
+          }
+          return null;
+        })();
+        if (targetEntry && holdAcceptable(targetEntry)) {
+          holdEntry = targetEntry;
+        } else {
+          holdEntry = [...this.receiptHold.entries()].find(holdAcceptable);
+        }
         if (holdEntry) {
           this._acceptanceOnDispatch(holdEntry[0], task.recordId).catch((err) =>
             console.error('[视觉验收] 持闸候补触发失败:', err.message));

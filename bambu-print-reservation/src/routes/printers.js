@@ -608,12 +608,238 @@ router.post('/:id/print-sdcard', requireUser('admin'), async (req, res) => {
 // 直连流——统一走本服务代理，任何 31.x 设备都能看。登录可见（不放匿名面）。
 // （WS upgrade 的 H.264 中继 handleCameraUpgrade 留守 index.js——upgrade 不走 express 路由）
 
-// 闪铸 MJPEG 代理：打印机 8080 multipart 流原样管道转发（每客户端独立上游，
-// 客户端断开即销毁上游连接；上游失败 502——基础款 5M 无摄像头属预期）。
-// 2026-10-16 A5P 真机实证：**5M Pro 的摄像头流需显式开启**（streamCtrl_cmd open）——
-// 开流前 8080 端口 TCP 通但 HTTP 零响应（此前「画面不可用」的根因）；进入本端点先开流，
-// 最后一个观看者断开后关流（streamCtrl_cmd close，省摄像头常开）
-const mjpegViewers = new Map(); // printerId → 观看计数
+// 闪铸 MJPEG 代理（v194 共享上游 fan-out）：闪铸固件 8080 摄像头流**只允许一个 TCP 客户端**
+//（第二个连接被 RST，ffmpeg 报 End of file）。旧实现每客户端一条上游——观看台与录像
+//（经本代理）尚可各占各的时机，但 2026-12-19 A5P 004 取件闸挂 9.8h 暴露第三类消费方：
+// 视觉验收拍照（cameraSnapshots 直连 8080）被录像占位 RST，摘闸刚需被饿死。
+// v194 改为 **per-printer 一条上游 + 多下游订阅者扇出**，全部消费方共享固件唯一名额：
+//   · 背压：逐订阅者 throttled 标志，write 返回 false 即只丢该订阅者的帧——**绝不 pause
+//     上游**（慢下游不得拖快下游，更不得拖录像的 -framerate F 自校准节拍，见 visualRecorder
+//     头注；对齐 WS 中继 bufferedAmount 丢帧口径与拓竹分支的 drain 口径）；
+//   · 保活：订阅者清零不立即关流——保活窗口内相机保持开（录像每 10 分钟一段、段间 ~5s
+//     间隙会让旧「观看计数」瞬时归零误关流，拍照恰在间隙连入就没帧，12-19 事故族根因）；
+//     窗口过后才关（省摄像头常开）；
+//   · 重连：上游断开 → 结束全部订阅者（未发头 502 / 已发头 end，与旧口径一致，不挂死）→
+//     指数退避自动重连、连上即清零、超次数上限即整会话放弃（v192 教训：紧循环重轰对
+//     失联链路是持续加害；放弃后下一个订阅者重新冷启）；
+//   · 开流解耦：相机开流（streamCtrl_cmd open/close，2026-10-16 实证 5M Pro 需显式开流）
+//     与上游 TCP 分离——会话冷启开流一次 + 800ms 缓冲窗，窗口内重复订阅不重复开关。
+const MJPEG_KEEPALIVE_MS = Number(process.env.MJPEG_KEEPALIVE_MS || 90 * 1000); // 保活窗口：≥录像段间隙与验收拍照节拍之和，env 可调
+const MJPEG_WARMUP_MS = Number(process.env.MJPEG_WARMUP_MS || 800); // 冷启开流后的缓冲窗（沿 2026-10-16 实证口径）
+const MJPEG_IDLE_TIMEOUT_MS = Number(process.env.MJPEG_IDLE_TIMEOUT_MS || 30 * 1000); // 上游空闲超时：30s 无帧=相机死流，按断开自愈
+const MJPEG_RECONNECT_BASE_MS = Number(process.env.MJPEG_RECONNECT_BASE_MS || 2 * 1000); // 重连退避起步
+const MJPEG_RECONNECT_MAX_MS = Number(process.env.MJPEG_RECONNECT_MAX_MS || 60 * 1000); // 重连退避封顶
+const MJPEG_RECONNECT_MAX_ATTEMPTS = Number(process.env.MJPEG_RECONNECT_MAX_ATTEMPTS || 5); // 重连次数上限（2+4+8+16+32s≈1min，覆盖相机重启量级的恢复窗）
+const MJPEG_FALLBACK_CT = 'multipart/x-mixed-replace; boundary=frame'; // 上游缺 Content-Type 时的兜底（旧口径）
+const mjpegHubs = new Map(); // printerId → 共享会话（v194）
+
+/**
+ * 单台闪铸的 MJPEG 共享会话（纯状态机——建连/开关流经参数注入，纯逻辑单测不碰网络）。
+ * 生命周期：首个订阅者触发 open()（开流→缓冲→建上游）→ 订阅者清零起保活倒计时（窗口内
+ * 新订阅者即挂即收）→ 到点整会话拆除；上游断开全员结束 + 退避重连，超次拆除。dead 置位后
+ * 一切动作静默（拆除竞态防重入）。
+ */
+function createMjpegHub(opts) {
+  const {
+    pid, name, connect, startStream, stopStream,
+    keepAliveMs = MJPEG_KEEPALIVE_MS, warmupMs = MJPEG_WARMUP_MS,
+    reconnectBaseMs = MJPEG_RECONNECT_BASE_MS, reconnectMaxMs = MJPEG_RECONNECT_MAX_MS,
+    reconnectMaxAttempts = MJPEG_RECONNECT_MAX_ATTEMPTS,
+  } = opts;
+  const tag = `[画面] ${name}`;
+  const hub = {
+    pid, name, subscribers: new Set(), upstream: null, contentType: null,
+    keepAliveTimer: null, reconnectTimer: null, reconnectAttempt: 0,
+    opened: false, dead: false,
+  };
+
+  const clearReconnectTimer = () => {
+    if (hub.reconnectTimer) { clearTimeout(hub.reconnectTimer); hub.reconnectTimer = null; }
+  };
+  const cancelKeepalive = () => {
+    if (hub.keepAliveTimer) { clearTimeout(hub.keepAliveTimer); hub.keepAliveTimer = null; }
+  };
+  /** 订阅者清零 → 起保活倒计时（已有表在走则不动——续表语义由订阅方先 cancelKeepalive） */
+  const maybeStartKeepalive = () => {
+    if (hub.dead || hub.subscribers.size > 0 || hub.keepAliveTimer) return;
+    hub.keepAliveTimer = setTimeout(() => teardown('保活窗口已过，无订阅者'), keepAliveMs);
+    if (hub.keepAliveTimer.unref) hub.keepAliveTimer.unref(); // 服务停机不被空会话吊住
+  };
+
+  /** 结束单个订阅者：未发头 502（错误文案沿旧口径）/ 已发头 end——上游断了不能挂死 */
+  const endSubscriber = (sub, err) => {
+    if (sub.ended) return;
+    sub.ended = true;
+    hub.subscribers.delete(sub);
+    try {
+      if (sub.started) sub.res.end();
+      else sub.res.status(502).json({ error: `画面拉流失败（${name}）: ${err && err.message ? err.message : '上游断开'}` });
+    } catch { /* 客户端已断——写响应失败无需处理 */ }
+    maybeStartKeepalive();
+  };
+
+  /** 整会话拆除：摘注册表、关流、毁上游、结束残余订阅者（保活到期/重连放弃两路共用） */
+  const teardown = (reason) => {
+    if (hub.dead) return;
+    hub.dead = true;
+    cancelKeepalive();
+    clearReconnectTimer();
+    mjpegHubs.delete(pid); // 工厂与会话同文件——直接摘表（不在表里时 delete 幂等）
+    for (const sub of [...hub.subscribers]) endSubscriber(sub, new Error(reason));
+    const conn = hub.upstream;
+    hub.upstream = null;
+    if (conn) { try { conn.handle.destroy(); } catch { /* 已毁 */ } }
+    if (stopStream) stopStream().catch(() => { /* 关流失败不影响下次冷启 */ });
+    console.log(`${tag} 会话关闭：${reason}`);
+  };
+
+  /** 指数退避重连：min(base×2^(n-1), max)；超上限整会话放弃，等下一个订阅者重新冷启 */
+  const scheduleReconnect = (err) => {
+    if (hub.dead) return;
+    hub.reconnectAttempt += 1;
+    if (hub.reconnectAttempt > reconnectMaxAttempts) {
+      teardown(`上游断开重连 ${reconnectMaxAttempts} 次未恢复（${err && err.message}）`);
+      return;
+    }
+    const delay = Math.min(reconnectBaseMs * 2 ** (hub.reconnectAttempt - 1), reconnectMaxMs);
+    console.warn(`${tag} 上游断开（${err && err.message}）——${Math.round(delay / 1000)}s 后重连（第 ${hub.reconnectAttempt}/${reconnectMaxAttempts} 次）`);
+    hub.reconnectTimer = setTimeout(connectNow, delay);
+    if (hub.reconnectTimer.unref) hub.reconnectTimer.unref();
+  };
+
+  const handleUpstreamDrop = (err) => {
+    for (const sub of [...hub.subscribers]) endSubscriber(sub, err); // 全员结束，不挂死
+    scheduleReconnect(err); // 会话保活期内自愈重连（0 订阅者时为下一位订阅者预热）
+  };
+
+  /** 建上游：conn.alive 幂等闸防「响应 error + end」双报文重复触发；同步抛错同路径收口 */
+  function connectNow() {
+    if (hub.dead) return;
+    clearReconnectTimer();
+    const conn = { alive: true, handle: null };
+    hub.upstream = conn;
+    const onDrop = (err) => {
+      if (!conn.alive) return;
+      conn.alive = false;
+      if (hub.upstream !== conn) return; // teardown 已摘走/新连接已顶上——此报文作废
+      hub.upstream = null;
+      handleUpstreamDrop(err);
+    };
+    try {
+      conn.handle = connect({
+        onOpen: (ct) => {
+          if (!conn.alive || hub.upstream !== conn) return;
+          if (ct) hub.contentType = ct; // 缓存给后挂订阅者补头
+          hub.reconnectAttempt = 0; // 连上即清零——下次断开从头退避
+        },
+        onData: (chunk) => {
+          if (!conn.alive || hub.upstream !== conn) return;
+          fanOut(chunk);
+        },
+        onDrop,
+      });
+    } catch (err) {
+      // 建连同步抛错（URL 非法等）：open() 是 fire-and-forget，不走这条收口就是
+      // unhandledRejection 崩进程（v62 同类教训）
+      conn.alive = false;
+      hub.upstream = null;
+      handleUpstreamDrop(err);
+    }
+  }
+
+  /** 帧扇出：逐订阅者写；拥塞者只丢自己的帧——绝不 pause 上游（见块头注背压口径） */
+  function fanOut(chunk) {
+    for (const sub of hub.subscribers) {
+      if (sub.ended || sub.throttled) continue;
+      sub.start();
+      let ok = true;
+      try { ok = sub.res.write(chunk); } catch { endSubscriber(sub, new Error('下游写入失败')); continue; }
+      if (ok === false) sub.throttled = true; // 等 drain 恢复，期间该订阅者丢帧
+    }
+  }
+
+  /** 订阅：首个数据块到达即补头发帧（后挂者从当前帧起收——MJPEG 由 ffmpeg SOI 标记重同步） */
+  hub.subscribe = (res) => {
+    if (hub.dead) return false;
+    const sub = { res, started: false, throttled: false, ended: false };
+    sub.start = () => {
+      if (sub.started || sub.ended) return;
+      sub.started = true;
+      try {
+        res.setHeader('Content-Type', hub.contentType || MJPEG_FALLBACK_CT);
+        res.setHeader('Cache-Control', 'no-cache');
+      } catch { /* 头已发出——按已发头口径继续走 */ }
+    };
+    res.on('drain', () => { sub.throttled = false; }); // 拥塞恢复
+    res.on('close', () => { // 客户端断开/响应收尾——末位摘除起保活
+      if (sub.ended) return;
+      sub.ended = true;
+      hub.subscribers.delete(sub);
+      maybeStartKeepalive();
+    });
+    hub.subscribers.add(sub);
+    cancelKeepalive(); // 有人回来看——保活倒计时取消
+    return true;
+  };
+
+  /** 会话冷启（首个订阅者触发，fire-and-forget，内部自捕获）：开流指令→缓冲窗→建上游。
+   *  开流失败 fail-open 继续直连试（基础款 5M 无摄像头属预期，沿旧口径）；重连路径不走
+   *  warmup（会话保活期内相机 believed 已开）。 */
+  hub.open = async () => {
+    if (hub.dead || hub.opened) return;
+    hub.opened = true;
+    try {
+      if (startStream) await startStream();
+    } catch (err) {
+      console.warn(`${tag} 开流指令失败（继续尝试上游直连）:`, err.message);
+    }
+    await new Promise((r) => setTimeout(r, warmupMs));
+    if (hub.dead) return; // 缓冲窗里会话被拆（末位订阅者秒断+保活过期竞态）——不再建连
+    connectNow();
+  };
+
+  return hub;
+}
+
+/** 生产建连器：http.request 直连 8080 multipart 流（空闲超时→毁连接按断开处理——相机死流自愈出口） */
+function httpUpstreamConnect(cameraUrl, idleTimeoutMs, h) {
+  const req = http.request(cameraUrl, { timeout: idleTimeoutMs }, (up) => {
+    h.onOpen(up.headers['content-type'] || null);
+    up.on('data', h.onData);
+    up.on('error', h.onDrop); // 毁连接后 end/err 双报文由 hub 侧幂等闸收口
+    up.on('end', () => h.onDrop(new Error('上游流结束')));
+  });
+  req.on('timeout', () => req.destroy(new Error('上游空闲超时')));
+  req.on('error', h.onDrop);
+  req.end();
+  return { destroy: () => req.destroy() };
+}
+
+/** 路由侧入口：取/建会话并订阅（建会话是同步段——并发请求不会各建一份互相顶名额） */
+function subscribeMjpeg(p, res) {
+  if (!p.cameraUrl) {
+    // 客户端不在场（离线/半死）时 cameraUrl 为 null——直连必败，别进会话白挨 5 轮退避
+    return res.status(502).json({ error: `画面拉流失败（${p.name}）: 无摄像头上游地址（打印机客户端不在线）` });
+  }
+  let hub = mjpegHubs.get(p.id);
+  if (!hub) {
+    const client = printerManager.getClient(p.id);
+    hub = createMjpegHub({
+      pid: p.id,
+      name: p.name,
+      connect: (h) => httpUpstreamConnect(p.cameraUrl, MJPEG_IDLE_TIMEOUT_MS, h),
+      startStream: client && typeof client.startCameraStream === 'function' ? () => client.startCameraStream() : null,
+      stopStream: client && typeof client.stopCameraStream === 'function' ? () => client.stopCameraStream() : null,
+    });
+    mjpegHubs.set(p.id, hub);
+    hub.open().catch(() => { /* open 内部已自捕获——兜底防未处理拒绝 */ });
+  }
+  if (!hub.subscribe(res)) {
+    // 极小竞态：会话恰在同步段内被拆（如重连放弃）——按无上游应答，客户端重试即冷启
+    return res.status(502).json({ error: '画面会话不可用，请重试' });
+  }
+}
+
 router.get('/:id/camera/mjpeg', requireUser(), async (req, res) => {
   // 审查修复（v62）：整段兜底——本 handler 是全仓唯一没有顶层 catch 的 async 路由，
   // tls.connect 配置异常等同步抛错会成 unhandledRejection 直接崩进程（同 WS upgrade 的教训）
@@ -623,28 +849,10 @@ router.get('/:id/camera/mjpeg', requireUser(), async (req, res) => {
   if (!p) return res.status(404).json({ error: '打印机不存在' });
   if (p.camera !== 'mjpeg') return res.status(400).json({ error: `该机型画面通道为「${p.camera || '无'}」，不走 MJPEG` });
   if (p.brand === 'flashforge') {
-    const client = printerManager.getClient(pid);
-    if (client && typeof client.startCameraStream === 'function') {
-      try {
-        await client.startCameraStream(); // 已在流时重复开流无副作用
-        await new Promise((r) => setTimeout(r, 800)); // 相机起流出帧的缓冲窗口
-      } catch (err) {
-        console.warn(`[画面] ${p.name} 开流指令失败（继续尝试上游直连）:`, err.message);
-      }
-    }
-    mjpegViewers.set(pid, (mjpegViewers.get(pid) || 0) + 1);
-    const releaseStream = () => {
-      const n = (mjpegViewers.get(pid) || 1) - 1;
-      if (n <= 0) {
-        mjpegViewers.delete(pid);
-        if (client && typeof client.stopCameraStream === 'function') {
-          client.stopCameraStream().catch(() => { /* 关流失败不影响观看体验（相机侧自行超时） */ });
-        }
-      } else {
-        mjpegViewers.set(pid, n);
-      }
-    };
-    res.on('close', releaseStream);
+    // v194：闪铸走共享会话 fan-out（见上方 createMjpegHub）——观看台/录像/视觉验收拍照
+    // 共用同一条上游，不再每客户端一条互抢固件唯一的 8080 名额；订阅即返回，帧由会话推送
+    subscribeMjpeg(p, res);
+    return;
   }
   if (p.brand !== 'flashforge') {
     // 拓竹 P1/A1 摄像头（2026-10-17 A1 mini 实机新增）：6000 TLS+认证包 JPEG 帧流 →
@@ -680,19 +888,9 @@ router.get('/:id/camera/mjpeg', requireUser(), async (req, res) => {
     req.on('close', () => { try { camStream.close(); } catch { /* 已关 */ } });
     return;
   }
-  const upstream = http.request(p.cameraUrl, { timeout: 30000 }, (up) => {
-    res.setHeader('Content-Type', up.headers['content-type'] || 'multipart/x-mixed-replace; boundary=frame');
-    res.setHeader('Cache-Control', 'no-cache');
-    up.pipe(res);
-    up.on('error', () => res.end());
-  });
-  upstream.on('timeout', () => upstream.destroy(new Error('上游空闲超时')));
-  upstream.on('error', (err) => {
-    if (!res.headersSent) res.status(502).json({ error: `画面拉流失败（${p.name}）: ${err.message}` });
-    else res.end();
-  });
-  req.on('close', () => upstream.destroy());
-  upstream.end();
+  // （原「每客户端一条上游」的 http.request 直管道随 v194 共享会话退役——闪铸是唯一
+  //  会流到此处的分支，已提前 return 走 subscribeMjpeg；拓竹帧流走上方分支，其余机型
+  //  早经 400/404 拦截）
   } catch (err) {
     console.error(`[画面] mjpeg 通道异常:`, err.message);
     if (!res.headersSent) res.status(502).json({ error: `画面通道异常: ${err.message}` });
@@ -905,3 +1103,7 @@ router.get('/:id/visual-inspect', requireUser('admin'), async (req, res) => {
   })();
 
 module.exports = router;
+
+// 纯逻辑单测锚（test/mjpeg-fanout-test.js）：fan-out 会话状态机不连打印机——建连/开关流
+// 经 createMjpegHub 参数注入，生产实现见上方 httpUpstreamConnect / subscribeMjpeg
+module.exports._test = { createMjpegHub, mjpegHubs, MJPEG_KEEPALIVE_MS };

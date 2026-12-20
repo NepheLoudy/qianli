@@ -21,7 +21,7 @@ const printerManager = require('../../printer/manager');
 const reservationService = require('../reservation');
 const reservationStore = require('../reservationStore');
 const plaza = require('../plaza');
-const { buildLocalTask, isLocalTask, isMirrorTask, brandForFileWithMeta, isEngineeringTask } = require('./pure');
+const { buildLocalTask, isLocalTask, isMirrorTask, brandForFileWithMeta, isEngineeringTask, locateLocalCopy } = require('./pure');
 const { isUnslicedFileName } = require('../../utils/fileTypes');
 
 function installAcceptance(proto, helpers = {}) {
@@ -121,6 +121,27 @@ function installAcceptance(proto, helpers = {}) {
             if (re.verdict) { verdict = re.verdict; }
             // v158b P1-3：复审成功时判定与帧必须同源——低位首拍帧绝不入库做基准
             if (re.snapPath) verdictSnapPath = re.snapPath;
+            // v194（缺陷②，同 _acceptanceOnDispatch 口径）：抬 Z 后板面仍不可见
+            // （lifted 且无可见帧返回）= 相机视角里没有热床——「看不见」绝不能当
+            // 「有件」误报给刚点确认的人（那会让他白跑一趟机器），转 reviewer 人工
+            // 裁决，闸保持（fail-closed，不无证据放行）
+            if (re.lifted && !re.snapPath) {
+              const skipKeyC = 'VISUAL_ACCEPT_SKIP_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+              pending.note = `板面不可见：${printerName} 相机视角看不到热床（抬 Z 后板面仍不在画面）——无法自动判定，已转人工裁决。该机长期如此建议设 ${skipKeyC}=1 排除自动验收`;
+              pending.occupied = false;
+              console.warn(`[分发] 确认时板面不可见（抬 Z 无效）：${recordId} @ ${printerName}——转人工裁决（不误报有件）`);
+              this.visualPending.set(recordId, pending);
+              this.persistState();
+              return {
+                held: true,
+                printerId,
+                visualPending: true,
+                baseSnap: pending.baseSnap,
+                confirmSnap: pending.confirmSnap,
+                diffPct: null,
+                queueResumed: false,
+              };
+            }
           }
           let pixelFallback = false; // v171a：像素 fallback 来源标记（判定链抛错/灰区回退——不进基准候选）
           if (!verdict || verdict.empty === null) {
@@ -361,6 +382,16 @@ function installAcceptance(proto, helpers = {}) {
           // v137：低位板 Z 抬升复审
           const re = await this._recheckWithLift(printerName, pid, 'release');
           if (re.verdict) verdict = re.verdict;
+          // v194（缺陷②，同 _acceptanceOnDispatch 口径）：抬 Z 后板面仍不可见 =
+          // 相机视角里没有热床——「看不见」不当「有件」误报，交人工裁决（fail-closed）
+          if (re.lifted && !re.snapPath) {
+            const skipKeyE = 'VISUAL_ACCEPT_SKIP_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            console.warn(`[分发] external 闸板面不可见（抬 Z 无效）：${printerName}——转人工（不误报有件）`);
+            return {
+              held: true, printerId: pid, recordId: rid, judged: false,
+              error: `板面不可见：${printerName} 相机视角看不到热床（抬 Z 后板面仍不在画面）——无法自动判定，请人工现场确认板面后走运维清闸；长期如此可设 ${skipKeyE}=1 排除该机自动验收`,
+            };
+          }
         }
       }
     } catch (err) {
@@ -439,6 +470,32 @@ function installAcceptance(proto, helpers = {}) {
     try {
       const fleetState = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
       const printerName = fleetState.name || `printer=${pid}`;
+      // v194（缺陷②配套，H2D 003 卡单实案）：per-printer 自动验收排除开关
+      // VISUAL_ACCEPT_SKIP_<机名>=1（机名大写剔非字母数字，同 VISUAL_INTRINSIC_ROWS_
+      // 命名口径）——相机视角看不到热床的机型（H2D 舱内全景相机实锤）自动验收永远
+      // 出不了可信判定，每轮白抬 Z 轴 320mm 还往单据刷假进度。排除后本入口直接跳过
+      // （闸保持等人工：确认取件/审批台裁决/运维清闸），语义上就是人话动作
+      // 「把该机从自动验收范围排除」——确认链（acknowledgeReceipt）不走本开关，仍
+      // 由人工点确认触发各自的 fail-closed 链兜底。
+      const acceptSkipKey = 'VISUAL_ACCEPT_SKIP_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (Number(process.env[acceptSkipKey] || 0) === 1) {
+        try {
+          if (reservationStore.get(recordId)) {
+            const recS = reservationStore.get(recordId);
+            const lastNoteS = Array.isArray(recS.history) && recS.history.length ? String(recS.history[recS.history.length - 1].note || '') : '';
+            if (!lastNoteS.includes('排除自动验收')) {
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `⏸ ${printerName} 已配置 VISUAL_ACCEPT_SKIP（相机看不到热床的机型被排除自动验收）——闸保持，取件后请人工确认取件或由管理员清闸放行`), 'accept-skip');
+            }
+          }
+        } catch { /* external/镜像单跳过轨迹 */ }
+        console.warn(`[视觉验收] ${printerName} 配置了 VISUAL_ACCEPT_SKIP——自动验收跳过（闸保持等人工）`);
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = Date.now() + 60 * 60 * 1000; // 跳过也节流：queue-sweep 每分钟重入只留一条日志
+        st.running = false;
+        this._externalWatchState.set(pid, st);
+        return;
+      }
       const workStates = ['打印中', '准备中', '切片中', '暂停'];
       if (workStates.includes(String(fleetState.status || ''))) {
         // v170m（007 实案死锁修复）：lastAcceptFor 写入先于本状态门——发单时机器在打，
@@ -539,6 +596,15 @@ function installAcceptance(proto, helpers = {}) {
       }
       const ve = require('../visualEvidence');
       let verdict = null;
+      // v194（缺陷②，H2D 003 卡单实案）：「板面根本不可见且抬 Z 无效」标记。
+      // 判据=_recheckWithLift 返回契约里 lifted=true 且 snapPath=null——梯度抬 Z
+      // 至多 2 步共 80mm、每步带灯重拍重判 lowBed，**没有任何一帧板面 ROI 达标**才落
+      // 这个返回形状（lifted>0 证明确实动了 Z 轴、snapPath=null 证明每帧都 lowBed）。
+      // 闪铸/A1mini 的 lowBed 是「板降到低位暂时看不到」（抬 Z/回中能救回视野）；
+      // H2D 这类是相机装位问题（热床根本不在画面里，抬 Z 后画面不变）——两者用
+      // 「抬 Z 后板面有没有出现过」一分为二，不新增判据、只消费既有返回事实。
+      let bedUnseen = false;
+      let unseenLiftMm = 0;
       // v170：软复审判定优先（同复查链——放宽窗明确结论随帧透出，全窗重跑会洗掉）；
       // 采纳时跳过 lowBed 抬 Z 复审（软复审本就是无 Z 通道的替代出口）
       if (snap.softVerdict && snap.softVerdict.empty != null) {
@@ -549,13 +615,57 @@ function installAcceptance(proto, helpers = {}) {
         if (verdict && verdict.lowBed) {
           const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, false);
           if (re.verdict) verdict = re.verdict;
+          if (re.lifted && !re.snapPath) { bedUnseen = true; unseenLiftMm = re.liftedMm || 0; }
         }
         const noBase = !ve.hasBaseline(printerName);
-        if (verdict && verdict.empty === false && noBase) {
+        if (!bedUnseen && verdict && verdict.empty === false && noBase) {
           // 无基准判「有件」不可信（几何对内壁画像误报）——梯度抬 Z 复审后再下结论
           const re = await this._recheckWithLift(printerName, pid, 'accept', verdict, true);
           if (re.verdict) verdict = re.verdict;
+          if (re.lifted && !re.snapPath) { bedUnseen = true; unseenLiftMm = re.liftedMm || 0; }
         }
+      }
+      // v194（缺陷②）落点：板面不可见 ≠ 板面有件。此态下「有件/灰区」全是对看不见的
+      // 画面下的结论，不可采信——绝不能把「看不见」误报成「板面有件」（会让单据挂
+      // 「等视觉确认板空后自动放行」的假承诺无限卡死：视觉永远确认不了板空）。
+      // 出路=保守但不卡死别人：闸保持（板面状态未知，绝不无证据放行——安全优先，
+      // 不许当空板自动摘闸），升级话术说真话+给人话动作；重验节流拉到 60min
+      // （每轮验收 320mm Z 轴空转是纯磨损）；队列侧 findAnyMatch 照常放行其它任务
+      // 到其它机——只有指定本机的单在等闸，且它的单据轨迹如实说清为什么。
+      if (bedUnseen) {
+        st.grayStreak = 0;
+        st.occupiedStreakAt = null; // 不是「有件滞留」周期——是系统判定能力缺失，别走 4h 滞留升级话术
+        st.lastAcceptFor = null; // 允许重验（相机被调整/板位自然变化后可自愈）
+        st.acceptRetryBlockUntil = Date.now() + Number(process.env.VISUAL_UNSEEN_RETRY_MS || 60 * 60 * 1000);
+        const UNSEEN_DM_MS = Number(process.env.VISUAL_UNSEEN_DM_MS || 12 * 60 * 60 * 1000);
+        if (!st.lastUnseenDmAt || Date.now() - st.lastUnseenDmAt > UNSEEN_DM_MS) {
+          st.lastUnseenDmAt = Date.now();
+          const skipKey = 'VISUAL_ACCEPT_SKIP_' + String(printerName || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const why = `${printerName} 相机视角看不到热床（已抬 Z ${unseenLiftMm || 80}mm 板面仍不在画面里）——自动视觉判定对该机不可用，这不是板上有件的结论`;
+          const act = `请人工到现场确认板面：板已空可由管理员清闸放行（排队单随即自动开打）；板上确实有件请取走后再清闸。如该机长期如此（相机装位问题），设环境变量 ${skipKey}=1 把它排除出自动验收（由人工确认取件兜底）`;
+          try {
+            if (recordId && reservationStore.get(recordId)) {
+              const recU = reservationStore.get(recordId);
+              const lastNoteU = Array.isArray(recU.history) && recU.history.length ? String(recU.history[recU.history.length - 1].note || '') : '';
+              if (!lastNoteU.includes('板面不可见')) {
+                storeSafe(() => reservationStore.appendHistory(recordId,
+                  `👁 板面不可见：${why}——闸保持（不会自动放行），${act}`, { type: 'visual-round', data: { verdict: 'bed-unseen' } }), 'visual-unseen');
+              }
+            }
+          } catch { /* external/镜像单跳过轨迹 */ }
+          try {
+            const authStore = require('../authStore');
+            const reviewerIds = (authStore.listUsers() || [])
+              .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+              .map((u) => u.feishuOpenId);
+            for (const rid of reviewerIds.slice(0, 3)) {
+              notifyUserDm(rid, `⚠️ 视觉板面不可见：${printerName} 的取件闸单 ${recordId || '-'} 悬着——${why}。${act}。`, 'visual-unseen');
+            }
+          } catch { /* reviewer 列表不可用不阻塞 */ }
+          plaza.append({ event: '板面不可见', title: `${printerName} 相机看不到热床（抬 Z 无效）——自动验收不可用，已转人工（闸保持不放行，请人工确认板面后放行）` });
+        }
+        console.warn(`[视觉验收] ${printerName} 板面不可见（抬 Z ${unseenLiftMm || 80}mm 后板面仍不在画面）——判定不采信、不误报有件，闸保持转人工（重验节流 60min）`);
+        return;
       }
       if (!verdict) {
         console.warn('[视觉验收] 判定失败——闸保持');
@@ -1055,6 +1165,41 @@ function installAcceptance(proto, helpers = {}) {
     return task;
   };
 
+  /**
+   * 恢复链源文件自检（v194 放弃池恢复批，R20261219-008 躺单实证）：
+   * local 源任务的 filePath 缺失 / 指向的文件不存在（历史单缺键、保留期清理后路径
+   * 悬挂、运维误删）时，按单据 fileSize+扩展名+文件头三重校验在 UPLOAD_DIR 定位
+   * **唯一**副本——命中修复 task.filePath 并落单据轨迹；未命中/歧义抛人话错误
+   * （而不是让恢复跑到分发深处炸裸 ENOENT）。
+   * ⚠ 只在 manualDispatch（人工恢复/直发）调用：自动入队链（approveReservation）的
+   * 文件是提交口刚落盘的，readdir 扫描纯属浪费；自动重试链的前置闸在 dispatcher.js
+   * （「任务缺少本地文件路径」），不属本域——历史缺路径单的出口就是这里+重新提交。
+   * approval/mirror 遗留源不走本地定位：其 recordId 不在预约库，没有 fileSize 凭证，
+   * 只比文件名尺寸就是瞎猜（硬纪律：无内容凭证不定位）。
+   */
+  proto._ensureTaskLocalSourceFile = function (task) {
+    if (!isLocalTask(task)) return;
+    const declared = String(task.filePath || '');
+    if (declared && fs.existsSync(declared)) return; // 文件在——无事可做（绝大多数单）
+    const rec = reservationStore.get(task.recordId);
+    const located = locateLocalCopy({
+      fileName: task.fileName,
+      fileSize: rec ? rec.fileSize : undefined,
+      uploadDir: reservationStore.UPLOAD_DIR,
+    });
+    if (!located.ok) {
+      throw new Error(
+        `「${task.fileName || task.recordId}」的本地源文件不可用（${declared ? `原路径文件已不存在：${declared}` : '任务未记录文件路径'}），` +
+        `按「单据字节数+扩展名+文件头」内容级校验定位本地副本失败：${located.message}——` +
+        `请申请人取消该单后重新提交，或人工核对源文件后运维台恢复`
+      );
+    }
+    console.log(`[分发] ${task.recordId} 源文件定位修复：${declared || '(无路径)'} → ${located.path}（尺寸+扩展名+文件头三重校验唯一命中，v194）`);
+    task.filePath = located.path;
+    storeSafe(() => reservationStore.appendHistory(task.recordId,
+      `源文件路径修复：${declared ? `原路径（${declared}）文件不存在` : '单据未记录文件路径'}，按单据尺寸（${rec ? rec.fileSize : '?'} 字节）+扩展名+文件头校验定位本地副本 ${located.path}`), 'source-relocate');
+  };
+
   /** 人工强制指定分发（/print-dispatch） */
   proto.manualDispatch = async function (recordId, printerName) {
     const printer = printerManager.getAllPrinterStates().find(
@@ -1155,6 +1300,10 @@ function installAcceptance(proto, helpers = {}) {
         message: `已指定 ${printer.name}（${printer.model}，需人工上传文件启动打印）：请用厂商工具将「${task.fileName}」发送到该打印机`,
       };
     }
+
+    // v194 源文件自检：恢复/直发在本机自动开打的，文件必须真实可读——人工上传分支
+    // （上方 manualOnly）不依赖本地文件已提前 return，此处兜「缺路径/文件丢失」的历史单
+    this._ensureTaskLocalSourceFile(task);
 
     // 防覆盖在打任务：人工分发不走 matching 串行段，直接 dispatch 会顶掉 printing 映射，
     // 原任务永远无法写「已完成/失败」；分发中（下载/上传 await 链）同样不可指定（2026-09-13 竞态修复）。

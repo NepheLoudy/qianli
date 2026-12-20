@@ -6,7 +6,10 @@
  * 六机三协议取帧分流（全部走既有画面通道，见 memory/bambu-camera-channels）：
  *   rtsp（H2D/X1C）  = ffmpeg 抽帧 rtsps://bblp:<code>@<host>:322/streaming/live/1（bin/ffmpeg.exe）
  *   jpeg-stream（P1/A1）= 临时开 TLS 6000 认证包流收第一帧即关（openCameraJpegStream 复用）
- *   mjpeg（闪铸）    = startCameraStream 开流后 ffmpeg -i http://<host>:8080/<mjpeg url> 抽帧
+ *   mjpeg（闪铸）    = ffmpeg 经**本地代理**抽帧（v194）：-headers X-API-Token -i
+ *                      http://127.0.0.1:<port>/api/printers/<id>/camera/mjpeg——固件 8080 只容
+ *                      一个客户端，直连会被录像占位 RST（12-19 A5P 004 闸挂 9.8h）；代理侧
+ *                      共享上游 fan-out 后拍照/录像共用同一名额
  *
  * 存档：PRINTER_SNAPSHOTS_DIR（默认 bambu-data/snapshots）/<printer>/<tag>-<ts>.jpg
  * 快照是证据不是装饰：取件纠纷时按 recordId 可回放全程影像。
@@ -14,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const config = require('../config');
 
 const SNAPSHOT_DIR = process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots';
 const FFMPEG = process.env.FFMPEG_PATH || path.join(__dirname, '..', '..', 'bin', 'ffmpeg.exe');
@@ -45,13 +49,12 @@ async function snapshot(printer, tag, client) {
       }
       await jpegFirstFrame(client, file);
     } else if (kind === 'mjpeg') {
-      // 闪铸：8080 MJPEG——startCameraStream 开流后 ffmpeg 直连 cameraUrl 抽一帧
-      if (client && typeof client.startCameraStream === 'function') {
-        try { await client.startCameraStream(); await new Promise((r) => setTimeout(r, 800)); } catch { /* 开流失败仍试直连 */ }
-      }
-      const url = (client && typeof client.getCameraUrl === 'function' && client.getCameraUrl())
-        || `http://${printer.host}:8080/?action=stream`;
-      await ffmpegFrame([url], file, false);
+      // 闪铸（v194）：改走本地代理端点——固件 8080 只容一个客户端，直连会被录像占位 RST
+      //（12-19 A5P 004 闸挂 9.8h 根因）；代理侧共享上游 fan-out 后拍照/录像共用同一名额。
+      // 原拍照侧「自开流+800ms 缓冲」已删：会话冷启（开流+缓冲窗）由代理层统一负责，
+      // 拍照侧保留只会 800ms×2 延迟叠加（会话热时纯属浪费——重复开流无副作用但白等）。
+      const { url, headers } = flashforgeSnapInput(printer);
+      await ffmpegFrame([url], file, false, headers);
     } else {
       throw new Error(`未知画面通道: ${kind || '无'}`);
     }
@@ -64,12 +67,35 @@ async function snapshot(printer, tag, client) {
   }
 }
 
-/** ffmpeg 抽一帧（20s 超时；流协议差异全在参数数组里） */
-function ffmpegFrame(inputArgs, outFile, rtspTransport = true) {
+/** 闪铸拍照输入构造（v194，纯函数单测锁定）：本地代理 URL + 鉴权头。
+ *  fail-closed：缺 id / 缺 API_TOKEN 直接抛错——不 spawn ffmpeg 白等 20s 黑帧超时
+ * （对齐录像侧 visualRecorder buildFfmpegArgs 的 fail-closed 口径） */
+function flashforgeSnapInput(printer) {
+  if (printer.id == null) throw new Error('闪铸拍照缺 printer.id（代理 URL 拼装需要——请检查调用链透传）');
+  const token = process.env.API_TOKEN || '';
+  if (!token) throw new Error('本服务未配置 API_TOKEN（MJPEG 代理鉴权）');
+  return {
+    url: `http://127.0.0.1:${config.port}/api/printers/${printer.id}/camera/mjpeg`,
+    headers: `X-API-Token: ${token}\r\n`, // ffmpeg 的 HTTP 头是 -headers + CRLF 行（不是 curl 的 -H）
+  };
+}
+
+/** ffmpeg 参数构造（纯函数，单测锁定）：-headers 是输入选项必须排在 -i 前（v194 闪铸
+ *  拍照经本地代理须带 X-API-Token 鉴权头；先例 visualRecorder.js -headers 用法） */
+function buildFrameArgs(inputArgs, outFile, rtspTransport, httpHeaders) {
+  const args = [
+    ...(httpHeaders ? ['-headers', httpHeaders] : []),
+    ...inputArgs.flatMap((u) => ['-i', u]),
+    '-y', '-loglevel', 'error', '-frames:v', '1', '-q:v', '3', outFile,
+  ];
+  return (rtspTransport ? ['-rtsp_transport', 'tcp'] : []).concat(args);
+}
+
+/** ffmpeg 抽一帧（20s 超时；流协议差异全在参数数组里；httpHeaders 走 -headers 输入选项） */
+function ffmpegFrame(inputArgs, outFile, rtspTransport = true, httpHeaders = '') {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(FFMPEG)) return reject(new Error(`ffmpeg 不存在: ${FFMPEG}`));
-    const args = [...inputArgs.flatMap((u) => ['-i', u]), '-y', '-loglevel', 'error', '-frames:v', '1', '-q:v', '3', outFile];
-    const proc = spawn(FFMPEG, (rtspTransport ? ['-rtsp_transport', 'tcp'] : []).concat(args), { windowsHide: true });
+    const proc = spawn(FFMPEG, buildFrameArgs(inputArgs, outFile, rtspTransport, httpHeaders), { windowsHide: true });
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
     // v178 P0 修复：原 'kull' 笔误（Node 抛 ERR_UNKNOWN_SIGNAL 被空 catch 吞）——ffmpeg 从未被杀，
@@ -119,4 +145,4 @@ function readSnapshot(file) {
   try { return fs.readFileSync(safe); } catch { return null; }
 }
 
-module.exports = { snapshot, readSnapshot, SNAPSHOT_DIR, FFMPEG };
+module.exports = { snapshot, readSnapshot, SNAPSHOT_DIR, FFMPEG, _test: { flashforgeSnapInput, buildFrameArgs } };

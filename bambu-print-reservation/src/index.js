@@ -350,6 +350,10 @@ function startServer() {
   // 退出冲刷全是死代码，且被「真机未接入 + 桩测试直调方法」双重掩盖。这里接回。
   require('./services/dispatcher').start();
 
+  // v194 缺陷③：机队「关联正常但不可达」巡检（默认关闭——FLEET_REACHABILITY_SWEEP=1
+  // 才启用；只探测+生成 4A 踢站点命令块，不自动踢、不 SSH 路由器）
+  require('./services/fleetReachability').startFleetReachabilitySweep();
+
   // 晚间静默：启动时若有积压通知，按当前时点调度补发（过点立即、未过点等到窗口结束整点）
   require('./utils/quietHours').initQuietHoursFlush();
 

@@ -506,6 +506,116 @@ check('manager.js 无错误相对路径 require(./dispatcher)（v59/v114 静默�
 
 // v114 活体验证已拆至 test/manager-display-status-test.js（ops-test 内 async case 的 getApiStates 覆写窗口会时序交错）
 
+// ---------- v194 放弃池恢复：源文件内容级校验定位（R20261219-008 躺单批） ----------
+// 背景：上传目录的文件由 multer 在提交时刻落盘（shared.js upload），但历史单可能缺
+// filePath 键 / 路径悬挂（保留期清理/误删）——放弃池恢复（manualDispatch）拿不到文件
+// 会炸裸 ENOENT。v194 按「尺寸+扩展名+文件头」三重校验定位唯一副本，命中修复路径，
+// 未命中/歧义给人话错误，绝不静默用错文件。
+
+check('v194 fileMagicOk:按扩展名校验文件头（step/3mf/stl 双形态/gx fail-closed）', () => {
+  const { fileMagicOk } = require('../src/services/dispatch/pure');
+  assert.ok(fileMagicOk(Buffer.from('ISO-10303-21;\nHEADER;'), 'part.step', 20), 'STEP 明文标准头');
+  assert.ok(!fileMagicOk(Buffer.alloc(93252, 0xab), 'part.step', 93252), '随机字节冒充 STEP 必须拒');
+  assert.ok(fileMagicOk(Buffer.from('PK\x03\x04'), 'model.3mf', 4), '3mf=ZIP 局部头 PK\\x03\\x04');
+  assert.ok(fileMagicOk(Buffer.from('solid ascii stl'), 'm.stl', 14), 'ASCII STL 头');
+  const bin = Buffer.alloc(84); bin.writeUInt32LE(2, 80); // 二进制 STL：84 + 2面×50 = 184
+  assert.ok(fileMagicOk(bin, 'm.stl', 184), '二进制 STL 长度自洽（84+面数×50）');
+  assert.ok(!fileMagicOk(bin, 'm.stl', 185), '长度不自洽的二进制 STL 必须拒');
+  assert.ok(fileMagicOk(Buffer.from('; comment\nM104 S200\nG28\n'), 'part.gcode', 26), 'gcode 文本头放行');
+  assert.ok(!fileMagicOk(Buffer.from('PK\x03\x04'), 'x.gx', 4), 'gx 无 magic 判据 fail-closed（无把握不定位）');
+});
+
+check('v194 locateLocalCopy:同尺寸干扰骗不过,唯一命中才放行,歧义明确拒绝', () => {
+  const { locateLocalCopy } = require('../src/services/dispatch/pure');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'locate-v194-'));
+  // 正确副本（008 实证同款：multer 落盘名 + ISO-10303-21 头 + 单据 fileSize 同尺寸）
+  const good = Buffer.alloc(93252, 0x20);
+  good.write('ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(v194);', 0, 'latin1');
+  fs.writeFileSync(path.join(dir, '1797670788558-885880.step'), good);
+  // 干扰一：同尺寸同扩展名、内容不同（随机字节）——文件头校验应毙掉
+  fs.writeFileSync(path.join(dir, '1999999999999-111111.step'), Buffer.alloc(93252, 0xab));
+  const hit = locateLocalCopy({ fileName: '零部件5-n.step', fileSize: 93252, uploadDir: dir });
+  assert.ok(hit.ok, '应唯一命中');
+  assert.equal(path.basename(hit.path), '1797670788558-885880.step', '选中正确副本——不被同尺寸干扰骗过');
+  // 干扰二：同尺寸同扩展名且也是合法 STEP（内容不同）→ 两个合法候选必须拒绝而非瞎猜
+  const twin = Buffer.alloc(93252, 0x41);
+  twin.write('ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(twin);', 0, 'latin1');
+  fs.writeFileSync(path.join(dir, '1888888888888-222222.step'), twin);
+  const amb = locateLocalCopy({ fileName: '零部件5-n.step', fileSize: 93252, uploadDir: dir });
+  assert.ok(!amb.ok && amb.reason === 'ambiguous', '命中不唯一必须拒绝');
+  assert.ok(amb.message.includes('请人工核对'), '歧义错误给出核对指引');
+  fs.unlinkSync(path.join(dir, '1888888888888-222222.step'));
+  fs.unlinkSync(path.join(dir, '1797670788558-885880.step'));
+  const none = locateLocalCopy({ fileName: '零部件5-n.step', fileSize: 93252, uploadDir: dir });
+  assert.ok(!none.ok && none.reason === 'not-found', '无候选=明确 not-found');
+  assert.ok(none.message.includes('93252'), '人话错误带尺寸上下文');
+  const bad = locateLocalCopy({ fileName: 'x.step', fileSize: undefined, uploadDir: dir });
+  assert.ok(!bad.ok && bad.reason === 'bad-input', '缺 fileSize 凭证不定位（无内容凭证=瞎猜）');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+check('v194 恢复链源文件自检:悬挂单按内容校验修复+轨迹留痕,定位不到给人话错误', () => {
+  const { installAcceptance } = require('../src/services/dispatch/acceptance');
+  // 假 proto 挂真方法（installAcceptance 纯挂载零副作用；storeSafe 语义照抄 dispatcher.js）
+  const proto = {};
+  installAcceptance(proto, {
+    storeSafe: (fn) => { try { fn(); } catch (e) { console.error('[test-storeSafe]', e.message); } },
+    notifyUserDm: () => {}, isUnslicedFile: () => false, PICKUP_CODE_TTL_MS: 60,
+  });
+  // UPLOAD_DIR（ops-test env 已隔离；env 只声明路径不建目录，先建再放副本）+ 唯一合法副本 + 同尺寸随机干扰
+  fs.mkdirSync(store.UPLOAD_DIR, { recursive: true });
+  const good = Buffer.alloc(2048, 0x20); good.write('ISO-10303-21;\nHEADER;restore;', 0, 'latin1');
+  fs.writeFileSync(path.join(store.UPLOAD_DIR, '1700000000000-123456.step'), good);
+  fs.writeFileSync(path.join(store.UPLOAD_DIR, '1700000000000-654321.step'), Buffer.alloc(2048, 0xcd));
+  // ① filePath 悬挂（文件不存在）→ 内容校验定位唯一副本，修复路径+单据轨迹留痕
+  const rec = submitFile('悬挂单.step', { filePath: path.join(__testTmp, 'ghost-does-not-exist.step'), fileSize: 2048 });
+  const task = { recordId: rec.id, applicationNo: rec.id, fileSource: 'local', fileName: '悬挂单.step', filePath: path.join(__testTmp, 'ghost-does-not-exist.step') };
+  proto._ensureTaskLocalSourceFile(task); // 定位唯一命中 → 不抛
+  assert.equal(path.basename(task.filePath), '1700000000000-123456.step', '修复为内容校验唯一命中的副本');
+  assert.ok(JSON.stringify(store.get(rec.id).history).includes('源文件路径修复'), '单据轨迹留痕（可审计）');
+  // ② 定位不到（目录里没有该尺寸合法候选）→ 人话错误，不是裸 fetch failed/ENOENT
+  const rec2 = submitFile('无副本单.step', { filePath: path.join(__testTmp, 'also-gone.step'), fileSize: 4096 });
+  const task2 = { recordId: rec2.id, applicationNo: rec2.id, fileSource: 'local', fileName: '无副本单.step', filePath: path.join(__testTmp, 'also-gone.step') };
+  let threw = null;
+  try { proto._ensureTaskLocalSourceFile(task2); } catch (err) { threw = err; }
+  assert.ok(threw, '定位不到必须抛错');
+  assert.ok(!/fetch failed|ENOENT/.test(threw.message), '不得是裸 fetch failed/ENOENT');
+  assert.ok(threw.message.includes('重新提交'), '错误给人话出路（重新提交）');
+  assert.ok(threw.message.includes('4096'), '错误带单据尺寸上下文');
+  // ③ 文件健在 → no-op（路径不动——绝大多数单走这条，行为零变化）
+  const alivePath = path.join(store.UPLOAD_DIR, '1700000000000-123456.step');
+  const task3 = { recordId: rec.id, applicationNo: rec.id, fileSource: 'local', fileName: '悬挂单.step', filePath: alivePath };
+  proto._ensureTaskLocalSourceFile(task3);
+  assert.equal(task3.filePath, alivePath, '文件健在时不改路径（no-op）');
+  // ④ approval/mirror 遗留源不定位（recordId 不在预约库，无 fileSize 凭证）
+  const task4 = { recordId: 'FAKE-INSTANCE-CODE', applicationNo: 'FAKE', fileSource: 'approval', fileName: '旧审批单.3mf', filePath: '' };
+  proto._ensureTaskLocalSourceFile(task4); // 不抛不定位
+  assert.equal(task4.filePath, '', '遗留源不做本地定位（无内容凭证不瞎猜）');
+  fs.rmSync(path.join(store.UPLOAD_DIR, '1700000000000-123456.step'), { force: true });
+  fs.rmSync(path.join(store.UPLOAD_DIR, '1700000000000-654321.step'), { force: true });
+});
+
+check('v194 记账守卫:提交口必落 filePath（create 缺 filePath 拒绝,防脱节回归）', () => {
+  let threw = null;
+  try {
+    store.create({ applicant: '守卫测试', fileName: 'x.step', filePath: '', fileSize: 1, materialType: 'PLA', color: '黑色', selection: {}, processParams: {}, appliedRules: [] });
+  } catch (err) { threw = err; }
+  assert.ok(threw, '缺 filePath 必须拒绝');
+  assert.ok(threw.message.includes('文件未落盘'), '错误口径=文件未落盘（落盘与记账不脱节）');
+  const ok = submitFile('守卫正常单.step');
+  assert.ok(ok.filePath && ok.filePath.length > 0, '正常提交 filePath 已记账（create 白名单落键）');
+});
+
+// v194 静态锚：恢复接线/纯函数不得在后续重构中静默丢失（manualDispatch 自检必须存在）
+check('v194 静态锚:manualDispatch 接线源文件自检,pure 导出定位函数', () => {
+  const acc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'acceptance.js'), 'utf8');
+  assert.ok(acc.includes('this._ensureTaskLocalSourceFile(task)'), 'manualDispatch 必须在自动开打前调用源文件自检（缺接线=恢复兜底失效）');
+  const pureSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'pure.js'), 'utf8');
+  assert.ok(pureSrc.includes('function locateLocalCopy('), 'pure 必须提供 locateLocalCopy（单一真源不外抄）');
+  assert.ok(pureSrc.includes('function fileMagicOk('), 'pure 必须提供 fileMagicOk');
+  assert.ok(pureSrc.includes('err.message = `本地源文件读取失败'), 'loadTaskFile 的 local 分支错误必须人话化（不能退回裸 ENOENT）');
+});
+
 // ---------- 收尾 ----------
 Promise.all(pending).then(() => {
   // v185：测试文件全在 mkdtemp 专属目录，收尾整目录清掉（不再扫系统 tmp 根删旧前缀残留）

@@ -8,6 +8,7 @@
  * require 本模块解构，导出名不变、调用点零改动，re-export 保号。
  */
 const fs = require('fs');
+const path = require('path');
 const { downloadFile, downloadApprovalAttachment } = require('../../feishu/client');
 const config = require('../../config');
 
@@ -463,15 +464,161 @@ function buildAmsMapping(task, printer, fileMeta) {
 // 任务文件读取（按来源谓词路由；feishu/client 无真机连接，可安全落在本层）
 // ============================================================
 
-/** 按任务来源取切片/模型文件 buffer */
+/** fetch 系错误的人话展开（v194）：undici 把真因藏在 err.cause——只透传 message 会
+ *  留下光秃秃的 "fetch failed"，运维既不知道是 DNS/断网/超时也不知道下一步干嘛 */
+function describeFetchError(err) {
+  const cause = err && err.cause && (err.cause.code || err.cause.message)
+    ? `（底层原因：${err.cause.code || err.cause.message}）`
+    : '';
+  return `${String((err && err.message) || '未知错误')}${cause}`;
+}
+
+/** 按任务来源取切片/模型文件 buffer。
+ *  v194 错误人话化：裸 "fetch failed" / "ENOENT: no such file..." 直接进重试链与群播卡，
+ *  人工看不出因果——统一包一层中文说明（原 message 保留在括号内）。改写用的是
+ *  **同对象改 message 后重抛**而非 new Error：err.rejection / err.noRetry / err.storageOffline
+ *  等结构化标记是分发链终局判据（拒收直落取消/noRetry 跳重试/存储熔断），new Error 会全丢。 */
 async function loadTaskFile(task) {
   if (isApprovalTask(task)) {
-    return downloadApprovalAttachment(task.fileToken, task.fileName);
+    try {
+      return await downloadApprovalAttachment(task.fileToken, task.fileName);
+    } catch (err) {
+      // 审批附件是一次性时效凭证（飞书侧过期即 4xx/fetch 失败），历史放弃单重试必撞——
+      // 说清「附件过期」而非笼统 fetch failed，人工才知道出路是本地副本定位或重新提交
+      err.message = `飞书审批附件下载失败（${describeFetchError(err)}）——审批附件有时效，过期后无法重新下载；本地有副本的放弃池单可由运维台恢复时自动定位`;
+      throw err;
+    }
   }
   if (isLocalTask(task)) {
-    return fs.promises.readFile(task.filePath);
+    try {
+      return await fs.promises.readFile(task.filePath);
+    } catch (err) {
+      err.message = `本地源文件读取失败（${task.filePath ? `路径 ${task.filePath}` : '任务未记录文件路径'}：${err.code || err.message}）`;
+      throw err;
+    }
   }
-  return downloadFile(task.fileToken);
+  try {
+    return await downloadFile(task.fileToken);
+  } catch (err) {
+    err.message = `飞书云文件下载失败（${describeFetchError(err)}）`;
+    throw err;
+  }
+}
+
+// ============================================================
+// v194 本地源文件内容级校验定位（放弃池恢复兜底）
+//
+// 背景（R20261219-008 放弃池躺单）：上传目录的文件是 multer 落盘原件，但历史单据
+// 可能缺 filePath 键 / filePath 指向的文件被清理或误删——放弃池恢复（manualDispatch）
+// 与自动重试拿不到文件就炸裸 ENOENT。此组函数按「尺寸+扩展名+文件头」三重校验
+// 在 UPLOAD_DIR 里为这类单定位唯一可信副本。
+// 硬纪律：定位失败/命中不唯一一律明确报错——**绝不静默用错文件**（打错文件=废件）。
+// ============================================================
+
+/** 头部字节可打印率（文本类格式的宽松判据）：gcode/obj 是纯文本，头部混入大量
+ *  二进制乱码的同尺寸撞车文件在此被排除 */
+function _printableRatio(buf) {
+  let n = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const c = buf[i];
+    if (c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) n++;
+  }
+  return buf.length ? n / buf.length : 0;
+}
+
+/**
+ * 文件头 magic 校验（内容级校验核心，v194）：候选文件的头部字节是否符合其扩展名
+ * 声称的格式。判据与提交口白名单（shared.js MODEL_EXT_RE）对齐——不认识的扩展名
+ * 一律 false（fail-closed：无把握不定位，绝不拿「只比尺寸」的弱判据放行）。
+ * @param {Buffer} headBuf  文件头部字节（调用方预读，至少 84 字节做 STL 二进制自洽判定）
+ * @param {string} fileName 单据文件名（取扩展名）
+ * @param {number} totalSize 文件总字节数（二进制 STL 长度自洽：84 + 面数×50 === 总长）
+ */
+function fileMagicOk(headBuf, fileName, totalSize) {
+  const buf = Buffer.isBuffer(headBuf) ? headBuf : null;
+  if (!buf || buf.length === 0) return false;
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  if (ext === '.step' || ext === '.stp') {
+    // STEP 是明文标准：ISO-10303-21; 头（008 实证 .step 副本即此头）——随机字节
+    // /异格式同尺寸撞车在此露馅
+    return /^ISO-10303-21\s*;/.test(buf.toString('latin1').slice(0, 32).trimStart());
+  }
+  if (ext === '.stl') {
+    if (buf.toString('latin1').slice(0, 5).toLowerCase() === 'solid') return true; // ASCII STL
+    // 二进制 STL 自洽：80 头 + 4 字节面数 + 面数×50 === 总长（尺寸与声明互相印证）
+    if (buf.length >= 84 && Number.isFinite(totalSize)) {
+      const faces = buf.readUInt32LE(80);
+      return 84 + faces * 50 === totalSize;
+    }
+    return false;
+  }
+  if (ext === '.3mf') {
+    // 3mf = ZIP 容器，PK\x03\x04 局部文件头
+    return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  }
+  if (ext === '.obj') {
+    return _printableRatio(buf.slice(0, 128)) >= 0.95;
+  }
+  if (ext === '.gcode' || ext === '.g') {
+    return _printableRatio(buf.slice(0, 256)) >= 0.95;
+  }
+  // .gx（FlashPrint 私有二进制封装）无仓库内实证的 magic 判据——不臆造判头规则，
+  // fail-closed 拒绝参与定位（定位不到会给人话错误，人工核对），防「只比尺寸」放行
+  return false;
+}
+
+/**
+ * 内容级校验定位本地副本（v194）：在 uploadDir 里为缺路径/文件丢失的单找**唯一**可信源文件。
+ * 三重判据（全部满足才算候选）：①字节数与单据 fileSize 精确一致 ②扩展名一致
+ * ③文件头 magic 合法。命中必须唯一——0 个或多个都是明确失败并给人话原因。
+ * @param {{fileName:string, fileSize:number, uploadDir:string}} opts
+ * @returns {{ok:boolean, path?:string, reason?:string, message:string, candidates:string[]}}
+ */
+function locateLocalCopy({ fileName, fileSize, uploadDir }) {
+  const size = Number(fileSize);
+  if (!fileName || !Number.isFinite(size) || size < 0) {
+    return { ok: false, reason: 'bad-input', message: '单据缺 fileName/fileSize 凭证，无法安全定位本地副本', candidates: [] };
+  }
+  let names;
+  try {
+    names = fs.readdirSync(uploadDir);
+  } catch {
+    return { ok: false, reason: 'dir-missing', message: `上传目录不可读（${uploadDir}）`, candidates: [] };
+  }
+  const ext = path.extname(fileName).toLowerCase();
+  const candidates = [];
+  for (const name of names) {
+    const p = path.join(uploadDir, name);
+    let st;
+    try { st = fs.statSync(p); } catch { continue; } // 竞态消失的文件跳过
+    if (!st.isFile()) continue;
+    if (st.size !== size) continue; // 判据①：尺寸精确（同尺寸是必要条件，不唯一不充分）
+    if (path.extname(name).toLowerCase() !== ext) continue; // 判据②：扩展名一致
+    // 判据③：文件头 magic（防同尺寸异内容/随机字节撞车——008 恢复批的硬纪律）
+    let head = Buffer.alloc(0);
+    try {
+      const fd = fs.openSync(p, 'r');
+      try {
+        head = Buffer.alloc(Math.min(512, st.size));
+        fs.readSync(fd, head, 0, head.length, 0);
+      } finally { fs.closeSync(fd); }
+    } catch { continue; }
+    if (!fileMagicOk(head, fileName, st.size)) continue;
+    candidates.push(p);
+  }
+  if (candidates.length === 1) {
+    return { ok: true, path: candidates[0], message: '唯一命中（尺寸+扩展名+文件头三重校验通过）', candidates };
+  }
+  if (candidates.length === 0) {
+    return {
+      ok: false, reason: 'not-found', candidates,
+      message: `上传目录中没有与「${fileName}」（${size} 字节）尺寸一致且文件头校验通过的候选文件`,
+    };
+  }
+  return {
+    ok: false, reason: 'ambiguous', candidates,
+    message: `上传目录中有 ${candidates.length} 个与「${fileName}」（${size} 字节）同尺寸同格式的候选（${candidates.map((c) => path.basename(c)).join('、')}），无法确定哪个是本单源文件——请人工核对`,
+  };
 }
 
 module.exports = {
@@ -503,4 +650,6 @@ module.exports = {
   autoMapEntry,
   buildAmsMapping,
   loadTaskFile,
+  fileMagicOk, // v194：文件头 magic 校验（内容级定位判据③，单测覆盖）
+  locateLocalCopy, // v194：内容级校验定位本地副本（放弃池恢复兜底）
 };
