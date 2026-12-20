@@ -1081,6 +1081,12 @@ router.get('/:id/bed-profile', requireUser('admin'), async (req, res) => {
       profile: profile ? profile.bed : null,
       savedAt: profile ? profile.savedAt : null,
       source: profile ? profile.source : null,
+      // v201 窗口通道逐机阈值（无 calib = 该机窗口通道未启用 → 判定与 v199 一致）
+      calib: profile && profile.calib ? profile.calib : null,
+      windowChannelEnabled: Boolean(profile && profile.calib
+        && (profile.calib.occDark || profile.calib.occEdge || profile.calib.occChroma)),
+      // 板位漂移闸状态（默认关——实测同机合法漂移 ≥ 事故漂移，见 bedProfile.js 头注）
+      bedGateEnabled: bp.gateEnabled(fleet.name),
       tolerance: tol,
       current,
       compare: cmp,
