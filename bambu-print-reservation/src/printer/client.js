@@ -182,7 +182,25 @@ class PrinterClient {
       if (reason === 'ERROR STATE') {
         throw new Error(`打印机内部错误状态（ERROR STATE）拒绝控制命令（${r.command || '?'}）——固件异常残留（打印可能还在继续），需要到打印机屏幕确认/清除错误后重试；如持续拒绝请重启打印机`);
       }
-      throw new Error(`打印机拒绝命令（${r.command || '?'}）: ${reason}`);
+      // v196（12-21 P1S 全机校准实案）：固件把**整段回包**塞进 reason 字段时，
+      // 形如 reason="error string"、command 也="error string"（固件未给真实原因）——
+      // 原实现把 command 当命令名拼进文案，输出「打印机拒绝命令（error string）: error string」
+      // 这种双重乱码，用户看不出是哪台机、哪个命令、该做什么。
+      // 修：①命令名取**我们自己要发的**命令（payload.print.command），不取回包里的；
+      //   ②固件没给可读原因时给出「固件未给原因」+ 可执行动作清单，而不是把乱码原样抛出。
+      const cmdName = String((payload && payload.print && payload.print.command) || r.command || '?');
+      const reasonIsGarbage = /^(error string|error|unknown|null|undefined)$/i.test(reason.trim())
+        || reason.trim() === String(r.command || '').trim();
+      if (reasonIsGarbage) {
+        throw new Error(
+          `打印机拒绝了「${cmdName}」指令，但固件未给出可读原因（回包 reason=${JSON.stringify(reason)}）——` +
+          '常见原因：①该指令的前置条件不满足（如全机校准需要 AMS 内有料、外挂料架不参与供料标定）' +
+          '②打印机内部状态异常（屏幕上可能有未确认的弹窗/错误）——建议：先在打印机屏幕上确认无弹窗与错误，' +
+          '再确认 AMS 内有料（外挂料架不满足全机校准的供料条件），然后重试；' +
+          '若只是想做自动调平，可用「校准 level」（不依赖 AMS 供料路径）'
+        );
+      }
+      throw new Error(`打印机拒绝命令（${cmdName}）: ${reason}`);
     }
     return resp;
   }

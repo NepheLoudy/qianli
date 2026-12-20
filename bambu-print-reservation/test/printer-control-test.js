@@ -127,6 +127,43 @@ checkAsync('校准/回原点/退料未连接报错', async () => {
   await assert.rejects(() => client.cleanPrintError(), /未连接/);
 });
 
+// v196（12-21 P1S 全机校准实案）：固件把整段回包塞进 reason 字段时形如
+// reason="error string"（且 command 也是同一串乱码）——原实现把 command 当命令名拼进文案，
+// 输出「打印机拒绝命令（error string）: error string」双重乱码，用户看不出是哪台机/哪条
+// 指令/该做什么。修：命令名取**我们要发的**命令，固件没给可读原因时给人话 + 可执行动作。
+checkAsync('v196 固件乱码 reason 的人话化（命令名取自待发指令，非回包乱码）', async () => {
+  const c = new PrinterClient({ id: 99, name: 'T', model: 'P1S', host: '1.2.3.4', accessCode: 'x', serial: 'y' });
+  c.client = {
+    getMqttClient: () => ({
+      sendCommand: async () => ({ print: { result: 'FAIL', command: 'error string', reason: 'error string' } }),
+    }),
+  };
+  c.connected = true;
+  await assert.rejects(
+    () => c._sendChecked({ print: { sequence_id: 1, command: 'calibration', param: '' } }, 1),
+    (err) => {
+      assert.ok(/calibration/.test(err.message), '文案须点名我们发的命令（calibration）');
+      assert.ok(!/拒绝命令（error string）/.test(err.message), '不得把回包乱码当命令名');
+      assert.ok(/AMS/.test(err.message) && /level/.test(err.message),
+        '须给出可执行动作（AMS 有料 / 改用 level）');
+      return true;
+    }
+  );
+});
+
+check('v196 校准端点：full + AMS 空 → 提前 409 人话（不再白白发指令等固件乱码）', () => {
+  const fs2 = require('fs');
+  const path2 = require('path');
+  const src = fs2.readFileSync(path2.join(__dirname, '../src/routes/printers.js'), 'utf8');
+  const i = src.indexOf("router.post('/:id/calibrate'");
+  assert.ok(i >= 0, '校准端点必须在位');
+  const block = src.slice(i, i + 2600);
+  assert.ok(/amsEmpty/.test(block), '校准端点必须做 AMS 空前置校验');
+  assert.ok(/AMS 内有料/.test(block), '须说明全机校准需 AMS 有料');
+  assert.ok(/type=level/.test(block), '须给出替代方案（level 不需 AMS）');
+  assert.ok(/if \(amsEmpty\)/.test(block), 'AMS 非空时不得拦（放行让固件自己判）');
+});
+
 check('decodeNozzleTemp:打印中打包值与空闲普通值（2026-10-16 实测编码）', () => {
   const { decodeNozzleTemp } = require('../src/printer/client');
   assert.deepEqual(decodeNozzleTemp(14418139), { current: 219, target: 220 }, '打包值：低16=当前219、高16=目标220');

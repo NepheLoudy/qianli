@@ -474,8 +474,31 @@ router.post('/:id/calibrate', requireUser('admin'), async (req, res) => {
     if (type !== undefined && !['full', 'level', 'vib'].includes(type)) {
       return res.status(400).json({ error: '校准类型必须是 full/level/vib' });
     }
+    // v196（12-21 P1S 实案）：全机校准（full）被固件拒，回包只有乱码 reason="error string"
+    // ——实测 **AMS 槽全空时固件拒 full**（trays:{} existBits:"0"），而 level（自动调平）
+    // 与 full 无关因此能过（P1S 上 level HTTP 200 成功、机器进 RUNNING 执行校准）。
+    // 前置校验：full 且 AMS 无槽位时**提前**给人话错误（说明外挂料架不参与供料标定），
+    // 别发出去等固件回乱码。**只在 AMS 槽位为空时拦**，不猜别的固件条件。
+    const effType = type || 'full';
+    if (effType === 'full') {
+      try {
+        const st = printerManager.getPrinterState(id) || {};
+        const trays = (st.raw && st.raw.ams && st.raw.ams.trays) || {};
+        const amsEmpty = !Object.keys(trays).length;
+        if (amsEmpty) {
+          return res.status(409).json({
+            error: '全机校准需要 AMS 内有料（固件用 AMS 供料路径标定）——当前 AMS 槽位为空。'
+              + '请先把料装进 AMS 槽位再校准；只想做自动调平可改用 type=level。',
+            amsEmpty: true,
+            suggestion: 'type=level（自动调平，不需 AMS）',
+          });
+        }
+      } catch (err) {
+        // 取不到 AMS 信息不拦——放行让固件自己判（宁可试错也不要凭空拒绝）
+      }
+    }
     await printerManager.calibrationOnPrinter(id, type);
-    res.json({ success: true, type: type || 'full' });
+    res.json({ success: true, type: effType });
   } catch (err) {
     console.error('校准失败:', err);
     res.status(400).json({ error: err.message });
