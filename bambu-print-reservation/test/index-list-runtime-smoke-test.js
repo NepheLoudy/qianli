@@ -152,6 +152,34 @@ async function run(name, fn) {
     assert.strictEqual(stubs.createdEls.filter((el) => el._tag === 'dialog').length, 0, '无截断不弹层');
     assert.strictEqual(page.getExpandedHist().size, 1, '进展开态');
   });
+  await run('④ v193 静态锚：CSS 变量令牌不得漏进用户可见文案（v184 令牌归一的漏网）', async () => {
+    const pub = path.join(__dirname, '..', 'public');
+    // index.html 曾把「每 5 秒刷新」写成「每var(--t-micro) 刷新」——令牌名当文案渲染出去。
+    // 判据：**文本节点**里不得出现 var(--xxx)。内联 style 属性里的 var() 是正常 CSS，
+    // 必须排除（否则 approve.html 的 style="color:var(--accent)" 会误判）。
+    for (const f of fs.readdirSync(pub).filter((n) => n.endsWith('.html'))) {
+      const src = fs.readFileSync(path.join(pub, f), 'utf8');
+      const stripped = src
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/\sstyle\s*=\s*"[^"]*"/gi, '')   // 内联样式属性
+        .replace(/\sstyle\s*=\s*'[^']*'/gi, '');
+      const leaked = stripped.match(/[^<>"\n]{0,40}var\(--[a-z0-9-]+\)[^<>"\n]{0,20}/gi);
+      assert.ok(!leaked, `${f} 正文有 CSS 变量泄漏进文案：${leaked ? leaked.join(' | ') : ''}`);
+    }
+    // 反向锚：正常文案还在（别把提示整段删了）
+    const idx = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
+    assert.ok(idx.includes('每 5 秒刷新'), '打印机区刷新节拍文案必须存在（真实值 5s）');
+    assert.ok(idx.includes('每 15 秒自动刷新'), '预约记录区刷新节拍文案必须存在（真实值 15s）');
+  });
+  await run('④续 v193 喷头文案：单喷头机不渲染「喷头NaN」（id 缺失/非法 + 无左右语义）', async () => {
+    const fleet = fs.readFileSync(path.join(__dirname, '..', 'public', 'index-fleet.js'), 'utf8');
+    // 渲染门槛改为「确有左右语义」（side='left'/'right'），不是数组长度≥2
+    assert.ok(/hasSide/.test(fleet), '喷头渲染门槛必须按左右语义判定（单喷头机不进双喷头分支）');
+    // 文案回落不得再出现 '喷头' + (nz.id + 1) 的裸拼（NaN 来源）
+    assert.ok(!/'喷头' \+ \(nz\.id \+ 1\)/.test(fleet), '喷头文案不得直接拼 nz.id+1（id 缺失即 NaN）');
+    assert.ok(/Number\.isFinite\(rawId\)/.test(fleet), '喷头编号必须校验 id 合法性（非法则退回序号）');
+  });
   console.log(`\n${pass} 项通过，${failures} 项失败`);
   process.exit(failures ? 1 : 0);
 })();

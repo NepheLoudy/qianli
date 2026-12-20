@@ -325,14 +325,27 @@ function restoreSelMemory() {
 async function loadTaxonomy() {
   try {
     const res = await fetch('/api/print/taxonomy');
+    // v193（12-20 演示站实看抓到的诊断误导）：**404 与 500 的用户动作完全不同**——
+    // 404 = 路由不存在（部署缺文件/版本不匹配，重试无用，找管理员）；
+    // 5xx = 服务端异常（可能重试自愈）；网络错 = 连不上。
+    // 原实现一律抛「接口返回异常（HTTP N）」，把「HTTP 200」这种反直觉值（演示站静态
+    // 服务器把 404 兜底成 200）当成失败原因抛给用户，看不出该找谁。
+    if (!res.ok) {
+      const kind = res.status === 404
+        ? '接口不存在（HTTP 404）——部署缺文件或版本不匹配，重试无用，请联系管理员核对部署版本'
+        : (res.status >= 500
+          ? '服务端异常（HTTP ' + res.status + '）——可能是临时故障，可稍后刷新重试'
+          : '请求被拒（HTTP ' + res.status + '）');
+      throw new Error(kind);
+    }
     TAXONOMY = await res.json();
-    if (!res.ok || !TAXONOMY || !Array.isArray(TAXONOMY.groups)) {
-      throw new Error('接口返回异常（HTTP ' + res.status + '）');
+    if (!TAXONOMY || !Array.isArray(TAXONOMY.groups)) {
+      throw new Error('返回内容格式异常（缺 groups 字段）——请刷新重试；持续失败联系管理员查服务日志');
     }
   } catch (err) {
     // 静默异步失败=「工况区消失」这类事故的根源（v56 复查批教训）：失败必须可见
     const box = $('taxonomy');
-    box.innerHTML = '<div class="hint bad">⛔ 工况加载失败：' + esc(err.message) + '——请刷新重试；持续失败联系管理员查服务日志</div>';
+    box.innerHTML = '<div class="hint bad">⛔ 工况加载失败：' + esc(err.message) + '</div>';
     console.error('[taxonomy] 加载失败:', err);
     return;
   }

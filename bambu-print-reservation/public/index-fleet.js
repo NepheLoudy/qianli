@@ -44,8 +44,23 @@ async function loadPrinters() {
       return '';
     }).filter(Boolean).join('、') || '—';
     // 双喷头（H2D 等，2026-10-16）：左右喷嘴 + 料源（左=外挂料盘 / 右=AMS）
-    const nozzles = Array.isArray(p.nozzles) && p.nozzles.length >= 2
-      ? `<div class="detail">${p.nozzles.map(nz => `${nz.side === 'left' ? '左(外挂料盘)' : nz.side === 'right' ? '右(AMS)' : '喷头' + (nz.id + 1)}:${nz.temp != null ? nz.temp + '°' : '—'}${nz.active ? '(当前)' : ''}`).join(' · ')}</div>`
+    // v193（12-20 演示站实看抓到的渲染 bug）：单喷头机（X1C/P1S/A1）也会走到这里——
+    // ①文案回落分支「喷头+(nz.id+1)」在 id 缺失时渲染成「喷头NaN」（nz.id+1 = NaN+1 = NaN）；
+    // ②单喷头机本无「左右喷嘴」语义，渲染「喷头1/喷头2」是错的（X1C 只有 1 个喷嘴，
+    // 但 nozzles 数组长度 ≥2 时（旧逻辑的门槛）会误进双喷头分支）。
+    // 修：①门槛从「数组长度≥2」改成「**确有左右语义**」（有 side='left'/'right' 的项）；
+    // ②文案回落用「喷头」不带序号（无 id 就别编号），id 非法时退回序号 1-based 序号兜底。
+    const nzList = Array.isArray(p.nozzles) ? p.nozzles : [];
+    const hasSide = nzList.some((nz) => nz && (nz.side === 'left' || nz.side === 'right'));
+    const nzLabel = (nz, i) => {
+      if (nz.side === 'left') return '左(外挂料盘)';
+      if (nz.side === 'right') return '右(AMS)';
+      const rawId = Number(nz.id);
+      // id 缺失/非法 → 不编号（此前 '喷头'+(NaN+1) → 「喷头NaN」）
+      return Number.isFinite(rawId) ? '喷头' + (rawId + 1) : '喷头' + (i + 1);
+    };
+    const nozzles = hasSide
+      ? `<div class="detail">${nzList.map((nz, i) => `${nzLabel(nz, i)}:${nz.temp != null ? nz.temp + '°' : '—'}${nz.active ? '(当前)' : ''}`).join(' · ')}</div>`
       : '';
     const job = p.activeTask ? `<div class="detail">任务 <b>${esc(p.activeTask.applicationNo || '')}</b> ${esc(p.activeTask.fileName || '')}</div>` : p.currentJob ? `<div class="detail">文件 ${esc(p.currentJob)}</div>` : '';
     const prog = (p.status === '打印中' || p.status === '暂停') && p.progress
