@@ -312,7 +312,13 @@ async function loopTick(name) {
   if (printer.stateStale) {
     if (!st.stalePausedLogged) {
       st.stalePausedLogged = true;
-      log(`${name} 失联（stateStale）——录像暂停拉流（断路器），5 分钟后复查；MQTT 链路优先自愈`);
+      // v195（12-21 可观测性改进）：区分「从未收到过报文」（lastStateAt=0，服务刚起或
+      // 该机还没连上）与「收到过、现在过期了」（真失联/半死）——前者不是故障，只是还没
+      // 建立连接，措辞不能吓人。两者都停拉流（断路器语义不变），只是日志说清实情。
+      const neverSeen = !printer.lastStateAt;
+      log(neverSeen
+        ? `${name} 尚未收到状态报文（服务/链路刚起）——录像暂缓拉流，5 分钟后复查`
+        : `${name} 失联（状态报文过期 ${Math.round((Date.now() - printer.lastStateAt) / 1000)}s）——录像暂停拉流（断路器），5 分钟后复查；MQTT 链路优先自愈`);
     }
     scheduleLoop(name, STALE_RETRY_MS);
     return;
