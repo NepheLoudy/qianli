@@ -19,10 +19,13 @@ async function loadPrinters() {
   renderSpecialTraySelect(); // v124 机队刷新 → 特种槽选器随实况重渲染（保留当前选择）
   const box = $('printerList');
   if (!Array.isArray(printers) || !printers.length) { box.innerHTML = '<div class="empty">暂无登记的打印机（.env PRINTER_HOSTS）</div>'; return; }
-  const ST = { '空闲': 'var(--ok)', '打印中': '#d95f2b', '暂停': '#d9b32b', '已完成': 'var(--ok)', '等取件': 'var(--warn)', '故障': 'var(--bad)', '未连接': '#98a4b0', '准备中': 'var(--warn)', '切片中': 'var(--warn)' };
+  const ST = { '空闲': 'var(--ok)', '打印中': '#d95f2b', '暂停': '#d9b32b', '已完成': 'var(--ok)', '等取件': 'var(--warn)', '故障': 'var(--bad)', '未连接': '#98a4b0', '准备中': 'var(--warn)', '切片中': 'var(--warn)', '离线': '#98a4b0' };
   box.innerHTML = `<div class="printer-grid">` + printers.map(p => {
     // 失联标注（2026-10-08 展示优化）：报文过期（幽灵空闲）时明确警示，不再误信最后的空闲态
-    const staleIdle = p.stateStale && ['空闲', '已完成'].includes(p.status);
+    // v203（12-22 曼波「离线机器直接标记为离线」）：后端 getApiStates 已把失联机
+    // displayStatus 置「离线」（灰）——前端 staleIdle 老口径（只认空闲/已完成）
+    // 兜底失联映射，两路等价渲染灰卡。st=displayStatus 优先，故「离线」自然落位。
+    const staleIdle = p.stateStale && ['空闲', '已完成', '离线'].includes(p.displayStatus || p.status);
     // v114 显示态：等取件（打完挂闸，黄标）优先——与「空闲/已完成可接单」区分
     const st = staleIdle ? '失联' : (p.displayStatus || p.status);
     // v163 P1-3：持 external- 闸（机端直打件占用）的黄标机——「等取件」无单可指，

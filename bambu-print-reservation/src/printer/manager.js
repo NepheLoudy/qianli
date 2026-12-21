@@ -376,17 +376,26 @@ class PrinterManager {
       // displayStatus='等取件'（黄标）——与「空闲/已完成（可接单）」在 UI 上区分。
       // 状态机本体（p.status）不动：逻辑消费点（候选过滤 ['空闲','已完成']）语义正确。
       // receiptHold 惰性 require 防循环依赖（同下方 receiptHold 字段的既有模式）
-      const displayStatus = (() => {
-        try {
-          const hold = require('../services/dispatcher').receiptHold;
-          if ((p.status === '已完成' || p.status === '空闲') && hold && hold.has(p.id)) return '等取件';
-        } catch (err) {
-          // v163 轮1（D 线 P0）：静默吞→记日志——dispatcher require 异常会让「等取件」黄标
-          // 整条静默失效，历史「manager require 断链两代上线即死」事故同款形态
-          console.warn('[打印机管理] displayStatus 取闸失败（dispatcher require 异常）:', err.message);
-        }
-        return p.status;
-      })();
+      // v203（曼波 12-22「离线机器直接标记为离线」）：失联机 displayStatus 一律「离线」——
+      // 此前失联机 status 停留在最后一次报文态（「已完成」「空闲」都出现过），观察台
+      // 只有角落一个小「失联」tag，卡片主体颜色还是绿的，一眼看过去像台健康机器。
+      // P1S 12-22 实案：lastStateAt 10h 前 stateStale=true，状态仍显「已完成」。
+      // 注意顺序：离线判定在「等取件」之前——人要看到的首先是「这机器失联了」，
+      // 取件闸的语义（板上有件）在它回线前根本无从执行。
+      const stateStaleNow = client ? client.isStateStale() : true;
+      const displayStatus = stateStaleNow
+        ? '离线'
+        : (() => {
+          try {
+            const hold = require('../services/dispatcher').receiptHold;
+            if ((p.status === '已完成' || p.status === '空闲') && hold && hold.has(p.id)) return '等取件';
+          } catch (err) {
+            // v163 轮1（D 线 P0）：静默吞→记日志——dispatcher require 异常会让「等取件」黄标
+            // 整条静默失效，历史「manager require 断链两代上线即死」事故同款形态
+            console.warn('[打印机管理] displayStatus 取闸失败（dispatcher require 异常）:', err.message);
+          }
+          return p.status;
+        })();
       return {
         ...p,
         displayStatus,

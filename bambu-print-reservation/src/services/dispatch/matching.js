@@ -401,6 +401,17 @@ function installMatching(proto, helpers = {}) {
               require('../reservation').notifyApplicantDm(task.recordId,
                 `📡 你的打印单（${(task.fileName || '').slice(0, 30)}）滞留：指定打印机 ${task.assignedPrinter} 已失联${staleFailNote ? `（${staleFailNote}）` : ''}——需要现场查看/重启机器后自动继续，或联系管理员改派`);
             }
+            // v203（曼波 12-22「离线机器直接标记为离线」）：单据轨迹同步落「机器离线」条目——
+            // 此前失联只有 DM/群播，轨迹里最后一条还是「视觉模块工作中」，用户在列表页
+            // 看到的是系统在干活，实际是指定机 10 小时没报文了（P1S 12-22 实案）。
+            // 1h 节流与 DM 同键（_staleHintAt），每轮不刷屏。
+            try {
+              if (reservationStore.get(task.recordId)) {
+                storeSafe(() => reservationStore.appendHistory(task.recordId,
+                  `📡 指定打印机「${task.assignedPrinter}」离线（长时间无状态报文${staleFailNote ? `，最后状态：${staleFailNote}` : ''}）——本单暂停等待，机器恢复后自动继续；需急可联系管理员改派`,
+                  { type: 'printer-offline' }), 'printer-offline');
+              }
+            } catch { /* external/镜像单跳过 */ }
           }
         }
         return null;
