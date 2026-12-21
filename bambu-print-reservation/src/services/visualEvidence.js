@@ -545,6 +545,19 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
           lowBed = legacyLoc.lowBed ?? null;
           intrinsicBedPos = (legacyLoc.features && legacyLoc.features.bedPos) || null;
         } catch { lowBed = null; }
+        // v202（12-21 曼波「你确定吗」追问实锤）：板面不可见时本征**不得下「有件」结论**。
+        // H2D 实测：近 149 帧 97% 判有件，其中 53% 发生在 lowBed=true（板面根本不在画面），
+        // 本征行裁剪看到的是机舱风道格栅/AMS 高光 → 假「有件」→ 前置单无限挂「等板面
+        // 清空」。「有件」从「保守方向」（拦住=卡闸可容忍）变质成「恒定误报」时，
+        // 与其让人每单被卡，不如把「板面不可见」如实报告为板面不可见（走 bedUnseen/
+        // 升板复审链），不冒充「件在板上」。
+        // 判空方向不受影响（lowBed+判空本来就降级灰区）。
+        if (lowBed === true && intrinsic.empty === false) {
+          return {
+            ...intrinsic, empty: null, cautious: false, lowBed,
+            note: `板面不可见（ROI 占比过小）——本征「有件」结论不采信（视野里是机舱结构非板面），升板复审后再判（${intrinsic.note}${agedTip}）`,
+          };
+        }
         // v200 板位一致性闸（本征路径）：本征判定不看基准，但板位档案是「板在哪」的
         // 客观约束——板偏离档案（掉轨/翘起/重装）时本征看的可能根本不是板面那块区域
         // → 判空不可信 → 转灰区（绝不因构图不可比而放行）。
