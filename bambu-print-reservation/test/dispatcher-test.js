@@ -344,10 +344,15 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   assert.ok(sweepSeg.includes('this._acceptanceOnDispatch(pid, recordId)'), '恢复直触视觉验收');
   // v172f（曼波裁决 2026-12-09「不应该通知的是提交人吗不该通知我的」）：弹窗点名 DM 改发
   // 申请人——机器在提交人责任链上，reviewer 不被无关单打扰；RST 分支不再出现 reviewer DM
+  // v210 注：切片不能用下一个 `}`（v210 的 DM 模板串里有 `${...}` 插值会提前命中），
+  // 改取标记后 2000 字符窗口。
   const rstAt = disp.indexOf('task._rstDialogBlock = true');
-  const rstSeg = disp.slice(rstAt, disp.indexOf('}', rstAt) + 1);
+  const rstSeg = disp.slice(rstAt, rstAt + 2000);
   assert.ok(rstSeg.includes('notifyApplicantDm(task.recordId'), 'v172f：弹窗点名必须 DM 申请人');
   assert.ok(!rstSeg.includes('notifyReviewersDm('), 'v172f：弹窗点名不得再 DM reviewer');
+  // v210：DM 必须按机型分流——A5P 系教点「确认」，非 5M 系（C5P）说完成态自愈、不说点屏幕
+  assert.ok(rstSeg.includes('ffDialogBlockPrinter(printer)'), 'v210：DM 分流判机型在位');
+  assert.ok(rstSeg.includes('机器自己会空闲下来'), 'v210：C5P 分支=完成态自愈措辞');
 });
 
 check('v170s 静态锚：rstDialog 判定必须前置到 givenUp.set 之前（008 实案 TDZ 炸弹——v170q 把 const rstDialog 放 DM 后，先用后声明 ReferenceError 炸掉标记+点名+plaza，任务进放弃池永远无标记轮询不认）', () => {

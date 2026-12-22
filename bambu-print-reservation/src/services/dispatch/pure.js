@@ -109,6 +109,12 @@ function brandForFile(fileName) {
  *     busy 形态（带 [等弹窗] 标记）**全闪铸机型一律成立**——C5P 实测在案，
  *     未知闪铸机型按「busy 形态 = 等弹窗」保守成立（多等一次人点屏幕，代价远小于
  *     单白跑一趟 + 假失败播报）。
+ *
+ * ⚠ v210（12-23 结案迭代）：「弹窗」归因收窄——**C5P 的完成态会自愈**（~3h 无人操作
+ *   自行回 IDLE，002 守望器命中后正常开打；曼波口径「c5p 不需要屏幕清状态」成立）。
+ *   本判定与恢复链的功能骨架不变：标记/terminated → 等 FINISH→IDLE → 自动恢复——
+ *   恢复信号「机器重新变 ready」对任何归因（弹窗/固件完成态会话）都鲁棒。
+ *   「需要人点屏幕」仅对 A5P 系成立（DM 措辞已按机型分流）。
  */
 function ffDialogBlockPrinter(printer) {
   if (!printer || String(printer.brand || '') !== 'flashforge') return false;
@@ -127,7 +133,7 @@ function ffDialogBlockPrinter(printer) {
 function ffDialogBlockError(printer, err) {
   if (!printer || String(printer.brand || '') !== 'flashforge') return false;
   const msg = String((err && err.message) || err || '');
-  // ① busy 形态（带稳定标记）——C5P 实测：清屏清不掉，只能人点屏幕
+  // ① busy 形态（带稳定标记）——C5P 实测：远程清不掉；v210 补充：C5P 完成态自愈（~3h），A5P 才需人点屏幕
   if (msg.includes('[等弹窗]')) return true;
   // ② RST 形态——受 A5P 机型闸约束（v187 结论保留）
   return /terminated/i.test(msg) && ffDialogBlockPrinter(printer);

@@ -66,6 +66,9 @@ const PRINT_TIMEOUT_MS = Number(process.env.FF_PRINT_TIMEOUT_MS || 60 * 1000);
 //   → busy 不能靠重试自愈，得上报成「等弹窗」形态走自动恢复链（机端 FINISH→IDLE
 //     = 弹窗被点掉 → sweepGivenUpDialogRecovery 自动恢复分发）。
 // 载体 = 错误消息里的稳定标记（下游按标记判定，不解析措辞——文案会改，标记不能改）。
+// v210（12-23 结案迭代）：「弹窗」归因仅 A5P 系实锤——**C5P 的完成态会自愈**（~3h 无人
+// 操作自行回 IDLE，实测），标记语义收窄为「机器处于完成态、等它回 ready 再恢复」；
+// A5P 系的弹窗才需要人工点屏幕（勿点再次打印）。
 const BUSY_DIALOG_MARKER = '[等弹窗]';
 
 // v191（12-19 晚 P0 实锤）：固件申报料型的「未申报」哨兵值归一——

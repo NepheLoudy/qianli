@@ -1463,6 +1463,10 @@ class Dispatcher {
         // 空转清不掉，实锤）——故判定改按**失败形态**（pure.ffDialogBlockError）：
         //   ① busy 形态（[等弹窗] 标记）→ 全闪铸机型成立（C5P 实测在案）
         //   ② terminated/RST 形态 → 仍只认 A5P 系（v187 结论保留）
+        // v210（12-23 结案迭代）：C5P 的完成态**自愈**（~3h 无人操作自行回 IDLE，
+        // 002 守望器命中后正常开打）——曼波口径「c5p 不需要屏幕清状态」成立。
+        // 恢复信号（FINISH→IDLE）与机型无关依然正确；「弹窗」叙事仅对 A5P 系保留，
+        // DM 措辞已按机型分流（见下方 v210 注）。
         const rstDialog = ffDialogBlockError(printer, err);
         // 保留到 givenUp（2026-09-13）：审批源任务 recordId=instance_code 不在镜像表，
         // 不保留则 /print-dispatch 永远找不到它——人工恢复通道（B4）
@@ -1474,8 +1478,12 @@ class Dispatcher {
         if (fromLocal) {
           // v163 轮3（A 线 P1-4）：复刻白名单只收 已完成/已取消，放弃池单状态是「排队中」
           // ——旧文案教用户直接复刻=前端按钮不显示/API 400 死胡同。真实出路先说清。
+          // v210：rstDialog DM 按机型分流——A5P 系=弹窗真挡路（教点确认）；C5P 等非 5M 系
+          // =完成态自愈（~3h 实测），说「机器空闲后自动继续」不说点屏幕。
           require('./reservation').notifyApplicantDm(task.recordId, rstDialog
-            ? `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)})还没开打：${printer.name} 上一单的件还没取走（机器屏幕停在「打印完成」弹窗页）。取件人取件并点掉弹窗后，系统会**自动恢复打印**（约 10 分钟内），无需任何操作；急可联系管理员。`
+            ? (ffDialogBlockPrinter(printer)
+              ? `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)})还没开打：${printer.name} 上一单的件还没取走（机器屏幕停在「打印完成」弹窗页）。取件人取件并点掉弹窗后，系统会**自动恢复打印**（约 10 分钟内），无需任何操作；急可联系管理员。`
+              : `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)})还没开打：${printer.name} 还挂着上一单的完成态（上传暂时进不去）。机器自己会空闲下来，系统届时**自动恢复打印**（最长约 3 小时），无需任何操作；急可联系管理员。`)
             : `⚠️ 你的打印单（${(task.fileName || '').slice(0, 30)}）分发失败已重试 ${task.dispatchRetries} 次仍未成功（${String(err.message || '未知原因').slice(0, 60)}）——系统已暂停自动分发。你有两条路：①在预约页**取消该单**后重新提交（复刻按钮要取消后才可用）；②联系管理员在「放弃池」直接恢复重试`);
         }
         // v170i（曼波 A5P 弹窗实验实案 12-07：完成弹窗「确认/再次打印」页挡 /uploadGcode——
@@ -1499,7 +1507,13 @@ class Dispatcher {
           // 轮询按 assignedPrinter||printer 反查机端状态，两空则 continue 空转。
           // 写回最后失败机名，轮询恢复路径对自动单同样成立。
           if (!task.assignedPrinter) task.assignedPrinter = printer.name;
-          require('./reservation').notifyApplicantDm(task.recordId, `🔧 你的打印单被 ${printer.name} 屏幕的「打印完成」弹窗挡住了上传（上一单的件取走后请点弹窗上的「**确认**」）——⚠️ 勿点「再次打印」，会重打上一单。点掉后系统会在下一轮巡检自动恢复你的任务（约 10 分钟内），无需任何操作。`);
+          // v210（12-23 C5P 冻结态结案）：DM 按机型分流——A5P 系弹窗是真挡路（实锤），
+          // 教人点「确认」；C5P 等非 5M 系完成态会**自行回 IDLE（~3h 实测）**，
+          // 「去点弹窗」是误导——改说「机器空闲后自动继续」。
+          const dmText = ffDialogBlockPrinter(printer)
+            ? `🔧 你的打印单被 ${printer.name} 屏幕的「打印完成」弹窗挡住了上传（上一单的件取走后请点弹窗上的「**确认**」）——⚠️ 勿点「再次打印」，会重打上一单。点掉后系统会在下一轮巡检自动恢复你的任务（约 10 分钟内），无需任何操作。`
+            : `🔧 你的打印单排在 ${printer.name}，机器还挂着上一单的完成态（上传暂时进不去）——机器自己会空闲下来，届时系统自动继续你的任务，无需任何操作（一般最长 3 小时内）。`;
+          require('./reservation').notifyApplicantDm(task.recordId, dmText);
         }
         if (fromLocal) {
           // 重试耗尽转人工：store 回「排队中」，manualDispatch 的状态白名单才放行恢复

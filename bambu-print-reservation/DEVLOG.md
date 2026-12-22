@@ -2786,3 +2786,12 @@
   - `dispatcher.js` 终局+重试分支改用 `ffDialogBlockError` 打 `_rstDialogBlock` → `sweepGivenUpDialogRecovery`（10min 节奏）在机端 FINISH→IDLE（弹窗被点掉）后自动挂 recover- 闸恢复，经视觉验收后开打。
 - 测试：flashforge-client-test +3 项（标记必带/清屏失败也带/非 busy 不带）；dispatcher-test 形态判定 6 断言 + 锚点更新。
 - 遗留：002 在 v208 部署前进的放弃池、无标记——守望器（台式机 60s 轮询）盯 C5P IDLE 后 manual 恢复兜底；新失败单走标记自动恢复。
+
+## v210 · 2026-12-23 · fix
+**C5P 完成态自愈结案——DM 按机型分流 + v208 归因收窄（曼波口径「c5p 不需要屏幕清状态」实锤成立）**
+
+- 结局：C5P 冻结态（status=completed + stateAction=5，拒绝一切上传）**~3h 后自行回 IDLE**，无人操作——002 由桌面守望器命中 IDLE 后 manual 恢复，正常开打（PRINTING layer 0/20）。曼波「c5p 不需要屏幕清状态」完全正确。
+- 取证补全（v208 之后又排掉两个假说）：8080 占流假说被**服务全停零连接窗口**实验击毙（照样拒）；printNow=true 单步直打同样 busy；jobCtl end/stop、printerCtl restart、stateCtrl setReady/setIdle/endTask/finishTask/clearTask 全部 ACK 假应答、状态纹丝不动。冻结期一切上传/控制入口被固件拒，唯一出路=等自愈。
+- 修：rstDialog 两处申请人 DM 按机型分流——A5P 系（5M/AD5M/A5P）保留「取件后点弹窗确认」教学；非 5M 系（C5P 等）改「机器自己会空闲下来，届时自动继续（最长约 3 小时）」。v208 判定/恢复链功能骨架不动（恢复信号=FINISH→IDLE，对任何归因鲁棒）；「弹窗」叙事仅对 A5P 系保留（注释同步收窄）。
+- 测试：dispatcher-test v172f 切片改 2000 字符窗口（DM 模板串 `${}` 插值会让 `}` 提前命中）+ 新增 v210 分流锚 2 条；26 项闪铸桩全绿。
+- 遗留：冻结态机理未定（固件完成态会话未关闭/Creator 5 Pro 协议未覆盖的专有状态）；后续候选=给 C5P 冻结态放宽分发重试上限或回队重排（自愈后自动续，不躺放弃池）。
