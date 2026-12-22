@@ -98,10 +98,39 @@ function brandForFile(fileName) {
  * （v170k/q/s 三连实验均 A5P）。C5P（Creator 系）弹窗不挡上传：它的 terminated
  * 不得误判成等取件（假承诺+吞失败播报），按真实分发失败走重试/放弃池/群播。
  * 判定按机型串：5M/AD5M/A5P → true；Creator/C5 → false；未知闪铸机型保守 false。
+ *
+ * ⚠ v208（12-23 C5P 实测推翻 v187 的「C5P 弹窗不挡上传」结论）：
+ *   **「形态」与「机型」是两件事**——v187 的原话针对的是 *terminated/RST 形态*
+ *   （A5P 是 RST、C5P 是 busy code=2），结论顺带推到了「C5P 弹窗不挡上传」。
+ *   实测（C5P 真机 · R20261223-002）：C5P 的 **busy(code=2) 形态照样挡上传**——
+ *   机端 status=completed（FINISH 弹窗页）→ uploadGcode 返 code=2 Printer is busy；
+ *   setClearPlatform 返 code:0 Success 但重传照样 busy（清屏 ACK 空转，实锤）。
+ *   ⇒ **判据应是「失败形态」而非「机型」**：只有 RST/terminated 形态受 A5P 机型闸约束，
+ *     busy 形态（带 [等弹窗] 标记）**全闪铸机型一律成立**——C5P 实测在案，
+ *     未知闪铸机型按「busy 形态 = 等弹窗」保守成立（多等一次人点屏幕，代价远小于
+ *     单白跑一趟 + 假失败播报）。
  */
 function ffDialogBlockPrinter(printer) {
   if (!printer || String(printer.brand || '') !== 'flashforge') return false;
   return /5M|AD5M|A5P/i.test(String(printer.model || ''));
+}
+
+/**
+ * v208：失败**形态**判定（与机型解耦）——「机端停在完成弹窗页导致上传被拒」。
+ * 两族形态：
+ *   ① busy(code=2) 形态：全闪铸机型成立（C5P 实测在案）；错误消息带 [等弹窗] 标记。
+ *   ② terminated/RST 形态：仅 A5P 系实锤（v170k）——C5P 的 terminated 不是这一族
+ *      （v187 结论在此仍成立：C5P 的 RST 不打等取件标记）。
+ * @param {object} printer 机队条目（判 brand/model）
+ * @param {string|Error} err 分发失败错误（判形态：标记 / terminated）
+ */
+function ffDialogBlockError(printer, err) {
+  if (!printer || String(printer.brand || '') !== 'flashforge') return false;
+  const msg = String((err && err.message) || err || '');
+  // ① busy 形态（带稳定标记）——C5P 实测：清屏清不掉，只能人点屏幕
+  if (msg.includes('[等弹窗]')) return true;
+  // ② RST 形态——受 A5P 机型闸约束（v187 结论保留）
+  return /terminated/i.test(msg) && ffDialogBlockPrinter(printer);
 }
 
 /**
@@ -654,6 +683,7 @@ module.exports = {
   brandForFile,
   brandForFileWithMeta,
   ffDialogBlockPrinter,
+  ffDialogBlockError,
   isEngineeringTask,
   staleThresholdMs,
   isApprovalTask,

@@ -306,20 +306,31 @@ check('v170c 静态锚：机器级异常 DM 叫人（曼波问「机器在卡这
   // v170i（曼波 A5P 弹窗实验）：RST 熔断+闪铸机 → 点名 DM 管理员（弹窗点确认勿点再次打印）
   // v187（曼波纠正「C5P 弹窗不挡」）：判定收窄到 A5P 系——锚随真源形态改（语义不变：
   // terminated+闪铸 A5P 系才点名，C5P 走真实失败）
-  assert.ok(disp.includes("terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer)"), 'RST+A5P 弹窗判定锚在位（v187 收窄）');
+  // v208（12-23 C5P 实测推翻）：判定改按**失败形态**（ffDialogBlockError）——busy(code:2)
+  // 形态全闪铸机型成立（C5P 实测在案），terminated 形态仍只认 A5P 系
+  assert.ok(disp.includes('const rstDialog = ffDialogBlockError(printer, err);'), '弹窗判定锚在位（v208 改按形态判）');
   assert.ok(disp.includes('勿点「再次打印」'), '弹窗 DM 必须警告再次打印=重打');
   // v170k（曼波令「给 a5p 做单独的重试分发轮询」）：弹窗点掉（FINISH→IDLE）自动恢复
   assert.ok(disp.includes('task._rstDialogBlock = true'), 'RST 分支必须打弹窗恢复标记');
   assert.ok(disp.includes('sweepGivenUpDialogRecovery'), '巡检必须接线（receiptTtlTimer 节奏）');
-  // v187（曼波纠正 2026-12-19「C5P 不同于 A5P，弹窗不会挡」）：判定函数功能断言——
+  // v187（曼波纠正 2026-12-19「C5P 不同于 A5P，弹窗不会挡」）：机型闸函数本身仍保留——
   // A5P 系（5M/AD5M/A5P 串）true，Creator 系（C5P/Creator 5 Pro）false，非闪铸 false
-  const { ffDialogBlockPrinter } = require('../src/services/dispatch/pure');
+  const { ffDialogBlockPrinter, ffDialogBlockError } = require('../src/services/dispatch/pure');
   assert.equal(ffDialogBlockPrinter({ brand: 'flashforge', model: 'AD5M Pro' }), true, 'A5P=AD5M Pro 弹窗挡上传（v170 系实锤）');
   assert.equal(ffDialogBlockPrinter({ brand: 'flashforge', model: 'Adventurer 5M' }), true, '5M 系同判');
   assert.equal(ffDialogBlockPrinter({ brand: 'flashforge', model: 'Creator 5 Pro' }), false, 'v187：C5P 弹窗不挡，terminated 不得误判等取件');
   assert.equal(ffDialogBlockPrinter({ brand: 'flashforge', model: 'Creator 5' }), false, 'Creator 5 同判');
   assert.equal(ffDialogBlockPrinter({ brand: 'bambu', model: 'X1C' }), false, '非闪铸恒 false');
   assert.equal(ffDialogBlockPrinter(null), false, '空机保守 false');
+  // v208（12-23 C5P 实测）：形态判定函数——
+  //   ① busy 形态（[等弹窗] 标记）→ 全闪铸机型 true（C5P 实测在案）
+  //   ② terminated/RST 形态 → 仅 A5P 系 true（v187 结论保留：C5P 的 RST 不是这一族）
+  assert.equal(ffDialogBlockError({ brand: 'flashforge', model: 'Creator 5 Pro' }, new Error('uploadGcode 失败(HTTP 200): Printer is busy（打印机忙碌：[等弹窗]——请点掉后重试）')), true, 'v208：busy 形态对 C5P 也成立（实测弹窗挡上传）');
+  assert.equal(ffDialogBlockError({ brand: 'flashforge', model: 'Creator 5 Pro' }, new Error('terminated')), false, 'v208：C5P 的 terminated 仍不判等取件（v187 结论保留）');
+  assert.equal(ffDialogBlockError({ brand: 'flashforge', model: 'AD5M Pro' }, new Error('terminated')), true, 'v208：A5P 的 terminated 仍判等取件（v170 系实锤）');
+  assert.equal(ffDialogBlockError({ brand: 'flashforge', model: 'AD5M Pro' }, new Error('busy [等弹窗]')), true, 'v208：A5P 的 busy 形态同样成立');
+  assert.equal(ffDialogBlockError({ brand: 'bambu', model: 'X1C' }, new Error('busy [等弹窗]')), false, 'v208：非闪铸恒 false');
+  assert.equal(ffDialogBlockError(null, new Error('busy [等弹窗]')), false, 'v208：空机保守 false');
   const acc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
   assert.ok(acc.includes('proto.sweepGivenUpDialogRecovery'), '弹窗恢复巡检方法必须在 acceptance.js');
   const sweepAt = acc.indexOf('proto.sweepGivenUpDialogRecovery');
@@ -345,7 +356,7 @@ check('v170s 静态锚：rstDialog 判定必须前置到 givenUp.set 之前（00
   const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
   const givenUpAt = disp.indexOf('this.givenUp.set(task.recordId, task);\n        // v160 F4');
   assert.ok(givenUpAt > 0, '终局分支 givenUp.set 锚定位');
-  const declAt = disp.indexOf("const rstDialog = /terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer);");
+  const declAt = disp.indexOf('const rstDialog = ffDialogBlockError(printer, err);');
   assert.ok(declAt > 0 && declAt < givenUpAt, 'rstDialog 声明必须在 givenUp.set 之前（TDZ 防线）');
   // 全文件只允许一处终局分支声明（重试分支 :1338 的是 if 判定非 const）
   const declCount = (disp.match(/const rstDialog = /g) || []).length;

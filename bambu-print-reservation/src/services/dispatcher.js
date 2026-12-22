@@ -40,6 +40,7 @@ const {
   MATERIAL_TYPE_SENTINELS,
   buildAmsMapping,
   ffDialogBlockPrinter,
+  ffDialogBlockError,
   loadTaskFile,
 } = require('./dispatch/pure');
 
@@ -1457,7 +1458,12 @@ class Dispatcher {
         // v187（曼波纠正「C5P 不同于 A5P，弹窗不会挡」）：等取件弹窗判定收窄到 A5P 系
         // （pure.ffDialogBlockPrinter）——C5P 的 terminated 不再误判成等取件（假承诺
         // 「取件后自动恢复」+跳失败群播），按真实失败走终局 DM/群播/放弃池人工通道。
-        const rstDialog = /terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer);
+        // v208（12-23 C5P 实测推翻「C5P 弹窗不挡上传」）：C5P 的 **busy(code=2) 形态
+        // 照样挡上传**（机端 status=completed 弹窗页 → uploadGcode code=2；清屏 ACK
+        // 空转清不掉，实锤）——故判定改按**失败形态**（pure.ffDialogBlockError）：
+        //   ① busy 形态（[等弹窗] 标记）→ 全闪铸机型成立（C5P 实测在案）
+        //   ② terminated/RST 形态 → 仍只认 A5P 系（v187 结论保留）
+        const rstDialog = ffDialogBlockError(printer, err);
         // 保留到 givenUp（2026-09-13）：审批源任务 recordId=instance_code 不在镜像表，
         // 不保留则 /print-dispatch 永远找不到它——人工恢复通道（B4）
         this.givenUp.set(task.recordId, task);
@@ -1543,7 +1549,10 @@ class Dispatcher {
       // v187（曼波纠正）：同样收窄到 A5P 系——C5P 弹窗不挡上传，terminated 不是
       // 等取件形态，不打 _rstDialogBlock（否则 sweepGivenUpDialogRecovery 会拿
       // 「FINISH→IDLE」当恢复信号空转，掩盖真实失败的人工通道）
-      if (/terminated/i.test(String(err.message || '')) && ffDialogBlockPrinter(printer)) {
+      // v208（12-23 C5P 实测）：**busy(code=2) 形态全闪铸机型都挡上传**——按形态判
+      // （pure.ffDialogBlockError）：带 [等弹窗] 标记 → 打标（走自动恢复链）；
+      // terminated 形态仍只认 A5P 系（v187 结论保留）。
+      if (ffDialogBlockError(printer, err)) {
         task._rstDialogBlock = true;
       }
       announce(
