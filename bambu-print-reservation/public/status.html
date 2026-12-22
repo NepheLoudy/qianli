@@ -38,6 +38,9 @@
   .amsGrid { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .tray { border: 1px solid var(--line); padding: 5px 8px; font-size: 11.5px; min-width: 72px; background: var(--surface); color: var(--muted); }
   .tray.active { border-color: var(--accent); color: var(--accent); }
+  /* v209：特种槽隔离态（v124 类名一直有但样式漏定义——观察台看不出隔离态，本次补上） */
+  .tray.special { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+  .tray.special.active { border-color: var(--warn); color: var(--warn); }
   .swatch { display: inline-block; width: 10px; height: 10px; vertical-align: middle; margin-right: 4px; border: 1px solid var(--line); }
   .cmds { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .panel { margin-top: 10px; border: 1px solid var(--soft-line); padding: 10px 12px; background: var(--surface); }
@@ -537,6 +540,71 @@ async function toggleSpecialSlot(id, slot) {
 }
 
 /**
+ * v209 特种槽编辑面板（曼波 12-23「观察台把一台机器的耗材编辑为特种耗材的交互还没好」）：
+ * 整机一次性看全 + 批量勾选——此前只有每槽角落的小 🧪 按钮，得逐个点且看不到清单全貌。
+ * 打开时 GET /:id/special-slots 取权威清单（防 FLEET 缓存滞后），勾选态以服务端为准；
+ * 保存=POST 全量覆盖（与逐槽 toggle 同端点同语义）。
+ */
+async function openSpecialSlotsEditor(id) {
+  if (!IS_ADMIN) return toast('仅管理员可修改特种槽隔离');
+  const p = (FLEET || []).find((x) => x.id === id);
+  if (!p || !(p.ams || []).length) return toast('该机暂无料位信息（未连接/直进料机型）');
+  let saved = Array.isArray(p.specialSlots) ? p.specialSlots.slice() : [];
+  try {
+    const r = await fetch(`/api/printers/${id}/special-slots`);
+    if (r.ok) {
+      const data = await r.json().catch(() => ({}));
+      if (Array.isArray(data.specialSlots)) saved = data.specialSlots;
+    }
+  } catch { /* GET 失败按 FLEET 缓存兜底 */ }
+  const rows = (p.ams || []).map((t) => {
+    const on = saved.includes(t.slot);
+    const sw = t.colorHex ? `<span class="swatch" style="background:#${esc(t.colorHex)}"></span>` : '';
+    return `<label style="display:flex;align-items:center;gap:10px;padding:7px 8px;border:1px solid ${on ? 'var(--warn)' : 'var(--line)'};background:${on ? 'var(--warn-soft)' : 'var(--surface)'};cursor:pointer">
+      <input type="checkbox" class="spSlot" value="${esc(t.slot)}" ${on ? 'checked' : ''} style="accent-color:var(--warn)">
+      <b>${esc(t.slot)}</b>${t.active ? ' <span class="detail">◀ 当前供料</span>' : ''} ${sw}
+      <span class="detail">${esc(t.type || '未申报料型')}</span>
+    </label>`;
+  }).join('');
+  const dlg = document.createElement('dialog');
+  dlg.style.cssText = 'min-width:480px;max-width:92vw;background:var(--card);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:16px 18px;font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif';
+  dlg.innerHTML = `<h3 style="margin:0 0 4px;font-size:15px">🧪 ${esc(p.name)} 特种槽隔离</h3>
+    <div class="detail" style="margin-bottom:10px">勾选=隔离：自动分发永不使用此槽（AMS 未录入的特种耗材防误用）；特种耗材单在预约台开「特种耗材开关」仍可手动指定。逐槽快捷开关在料位卡上的小 🧪 按钮。</div>
+    <div style="display:flex;flex-direction:column;gap:6px">${rows}</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
+      <button class="mini" onclick="this.closest('dialog').close()">取消</button>
+      <button class="ok" data-id="${p.id}" onclick="saveSpecialSlots(this)">保存隔离清单</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+}
+
+async function saveSpecialSlots(btn) {
+  const dlg = btn.closest('dialog');
+  const id = Number(btn.dataset.id);
+  const slots = [...dlg.querySelectorAll('.spSlot:checked')].map((el) => el.value);
+  try {
+    const res = await fetch(`/api/printers/${id}/special-slots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slots }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { location.reload(); return; }
+    if (!res.ok) throw new Error(data.error || '保存失败');
+    toast(`🧪 已保存：${p_name(id)} 隔离 ${slots.length} 槽${slots.length ? '（' + slots.join('、') + '）' : ''}——自动分发跳过`);
+    dlg.close();
+    loadFleet(true);
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+function p_name(id) {
+  const p = (FLEET || []).find((x) => x.id === id);
+  return p ? p.name : ('#' + id);
+}
+
+/**
  * 料信息写入打印机（admin，2026-10-17 曼波令：编辑=远程覆盖打印机本地数据，不是本地显示）。
  * 弹窗按品牌取选项（GET /ams-options）：拓竹=预设料表+任意色；C5P=21 料/24 色盘下拉；
  * A5P=无料站说明。保存走 POST /ams-setting，按「回执+回读」如实报每槽成败。
@@ -884,7 +952,7 @@ function controlPanelHtml(p) {
   const amsMeta = amsU
     ? `<span class="detail">${amsU.humidity != null ? `湿度 ${amsU.humidity}/5${amsU.humidityRaw != null ? `（${amsU.humidityRaw}%）` : ''}` : ''}${amsU.temp != null ? ` · 内温 ${amsU.temp}°` : ''}${amsU.dryTime > 0 ? ` · 🔥 烘干中 剩 ${amsU.dryTime} 分钟` : ''}</span>`
     : '';
-  const amsEditBtn = IS_ADMIN ? ` <button class="mini" onclick="openAmsEditor(${p.id})" title="远程写入打印机本地料信息（AMS/外挂槽）——回执+状态回读双重验证">✏️ 编辑料信息</button>` : '';
+  const amsEditBtn = IS_ADMIN ? ` <button class="mini" onclick="openAmsEditor(${p.id})" title="远程写入打印机本地料信息（AMS/外挂槽）——回执+状态回读双重验证">✏️ 编辑料信息</button> <button class="mini" onclick="openSpecialSlotsEditor(${p.id})" title="整机特种槽隔离清单——批量勾选/解除，自动分发永不使用隔离槽">🧪 特种槽</button>` : '';
   const amsSection = `<div class="panel"><h4>📦 AMS 耗材 ${amsMeta || (hum != null ? `<span class="detail">湿度 ${hum}/5</span>` : '')}${amsEditBtn}</h4>
     <div class="opts" style="display:flex;gap:6px;flex-wrap:wrap">${trayCards}</div></div>`;
 
