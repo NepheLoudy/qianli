@@ -204,6 +204,20 @@
 - **/control 其余命令**（`printerCtl_cmd` 速度/风扇/`circulateCtl_cmd` 过滤风扇/`temperatureCtl_cmd` 等）：社区文档所载，本项目未逐条核验。
 - 社区实现仓库（Python/TS/HA 集成）均基于对 **Orca-FlashForge 局域网流量**的逆向，无官方 SDK。
 
+#### Creator 5 Pro（C5P）协议差异与冻结态档案（2026-12-23 真机实证；协议社区未覆盖，本节为唯一档案）
+
+- **机型身份**：`/detail` 报 `model/name: "Creator 5 Pro"`、`nozzleCnt: 4`（四喷头，`nozzleModel "0.4mm;0.4mm;0.4mm;0.4mm"`）、自带 `lidar: 1`；料站走 `matlStationInfo`（`slotCnt: 4` + `slotInfos[]`：`hasFilament/materialName/materialColor` 四槽）——与 5M 系单喷嘴 + rightTemp 口径不同，本仓已按归一层适配（`flashforge.js` 喷头取 `nozzleTemps/nozzleTargetTemps` 数组里的活动喷头）。
+- **固件版本线不同**：C5P `/detail.firmwareVersion = "1.9.9"`，5M 系 A5P 是 `deviceInfo.fwVersion = "5.1.9"`——两系版本号不可互比。
+- **8899 文本口不开**：C5P 对 8899 直接 ECONNREFUSED（A5P 专属通道）——`~M115`/`~M601` 序列号探测法对 C5P 不可用，SN 只能屏幕看或从登记表拿。
+- **⚠ 完成冻结态（12-23 R20261223-002 全套取证）**：打印完成后机端进入 `status=completed + matlStationInfo.stateAction=5/stateStep=0 + printProgress=0` 的冻结态（实测持续 ~3h），期间：
+  - `/uploadGcode` 一律被拒——大文件（65KB）约 34ms 内 RST（连接即断），小文件（1KB）回 `{"code":2,"message":"Printer is busy"}`；`printNow=true` 单步直打同样被拒；
+  - `/detail` 轮询全程正常（22-62ms）——机器活着，只是任务入口全关；
+  - **一切 `/control` 命令 ACK 假应答**：setClearPlatform / jobCtl（cancel 为既有核验项，end/stop 为本次新试）/ printerCtl（restart 两形态）/ stateCtrl（setReady/setIdle/endTask/finishTask/clearTask）全部回 Success 但状态纹丝不动——与「未知命令静默 ACK」特性叠加，**回包无法区分命令是否真实存在，每条都得拿上传实测验**；
+  - 8899 不开；`/product` 只有温控/风扇/灯能力位；
+  - **自愈**：~3h 后无人操作自行回 ready（IDLE），恢复后上传正常。**不需要人工点屏幕**（曼波口径实锤；区别于 A5P：A5P 的完成弹窗真挡路且只能人点「确认」，勿点「再次打印」）。
+  - **运维口径**：遇到 C5P「轮询正常 + 上传 busy/RST + status=completed」——直接等自愈（本仓恢复链 `sweepGivenUpDialogRecovery` 等 FINISH→IDLE 自动续单），**不要远程折腾命令**（本清单已穷尽，全是假 ACK）；服务停机对照 / A5P 对照可用来排除我方因素。
+- **相机流**：与 5M 系同构——需 `streamCtrl_cmd open` 开流（12-22 实证 C5P 同样会犯「8080 TCP 通但 HTTP 零响应=流没开」，open 秒愈）；8080 单客户端限制与 A5P 相同。
+
 ### 2.3 拓竹 vs 闪铸：架构差异对照
 
 | 维度 | 拓竹（Bambu Lab） | 闪铸 AD5M 系 |
