@@ -107,6 +107,9 @@ class PrinterClient {
     // AMS 原始域缓存（2026-10-16 数据面全量排查）：ams[].{humidity,temp,dry_time,dry_setting}
     // 等单元级字段不在归一化产物里，同样累存原始结构
     this.lastAms = null;
+    // v204 双态隔离：最近一条**原始报文**的外挂域快照（不累积——累积即病灶）。
+    // null = 最近全量报文没报外挂域 = 外挂盘不在机（拔了/没插）。
+    this.lastExternalReport = null;
     // project_file 命令的序号从高段位起，避免与 bambu-link 内部序号撞车
     this.projectSeq = 10000 + Math.floor(Math.random() * 1000);
   }
@@ -121,6 +124,49 @@ class PrinterClient {
       const ams = msg && msg.print && msg.print.ams;
       if (ams && typeof ams === 'object') {
         this.lastAms = ams; // ams 整体替换（数组结构，逐键合并会错位）
+      }
+      // v204 双态隔离（曼波 12-23 物理判据）：**外挂盘的「在不在机器上」必须由原始报文判**，
+      // 不能用 state.raw（bambu-link 的 mergeDefined 是浅合并累积——拔盘前的旧
+      // vir_slot/vt_tray 会永远留在累积态里 → 拔盘后系统仍以为外挂盘在机且登记着
+      // PETG-CF → 单喷嘴互斥把候选池收窄到只剩外挂 → CF 单确定性映射到送不出料的
+      // 外挂盘 → 开打 275 秒 PAUSE progress=0 → 熔断当「文件级失败」取消，单白跑
+      // （X1C R20261222-009 实案）。
+      //
+      // 判据：**最近一条原始报文里带没带外挂域**——机端在盘插进机器时才报
+      // print.vir_slot（H2 新世代）/ print.vt_tray（老世代）；拔盘后机端不再报该域。
+      // 这里只记「最近一条报文的外挂域快照」，**不累积**（累积正是病灶本身）。
+      // 报文形态两种都收：state（全量）与 stateUpdate（增量补丁）——增量里带就是带。
+      //
+      // ⚠ v205 修正（C 域审查 P1-1 实锤）：「不在场」的判据**必须覆盖机端的空值形态**
+      //   ——机端拔盘后可能报 `vir_slot: []`（空数组）、`{}`（空对象）、或直接省略该键。
+      //   `Boolean([])` 是 **truthy** → 空数组会被判成「外挂在场」→ 12-23 病灶根本没堵住。
+      //   正解：**按「域内有没有实体条目」判**，不看域本身是否 truthy：
+      //     数组 → 至少一条 id≥254（vir_slot 口径）的条目；vt_tray → 有 type/id 的对象。
+      const p = msg && msg.print;
+      if (p && typeof p === 'object') {
+        // 域「实体条目」提取（空数组/空对象/无 type 的占位都不算实体）
+        const virEntries = Array.isArray(p.vir_slot)
+          ? p.vir_slot.filter((v) => v && Number(v.id) >= 254 && (v.tray_type || (Array.isArray(v.cols) && v.cols[0])))
+          : [];
+        const vtEntry = p.vt_tray && typeof p.vt_tray === 'object' && (p.vt_tray.type || p.vt_tray.id != null)
+          ? p.vt_tray : null;
+        // 域「出现过」= 键在报文里（哪怕值为空）——用于区分「机端报了空域（拔盘）」与
+        // 「增量报文没带该域（没变化）」。键在但无实体 = 明确不在场。
+        const virKeyPresent = Object.prototype.hasOwnProperty.call(p, 'vir_slot');
+        const vtKeyPresent = Object.prototype.hasOwnProperty.call(p, 'vt_tray');
+        if (virKeyPresent || vtKeyPresent) {
+          this.lastExternalReport = {
+            present: virEntries.length > 0 || Boolean(vtEntry),
+            at: Date.now(),
+          };
+        } else if (this.lastExternalReport) {
+          // 本条报文**没有**外挂域键：机端当前不报外挂 → 盘不在机（拔了/没插）。
+          // 但增量报文常常只带变化片段（vir_slot 没变就不带）——不能凭「没带」就判不在场。
+          // 因此只在**全量报文**里判「不在场」（带 ams/device 等整体域），
+          // 增量报文不参与判定（保守：增量不改变上一结论）。
+          const isFull = Boolean(p.ams || p.device);
+          if (isFull) this.lastExternalReport = { present: false, at: Date.now() };
+        }
       }
     } catch { /* 忽略 */ }
   }
@@ -493,10 +539,25 @@ class PrinterClient {
       }
     }
 
-    // H2 新世代外部料位（2026-10-16 曼波令）：不在 AMS 域，走 print.vir_slot——
+// H2 新世代外部料位（2026-10-16 曼波令）：不在 AMS 域，走 print.vir_slot——
     // 254=外挂料盘·左 / 255=外挂料盘·右（虚拟料位，Bambuddy 同口径）；
     // 老世代（X1/P1）单外部料架仍在 ams 域 vt_tray，保留兜底
     const vir = state.raw && state.raw.print ? state.raw.print.vir_slot : null;
+    // v204 双态隔离（曼波 12-23 物理判据）：**外挂盘的「在不在机器上」与「登记着什么料」
+    //   是两件事**——
+    //   - 登记态 = 机端料位登记（外挂盘上记着什么料，可能是很久以前的）；
+    //   - 实装态 = 盘**此刻在不在机器上**（外挂装填/卸载必须人工，没人做就等于没插）。
+    // 判据：**最近一条原始报文里有没有外挂域**（机端在盘插进机器时才报
+    //   print.vir_slot / print.vt_tray；拔盘后机端不再报该域）。
+    //   ⚠ 不能用 state.raw 判——bambu-link 的 mergeDefined 是浅合并累积，拔盘前的
+    //   旧 vir_slot/vt_tray 永远留在累积态里（X1C 12-22 实测：raw.print=null 但
+    //   manager 快照仍挂着「外挂料盘·右 PETG-CF」）。
+    //   保守口径：**从未见过外挂域的机器**（无 lastExternalReport）= 判定为在场
+    //   （老机器/旧固件不报该域，不能因此误杀正常外挂打印）。
+    const extRep = this.lastExternalReport;
+    const externalPresent = extRep
+      ? Boolean(extRep.present) // v205：按「域内有实体条目」判（空数组/空对象=不在场）
+      : true; // 无观测记录 → 保守视为在场（不因缺域误杀外挂打印）
     let extFound = false;
     if (Array.isArray(vir)) {
       for (const v of vir) {
@@ -511,7 +572,8 @@ class PrinterClient {
           colorHex: cols,
           active: trayNow === vid,
           external: true,
-          amsId: vid, // 开打帧虚拟料位 id（254=左 / 255=右）
+          externalPresent, // v204 双态：实装态判据（原始报文外挂域在场）
+          amsId: vid, // 开打帧虚拟料位 id（254=左/255=右）
           trayId: 0,
           remain: Number.isFinite(Number(v.remain)) && Number(v.remain) > 0 ? Number(v.remain) : null,
         });
@@ -525,9 +587,16 @@ class PrinterClient {
         colorHex: vt.colorHex ? String(vt.colorHex).slice(0, 6) : '',
         active: trayNow === 254,
         external: true,
+        externalPresent, // v204 双态：实装态判据（原始报文外挂域在场）
         amsId: 254, // 老世代外部料架按虚拟料位 254 映射
         trayId: 0,
       });
+    }
+
+    // v204 双态：AMS 域里若带了外挂虚拟槽（254/255 出现在 ams.trays 的老世代形态），
+    // 同样标 externalPresent —— 判据统一为「当前报文是否报了该外挂域」。
+    for (const t of trays) {
+      if (t.external && t.externalPresent === undefined) t.externalPresent = externalPresent;
     }
 
     return trays;

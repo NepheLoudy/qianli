@@ -4,6 +4,7 @@
  * v194 修复批测试（H2D 卡住曼波 003 单三缺陷，12-20 实案）：
  *   缺陷① 持闸候补选错机——matching.js holdEntry 必须优先任务目标机
  *        （assignedPrinter / 本单自身恢复闸），目标机不可收尾才退回全队搜索。
+ *   v204（12-23）：指定机单据不得回退全队验别人板（002 实案轨迹混入 A1mini 判定）——目标机没挂闸/挂闸不可收尾时保持排队，由目标机自己的轮次触发。
  *   缺陷② 相机看不到板面 → 抬 Z 无效 → 误报「板面有件」死循环——acceptance 三处
  *        消费点（发单验收/确认链/external 放行）识别「lifted 且无可见帧」转「板面
  *        不可见 → 人工」：闸保持（不放行），但绝不把「看不见」当「有件」误报。
@@ -122,7 +123,7 @@ t('指定单：闸候补必须验目标机 H2D，不许被遍历序在前的 A1m
   assert.deepStrictEqual(capture, [['1', 'R20261220-003']], '验收必须触发在目标机 H2D（id=1）——实案里旧代码跑去验 A1mini');
 });
 
-t('指定机没挂闸：退回全队搜索（v150 旧行为兜底保留）', async () => {
+t('v204 指定机没挂闸：不得回退全队验别人板（002 混入 A1mini 判定实案）', async () => {
   const capture = [];
   const fake = makeMatchFixture({
     queue: [{ recordId: 'R20261220-003', fileName: 'demo.stl', assignedPrinter: 'H2D' }],
@@ -132,10 +133,10 @@ t('指定机没挂闸：退回全队搜索（v150 旧行为兜底保留）', asy
     probeCapture: capture,
   });
   await fake.match('test');
-  assert.deepStrictEqual(capture, [['4', 'R20261220-003']], '目标机无闸时全队兜底照旧');
+  assert.deepStrictEqual(capture, [], '指定机无闸 → 不触发任何验收（等目标机自己的轮次），绝不验 A1mini 的板');
 });
 
-t('指定机挂闸但不可收尾（打印中）：退回全队搜索', async () => {
+t('v204 指定机挂闸但不可收尾（打印中）：同样不得回退全队验别人板', async () => {
   const capture = [];
   const fake = makeMatchFixture({
     queue: [{ recordId: 'R20261220-003', fileName: 'demo.stl', assignedPrinter: 'H2D' }],
@@ -148,7 +149,7 @@ t('指定机挂闸但不可收尾（打印中）：退回全队搜索', async ()
     probeCapture: capture,
   });
   await fake.match('test');
-  assert.deepStrictEqual(capture, [['4', 'R20261220-003']], 'H2D 在打不可收尾 → 全队兜底命中 A1mini');
+  assert.deepStrictEqual(capture, [], 'H2D 在打不可收尾 → 保持排队，绝不回退命中 A1mini（v204）');
 });
 
 t('无指定单：本单自身恢复闸所在机优先（recover- 闸 rid=recordId）', async () => {

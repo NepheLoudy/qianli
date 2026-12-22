@@ -109,12 +109,12 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.strictEqual(trays[1].remain, 912, '右口余量克数: ' + trays[1].remain);
     assert.strictEqual(trays[1].active, true);
     await c.disconnect();
-    // 单口机型（5M 基础款无 left 字段）→ 单条「进料口」
+    // v203b：单口机（5M 基础款无 left 字段）→ 单条「右进料口」——槽名固定为物理位（右口），不再随对端口存在性跳变（隔离标记静默失效根因）
     const single = new FlashforgeClient(PRINTER);
     single.state = { ...DETAIL_INNER, leftTemp: null, leftTargetTemp: null, estimatedLeftWeight: null };
     const t1 = single.getAmsTrays();
     assert.strictEqual(t1.length, 1);
-    assert.strictEqual(t1[0].slot, '进料口');
+    assert.strictEqual(t1[0].slot, '右进料口');
     assert.strictEqual(t1[0].remain, 912);
     // v189（曼波问「你确定 A5P 里装的是 PLA 吗」）：屏幕装载申报字段 left/rightFilamentType
     // 采信进 type——此前该字段根本没读，白白瞎掉闪铸唯一的料型感知通道
@@ -129,6 +129,19 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     const tu = undecl.getAmsTrays();
     assert.strictEqual(tu[0].type, '', '未申报=如实空');
     assert.strictEqual(tu[1].type, '', '未申报=如实空');
+    // v203（12-23 曼波「a5p 只有一个进料口」实锤）：**不存在的口固件也上报 0**
+    // （leftTemp=0 / estimatedLeftWeight=0 是默认值，不是「有值」）——旧判据用 != null
+    // → 两个口都判成存在 → 单口机被造出两把料（且特种槽隔离清单按槽名匹配 → 标错口
+    // = 真料口仍裸奔）。新判据：温度>0 或 余量>0 或 申报了料型 才有该口。
+    const zeroLeft = new FlashforgeClient(PRINTER);
+    zeroLeft.state = {
+      ...DETAIL_INNER,
+      leftTemp: 0, leftTargetTemp: 0, estimatedLeftWeight: 0, leftFilamentType: '',
+      rightTemp: 23.65, rightTargetTemp: 0, estimatedRightWeight: 0, rightFilamentType: '',
+    };
+    const tz = zeroLeft.getAmsTrays();
+    assert.strictEqual(tz.length, 1, 'leftTemp=0/weight=0/type 空 → 该口不存在（实测 A5P 形状）：' + JSON.stringify(tz.map((t) => t.slot)));
+    assert.strictEqual(tz[0].slot, '右进料口', '单口机槽名落「右进料口」（v203b 稳定名）');
   });
 
   await ok('cameraUrl：优先 /detail 下发，回退 8080 出厂默认', async () => {

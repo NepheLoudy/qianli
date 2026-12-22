@@ -447,6 +447,20 @@ class Dispatcher {
           require('./services/visualRecorder').recordEvent(printer.name || printer.id, `print-${event}`, { event, gcodeState: rawStatus && rawStatus.print && rawStatus.print.gcode_state });
         } catch (err) { console.warn('[录像索引] 事件落档失败（不阻塞）:', err.message); }
       }
+      // v205（P1-2 补链，C 域审查实锤「clear 无生产调用方」）：**打印成功启动 = 供料通道已验证可用**
+      // → 清该机的「外挂盘不可用」登记。头注承诺的「恢复即清」此前无实现 → 人工装完料后
+      // 该机仍被预拦 2h（TTL），下一单白等。修法：开打成功即清（供得上料=外挂盘可用）。
+      if (event === 'start') {
+        try {
+          const spool = require('./spoolUnavailable');
+          if (spool.isUnavailable(printer.name)) {
+            spool.clear(printer.name);
+            console.log(`[外挂盘] ${printer.name} 开打成功（供料通道已验证）→ 清「外挂盘不可用」登记，下一单恢复可选该外挂盘`);
+          }
+        } catch (err) {
+          console.warn('[外挂盘] 登记清理失败（不阻塞）:', err.message);
+        }
+      }
       const task = this.printing.get(printer.id);
       const external = this.externalBusy.get(printer.id); // v131：机端直打（无系统任务）的占用标记
       if (event === 'finish') {
@@ -521,6 +535,24 @@ class Dispatcher {
           task ? `单据：${task.applicationNo || task.recordId}（${(task.fileName || '').slice(0, 50)}）` : '',
           'paused',
         );
+        // v204（12-23 曼波「双态隔离」裁决）：机端报「外挂料盘耗材用尽/未检测到」
+        // （HMS 07FE/07FF-2000-0002-0001/0002）= **实装态失效的实锤**——外挂盘登记着料
+        // （登记态）但机器送不出（实装态：盘没插进机器 / 料传感器摆臂卡滞）。
+        // 此时把该机外挂盘登记为不可用（TTL 内自动分发不再选它）——
+        // 治 X1C R20261222-009 实案：AMS 三槽是普通 PETG、外挂登记 PETG-CF，
+        // 单喷嘴互斥规则把池收窄到只剩外挂 CF → CF 单被确定性映射到送不出料的外挂盘 →
+        // 开打 275 秒 PAUSE progress=0 → v159c 熔断当「文件级失败」取消（单白跑+料白耗）。
+        // 关键：熔断的语义是「文件级失败」，而本例真因是**供料通道失效**——本条登记
+        // 让下一单不再踩同一个坑（改走 AMS 或转人工），并把真因写进日志。
+        try {
+          const spool = require('./spoolUnavailable');
+          const rawCode = hmsCode || printer.failReason || printer.printError || '';
+          if (spool.isSpoolSpentCode(rawCode)) {
+            spool.mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
+          }
+        } catch (err) {
+          console.warn('[分发] 外挂盘不可用登记失败:', err.message);
+        }
         if (task) {
           storeSafe(() => reservationStore.appendHistory(task.recordId,
             `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');

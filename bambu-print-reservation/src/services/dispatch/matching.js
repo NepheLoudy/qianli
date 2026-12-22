@@ -84,8 +84,19 @@ function installMatching(proto, helpers = {}) {
         })();
         if (targetEntry && holdAcceptable(targetEntry)) {
           holdEntry = targetEntry;
-        } else {
+        } else if (!task.assignedPrinter) {
+          // v204（12-23 曼波「c5p 真的在工作吗」追问实锤——002 指定 C5P，轨迹里却混进
+          // A1mini 的视觉判定记录）：**指定机的单不得全队回退验别人的板**。
+          // v194 缺陷①当年只修了「目标机解析」（targetEntry），漏了这条 fallback：
+          // 指定机挂闸但暂不可收尾（忙/失败残留）时，仍会退回全队找第一个「可收尾持闸机」
+          // → 视觉模块跑去验 A1mini 的板、本单轨迹被写进 A1mini 的判定进度——
+          // 003 实案同型的「假进度」又在 002 复现。指定 = 意图边界：验板只能验目标机的板，
+          // 别人的闸由别人的队列轮次触发（每 60s queue-sweep，不缺这一轮）。
           holdEntry = [...this.receiptHold.entries()].find(holdAcceptable);
+        } else {
+          // 指定机持闸但不可收尾：本单就在目标机闸上排队等，视觉验收由目标机自己的
+          // 队列轮次/取件回执触发，不需要现在找替身机。
+          holdEntry = null;
         }
         if (holdEntry) {
           this._acceptanceOnDispatch(holdEntry[0], task.recordId).catch((err) =>

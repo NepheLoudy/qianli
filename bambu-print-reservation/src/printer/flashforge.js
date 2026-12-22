@@ -352,10 +352,32 @@ class FlashforgeClient {
       remain: weight != null && Number(weight) > 0 ? Math.round(Number(weight)) : null,
       remainUnit: 'g',
     });
-    const hasLeft = this.state.leftTemp != null || this.state.estimatedLeftWeight != null;
-    const hasRight = this.state.rightTemp != null || this.state.estimatedRightWeight != null;
+    // v203（12-23 曼波「a5p 只有一个进料口」实锤）：**进料口存在性判据不能用 != null**。
+    // 固件对不存在的口也上报 0（leftTemp=0 / estimatedLeftWeight=0 是默认值，不是「有值」）
+    // → 原判据把两个口都判成存在 → 5M 单口机型（A5P）被造出**两个**槽位：
+    //   ①观察台显示「左进料口 + 右进料口」两把料，实际只有一把（且是哪把不确定）；
+    //   ②特种槽隔离清单按槽名匹配——标错口 = 隔离了不存在的槽，真料口仍裸奔。
+    // 正解：**有证据才算存在**——温度>0（有料在加热）或余量>0（有料）或申报了料型。
+    // 无证据 = 该口不存在（A5P 实测：leftTemp=0/leftWeight=0/type="" → 不存在；
+    //           rightTemp=23.6 → 存在，槽名落「进料口」）。
+    const portExists = (temp, weight, declaredType) => (
+      (temp != null && Number(temp) > 0)
+      || (weight != null && Number(weight) > 0)
+      || Boolean(normalizeDeclaredType(declaredType))
+    );
+    const hasLeft = portExists(this.state.leftTemp, this.state.estimatedLeftWeight, this.state.leftFilamentType);
+    const hasRight = portExists(this.state.rightTemp, this.state.estimatedRightWeight, this.state.rightFilamentType);
+    // v203b（12-23 隔离标记静默失效根因）：**槽名必须稳定**。
+    // 旧口径的名字跟着「左口是否存在」跳变：同一把物理右口，
+    //   左口有值 → 叫「右进料口」；左口无值 → 叫「进料口」。
+    // 特种槽隔离清单按**槽名字符串**存（specialSlotsStore.set(printerName, [槽名])），
+    // 名字一跳 → 清单里的旧名再也匹配不上 → **隔离静默失效，无告警**（最坏情形：
+    // 特种料口裸奔被自动分发选中 = 废件）。
+    // 正解：槽名**只由物理位决定**（左口→左进料口 / 右口→右进料口），不再受对端口影响；
+    //   单口机（只有右口有值）也一律叫「右进料口」→ 同一台机名字恒定。
+    //   展示层要区分「单口机」由前端/文案表达，不靠改名。
     if (hasLeft) push('左进料口', this.state.estimatedLeftWeight, this.state.leftFilamentType);
-    if (hasRight) push(hasLeft ? '右进料口' : '进料口', this.state.estimatedRightWeight, this.state.rightFilamentType);
+    if (hasRight) push('右进料口', this.state.estimatedRightWeight, this.state.rightFilamentType);
     return trays;
   }
 

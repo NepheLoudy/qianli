@@ -222,14 +222,38 @@ function trayPreferred(tray, preferSrc) {
  * 规则合集：①type 非空（无料外挂盘/占位槽不可见，v142）②trayAllowed(materialExclude)
  * ③特种槽隔离（v124：AMS 未录入特种料的槽不可自动映射）④v182 分型互斥：单喷嘴机
  * 外挂在位（type 非空）→ 只看外挂（机端单料道物理事实）；双喷嘴机/无外挂 → 全池。
+ * ⑤v203 外挂盘不可用预拦（曼波 12-23 裁决）：机端报过「外挂料盘耗材用尽/未检测到」
+ *   （HMS 07FE/07FF-2000-0002-0001/0002）→ 该机外挂盘在 TTL 内不进池——
+ *   治「登记态≠实装态」：机端 AMS 三槽是普通 PETG、外挂盘登记着 CF，池里只剩 CF
+ *   → PETG-CF 单被确定性映射到送不出料的外挂盘 → 开打 275 秒 PAUSE progress=0 →
+ *   v159c 熔断当「文件级失败」取消（X1C R20261222-009 实案，单白跑 + 料白耗 + 机器挂 PAUSE）。
+ * ⑥v204 双态隔离（曼波 12-23 物理判据：「外挂的装填和卸载需要人工，没人来做就是
+ *   AMS 能用；外挂填入的时候 AMS 也不可能自己退出来」）——**外挂槽的「在不在机器上」
+ *   与「登记着什么料」是两件事**：
+ *   - 登记态（机端料位登记）：外挂盘上记着 PETG-CF → 材料匹配时它是候选；
+ *   - 实装态（物理在不在机）：机端当前报文里**有没有这个外挂域**（H2 新世代
+ *     `print.vir_slot` / 老世代 `print.vt_tray`）——没报 = 盘没插进机器 = 送不出料。
+ *   X1C 实测：实时 raw.print=null（当前**没有**外挂域）但 manager 快照里还挂着
+ *   「外挂料盘·右 PETG-CF」（拔盘前的旧登记残留）→ 池被收窄到只剩 CF → 白跑。
+ *   正解：**外挂槽只在「当前报文确实报了它」时才算在场**（registrationAge 判据见
+ *   client.js getAmsTrays 的 externalPresent 计算）——陈旧登记态不得进池。
  */
 function candidateTrays(printer, { exclude } = {}) {
   const specialSlots = (() => { try { return require('../specialSlotsStore').get(printer.name); } catch { return []; } })();
+  // v203：外挂盘不可用 → 该机所有外挂槽本轮不可选（AMS 槽照常，见 all 过滤）
+  let spoolBlocked = false;
+  try { spoolBlocked = require('../spoolUnavailable').isUnavailable(printer.name); } catch { spoolBlocked = false; }
   const all = (printer.ams || []).filter((t) => t.type
     && trayAllowed(t, exclude)
-    && !specialSlots.includes(t.slot));
+    && !specialSlots.includes(t.slot)
+    // v204 双态：外挂槽的实装态判据——当前报文没报这个外挂域 = 盘没插进机器（送不出料）
+    // → 不得进池（陈旧登记态残留不算在场）
+    && !(t.external && t.externalPresent === false)
+    && !(spoolBlocked && t.external));
   const extTrays = all.filter((t) => t.external);
   const singleNozzle = !Array.isArray(printer.nozzles) || printer.nozzles.length < 2;
+  // v203：单喷嘴机且外挂盘被判不可用 → 不再「只看外挂」（否则池空 → 必然无料匹配转人工）；
+  // 改为退回全池（AMS 侧还有料就用 AMS），这是「装完料/换 AMS 打印」的正常路径。
   return singleNozzle && extTrays.length ? extTrays : all;
 }
 
