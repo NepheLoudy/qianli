@@ -343,6 +343,24 @@ async function loopTick(name) {
     return;
   }
   st.holdPausedLogged = false;
+  // v207（12-23 C5P R20261223-002 实案：上传被掐 terminated → 单白跑）：
+  // **上传/开打期录像让位**——上传是刚需（大文件走同一条 WiFi），此时录像价值最低。
+  // 实证：002 上传 65KB gcode 期间，C5P 录像正以 @10fps 全速拉 MJPEG → 上传连接被掐断
+  //（terminated；轮询正常 = 机器活、网络通，只是上传通道被挤爆）。
+  // 口径与「持闸期让位」同源：让位 5 分钟后复查，不计失败、不停录像服务（只是这轮不拉流）。
+  // ⚠ 判据用「机端正在准备/打印」而非「分发中」——分发窗口短且状态在 dispatcher 私有集合里；
+  //   机端上传期（状态=准备中/切片中/打印中）才真正挤带宽。
+  const busyUploading = ['准备中', '切片中', '打印中'].includes(String(printer.status || ''))
+    || String(printer.gcodeState || '').toUpperCase() === 'PREPARE';
+  if (busyUploading) {
+    if (!st.uploadPausedLogged) {
+      st.uploadPausedLogged = true;
+      log(`${name} 机端上传/开打中——录像让位拉流（上传是刚需，避免上传通道被掐），5 分钟后复查`);
+    }
+    scheduleLoop(name, STALE_RETRY_MS);
+    return;
+  }
+  st.uploadPausedLogged = false;
   if (activeFfmpeg >= MAX_CONCURRENT) { scheduleLoop(name, 30000); return; } // 资源护栏满载让路，不计失败
   const tier = currentTier(name);
   const r = await recordSegment(printer, tier);
@@ -434,7 +452,7 @@ function pollMachines() {
     for (const p of camMachines) {
       seen.add(p.name);
       if (!loops.has(p.name)) {
-        loops.set(p.name, { timer: null, failCount: 0, backoffUntil: 0 });
+        loops.set(p.name, { timer: null, failCount: 0, backoffUntil: 0, uploadPausedLogged: false });
         if (p.camera === 'mjpeg') mjpegFps.set(p.name, initialFps(p));
         log(`${p.name} 录制循环启动（通道：${p.camera === 'rtsp' ? 'RTSP 直连' : `本地 MJPEG 代理 @${mjpegFps.get(p.name)}fps 起步`}${p.camera === 'mjpeg' ? '，自校准中' : ''}）`);
         scheduleLoop(p.name, 2000 + Math.floor(Math.random() * 8000)); // 错峰起跑，防六机同秒拉流

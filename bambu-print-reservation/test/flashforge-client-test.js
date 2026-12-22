@@ -272,6 +272,129 @@ const DETAIL = { code: 0, detail: DETAIL_INNER };
     assert.ok(call.opts.body.has('gcodeFile'));
   });
 
+  await ok('v206 busy 自愈：uploadGcode code=2 → 自动清屏一次 → 重传成功', async () => {
+    // 12-23 C5P 实案：上一单打完的屏幕弹窗挡住下一单上传（code=2 Printer is busy）
+    // → 002 三次分发全挂同一前置条件 → 重试耗尽转人工，单白跑
+    let uploadCount = 0;
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') {
+        uploadCount++;
+        if (uploadCount === 1) return { ok: true, status: 200, text: async () => JSON.stringify({ code: 2, message: 'Printer is busy' }) };
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, message: 'ok' }) };
+      }
+      if (p === '/control') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, message: 'Success' }) };
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    const buf = Buffer.from('FAKEGCODE');
+    const r = await c.uploadBuffer(buf, 'print_r999.gcode', { printNow: false });
+    assert.strictEqual(uploadCount, 2, 'busy 后应重传一次（共 2 次 uploadGcode）');
+    assert.ok(r && Number(r.code) === 0, '重传应成功');
+    const ctrl = calls.find((x) => x.path === '/control');
+    assert.ok(ctrl, 'busy 后应发清屏指令 /control');
+    const body = JSON.parse(ctrl.opts.body);
+    const inner = JSON.parse(body.payload); // sendCommand 把 cmd/args 包进 payload 串
+    assert.strictEqual(inner.cmd, 'stateCtrl_cmd', '清屏命令名');
+    assert.strictEqual(inner.args.action, 'setClearPlatform', '清屏动作');
+  });
+
+  await ok('v206 busy 自愈边界：清屏后仍 busy → 报错并保留人工提示（不无限重试）', async () => {
+    let uploadCount = 0;
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') {
+        uploadCount++;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 2, message: 'Printer is busy' }) };
+      }
+      if (p === '/control') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, message: 'Success' }) };
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    let err = null;
+    try { await c.uploadBuffer(Buffer.from('X'), 'print_r998.gcode', { printNow: false }); } catch (e) { err = e; }
+    assert.ok(err, '仍 busy 必须抛错');
+    assert.ok(/Printer is busy/.test(err.message), '保留 busy 语义：' + err.message);
+    assert.strictEqual(uploadCount, 2, '只重试一次，不无限重试');
+  });
+
+  await ok('v208 busy 形态必须带 [等弹窗] 标记（清屏 ACK 空转实测——远程清不掉，只能人点屏幕）', async () => {
+    // 12-23 C5P 真机取证：setClearPlatform 返 code:0 Success 但弹窗不动，1.5s 后重传
+    // 照样 busy（关相机流后同此；printNow=true / jobCtl cancel / 五种 stateCtrl action
+    // 全不奏效）——远程清屏是 ACK 空转。busy 不能靠重试自愈，得上报成「等弹窗」形态
+    // 让分发层走自动恢复链（机端 FINISH→IDLE = 弹窗被点掉 → 自动恢复分发）。
+    let uploadCount = 0;
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') {
+        uploadCount++;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 2, message: 'Printer is busy' }) };
+      }
+      if (p === '/control') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, message: 'Success' }) };
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    let err = null;
+    try { await c.uploadBuffer(Buffer.from('X'), 'print_r997.gcode', { printNow: false }); } catch (e) { err = e; }
+    assert.ok(err, '仍 busy 必须抛错');
+    assert.ok(err.message.includes('[等弹窗]'), 'busy 错误必须带 [等弹窗] 标记（下游按标记判定等弹窗形态）：' + err.message);
+    assert.strictEqual(uploadCount, 2, '只重试一次');
+  });
+
+  await ok('v208 busy 形态：清屏请求自身失败（RST）也仍按等弹窗上报（保守——宁可多等一次人点屏幕）', async () => {
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 2, message: 'Printer is busy' }) };
+      }
+      if (p === '/control') throw new Error('terminated'); // 清屏通道被掐
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    let err = null;
+    try { await c.uploadBuffer(Buffer.from('X'), 'print_r996.gcode', { printNow: false }); } catch (e) { err = e; }
+    assert.ok(err, '清屏失败必须抛错');
+    assert.ok(err.message.includes('[等弹窗]'), '清屏失败仍带 [等弹窗] 标记：' + err.message);
+    assert.ok(err.message.includes('terminated'), '清屏失败原因要如实带出：' + err.message);
+  });
+
+  await ok('v208 非 busy 失败码不得带 [等弹窗] 标记（避免把真故障当等弹窗）', async () => {
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 5, message: 'Storage error' }) };
+      }
+      if (p === '/control') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, message: 'Success' }) };
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    let err = null;
+    try { await c.uploadBuffer(Buffer.from('X'), 'print_r995.gcode', { printNow: false }); } catch (e) { err = e; }
+    assert.ok(err, '非 busy 失败必须抛错');
+    assert.ok(!err.message.includes('[等弹窗]'), '非 busy 失败不得带等弹窗标记：' + err.message);
+  });
+
+  await ok('v206 非 busy 失败码不得触发清屏（避免掩盖真故障）', async () => {
+    let ctrlCount = 0;
+    global.fetch = async (url, opts = {}) => {
+      const p = new URL(url).pathname;
+      calls.push({ path: p, url, opts });
+      if (p === '/uploadGcode') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 1, message: 'file too large' }) };
+      if (p === '/control') { ctrlCount++; return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0 }) }; }
+      return { ok: false, status: 404, text: async () => 'no route' };
+    };
+    const c = new FlashforgeClient(PRINTER);
+    let err = null;
+    try { await c.uploadBuffer(Buffer.from('X'), 'print_r997.gcode', { printNow: false }); } catch (e) { err = e; }
+    assert.ok(err, '应抛错');
+    assert.strictEqual(ctrlCount, 0, '非 busy 失败不得清屏');
+  });
+
   await ok('startFile → /printGcode（fileName + leveling 关）', async () => {
     mockFetch({ '/printGcode': { code: 0 } });
     const c = new FlashforgeClient(PRINTER);

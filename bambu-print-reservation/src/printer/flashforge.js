@@ -59,6 +59,14 @@ const HTTP_TIMEOUT_MS = 8000;
 // 上传/开打专用超时（2026-10-18 A5P `terminated` 实案：1MB gcode 上传被 8s 掐断）
 const UPLOAD_TIMEOUT_MS = Number(process.env.FF_UPLOAD_TIMEOUT_MS || 120 * 1000);
 const PRINT_TIMEOUT_MS = Number(process.env.FF_PRINT_TIMEOUT_MS || 60 * 1000);
+// v208（12-23 C5P 实测取证）：闪铸 uploadGcode 返回 code=2「Printer is busy」= 机端
+// 停在「打印完成」弹窗页（status=completed → FINISH），挡住下一单的文件上传。
+// 实锤**远程清不掉**：setClearPlatform 返回 code:0 Success 但重传照样 busy；
+// 关相机流后同此；printNow=true / jobCtl cancel / 五种 stateCtrl action 全不奏效。
+//   → busy 不能靠重试自愈，得上报成「等弹窗」形态走自动恢复链（机端 FINISH→IDLE
+//     = 弹窗被点掉 → sweepGivenUpDialogRecovery 自动恢复分发）。
+// 载体 = 错误消息里的稳定标记（下游按标记判定，不解析措辞——文案会改，标记不能改）。
+const BUSY_DIALOG_MARKER = '[等弹窗]';
 
 // v191（12-19 晚 P0 实锤）：固件申报料型的「未申报」哨兵值归一——
 // 闪铸固件把空申报写成字符串 "None"（Python None 的 JSON 序列化），不是空串。
@@ -650,8 +658,54 @@ class FlashforgeClient {
     // code!==0 一律失败（2026-10-18 A5P：busy=code:2，旧判据 >=400 会当成功继续开打）
     if (!res.ok || (data && data.code != null && Number(data.code) !== 0)) {
       const msg = (data && data.message) || text.slice(0, 200);
+      // v206（12-23 闪铸C5P 实案：R20261223-002 三次分发全挂在同一前置条件）：
+      //   ① uploadGcode 失败(HTTP 200) code=2「Printer is busy」
+      //   ② 下一轮 fetch failed（网络）
+      //   ③ 再一轮 terminated（连接被掐）
+      //   → 分发重试耗尽转人工，单白跑一趟。
+      // 真根因 = **上一单打完的屏幕弹窗挡住了下一单上传**（闪铸「打印完成」页不自动清）——
+      //   文档口径的解法就是 clearScreenDialog（stateCtrl_cmd setClearPlatform，等价屏幕
+      //   点掉弹窗），但此前只在人工端点用，上传链**没有**用它自愈。
+      // 修法：code=2（busy）→ 自动清屏一次 → 重传一次。仍 busy 才报错（人工介入）。
+      // ⚠ 只对 code=2 生效（明确的 busy 语义）；其他失败码不乱清屏（避免掩盖真故障）。
+      // v208（12-23 取证实锤）：**清屏清不掉这个弹窗**——C5P 实测 setClearPlatform 返回
+      // code:0 Success，1.5s 后重传照样 code=2 busy；关相机流后同此；试 printNow=true /
+      // jobCtl cancel / 五种 stateCtrl action 全不奏效。**「清屏成功」是 ACK 空转**
+      // （与 12-07 A5P 实锤同款：远程清不掉，只能人点屏幕「确认」）。
+      //   → 因此 busy 不能靠重试自愈，必须**上报成「等弹窗」形态**让分发层走自动恢复链
+      //   （sweepGivenUpDialogRecovery：机端 FINISH→IDLE = 弹窗被点掉 → 自动恢复分发）。
+      //   载体 = 错误消息里的稳定标记（下游按标记判定，不靠文案措辞）。
+      if (data && Number(data.code) === 2) {
+        console.warn(`[闪铸] ${this.config.name} uploadGcode 报 busy（屏幕可能在打印完成/弹窗页）→ 自动清屏一次后重传`);
+        try {
+          await this.clearScreenDialog();
+          // 弹窗消失需要时间（固件处理 + 屏幕刷新）——等 1.5s 再重传
+          await new Promise((r) => setTimeout(r, 1500));
+          const res2 = await this.rawFetch('/uploadGcode', { method: 'POST', headers, body: form }, UPLOAD_TIMEOUT_MS);
+          const text2 = await res2.text();
+          let data2 = null;
+          try { data2 = JSON.parse(text2); } catch { /* 非 JSON */ }
+          if (res2.ok && (!data2 || data2.code == null || Number(data2.code) === 0)) {
+            console.log(`[闪铸] ${this.config.name} 清屏后重传成功（busy 自愈）`);
+            return data2;
+          }
+          const busy2 = Number(data2 && data2.code) === 2;
+          // v208：仍 busy = 弹窗没清掉（清屏 ACK 空转，实锤）——打稳定标记让分发层
+          // 走「等弹窗自动恢复」链，而不是拿通用失败文案让人工猜。
+          const busyHint2 = busy2
+            ? `（打印机忙碌：已自动清屏一次仍 busy${BUSY_DIALOG_MARKER}——请在打印机屏幕上点掉后重试）`
+            : '';
+          throw new Error(`uploadGcode 失败(HTTP ${res2.status}): ${(data2 && data2.message) || text2.slice(0, 200)}${busyHint2}`);
+        } catch (err) {
+          if (String(err.message || '').startsWith('uploadGcode 失败')) throw err;
+          // 清屏本身失败 → 带上原始 busy 语义报错（不要把清屏异常伪装成上传异常）
+          // v208：清屏请求自己被 RST/网络失败 —— 但这**不能**改判「等弹窗」：清屏失败
+          // 说明通道问题，不是弹窗。仍按 busy 上报并带标记（保守：宁可多等人点一次屏幕）。
+          throw new Error(`uploadGcode 失败(HTTP ${res.status}): ${msg}（打印机忙碌：屏幕可能停在打印完成/弹窗页${BUSY_DIALOG_MARKER}；自动清屏也失败：${err.message}——请在打印机屏幕上点掉后重试）`);
+        }
+      }
       const busyHint = Number(data && data.code) === 2
-        ? '（打印机忙碌：屏幕可能停在打印完成/弹窗页——请在打印机屏幕上点掉后重试）'
+        ? `（打印机忙碌：屏幕可能停在打印完成/弹窗页${BUSY_DIALOG_MARKER}——请在打印机屏幕上点掉后重试）`
         : '';
       throw new Error(`uploadGcode 失败(HTTP ${res.status}): ${msg}${busyHint}`);
     }

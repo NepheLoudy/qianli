@@ -232,6 +232,12 @@ check('v188 RTSPS timelapse 呼吸间隔（曼波归因令：v181 常驻拉流�
   assert.ok(src.includes('watchdogFailCount'), '挂死态须单列计数（不占普通失败名额）');
   assert.ok(src.includes('WATCHDOG_BACKOFF_MS'), '挂死态须有长退避常量');
   assert.ok(src.includes('拉流对链路是持续加害'), '挂死态退避需日志点名（可观测）');
+  // v207 上传期让位（12-23 C5P 002 实案：上传 65KB gcode 期间录像 @10fps 全速拉流 → 上传连接被掐
+  // terminated → 单白跑；轮询正常 = 机器活网络通，只是上传通道被挤爆）
+  assert.ok(src.includes('机端上传/开打中——录像让位拉流'), '上传期让位需日志点名（可观测）');
+  assert.ok(src.includes("['准备中', '切片中', '打印中']"), '上传期让位判据须覆盖准备中/切片中/打印中');
+  assert.ok(src.includes('uploadPausedLogged'), '上传期让位须有独立日志标记（避免重复刷屏）');
+
 });
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
