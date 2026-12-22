@@ -2746,3 +2746,43 @@
 - 测试：v203-offline-marking-test（13 项：三层锚+行为断言）；manager-display-status-test 更新为「在线伪 client」前提验 v114 等取件语义 + 新增失联优先级断言（4 项）。
 - 验证：部署后 P1S displayStatus=离线 ✅，其余五台在线态正常。
 - 同批（机器闲置窗口）：H2D/X1C/C5P 板位档案用当天空板实拍帧重标（C5P 保留 calib）；H2D 抬板后判空且板位与档案 100% 匹配；v202 守卫在 A1mini 实锤生效（「板面不可见→本征不采信」）。H2D 判空样本池从 5 帧涨到 76 帧（v202 改变了判定轨迹）。
+
+## v204 · 2026-12-23 · fix
+**指定机单不回退全队验板（R20261223-002 轨迹污染实案）**
+
+- 实案：002 指定 C5P，但轨迹里混进 A1mini 的判定条目——matching.js 的 holdEntry 查找在指定机不可用时回退成「扫全队 receiptHold」，把别的机器的验收态当成了本单的。
+- 修：`dispatch/matching.js`——`task.assignedPrinter` 存在时 holdEntry 只认目标机（`targetEntry` 可用即用，否则**不回退**、置 null）；只有自动匹配单才允许全队查找。
+- 测试：h2d-stuck-fix-test 更新为 v204 语义（指定机不回退）。
+
+## v205 · 2026-12-23 · fix
+**双态隔离补四形态覆盖 + 外挂盘登记开打成功即清（X1C PETG-CF 白跑结案）**
+
+- v204 审查（工位C P1-1）抓到双态隔离首版的盲区：拔盘形态固件可能报 `null`/`[]`/`{}`/缺键四种，`Boolean([])` 为真——「外挂不在场」判定实际没闭合。
+- 修 `client.js`：改**实体法**——`vir_slot` 过滤 `id>=254` 且有 tray_type/cols 的条目、`vt_tray` 要有 type/id；只要本轮报文带外挂域就按实体在场性记 `lastExternalReport`，全量报文（ams/device 在场）且无外挂域才记「不在场」；`getAmsTrays` 的外挂槽带 `externalPresent`，`candidateTrays` 过滤 `externalPresent===false` 的外挂槽。
+- 登记清理：dispatcher 开打成功（event=start）即 `spoolUnavailable.clear`——外挂盘上一次成功开打证明盘回来了，TTL 拉黑解除。
+- 测试：v204-dual-state-test 9 项（四形态全覆盖）。
+- 验证：X1C 拔外挂接 AMS 后，PETG 单不再映射到送不出料的外挂盘。
+
+## v206 · 2026-12-23 · fix
+**闪铸 uploadGcode busy(code=2) 自动清屏+重传一次（002 三连挂同一前置实案）**
+
+- 实案：002 三次分发全挂在 C5P `code=2 Printer is busy`——上一单打完的屏幕弹窗挡住下一单上传。
+- 修 `flashforge.js uploadBuffer`：busy → `clearScreenDialog`（stateCtrl_cmd setClearPlatform）→ 等 1.5s → 重传一次；仍 busy 报错带人工提示；只对 code=2 生效。
+- ⚠ v208 取证修正：**清屏是 ACK 空转**（Success 但弹窗不动，C5P 关流/换命令全试遍同此）——本条的「自愈」对完成弹窗无效，保留价值=防御未知的 busy 变体；真正的解法见 v208。
+
+## v207 · 2026-12-23 · fix
+**录像上传/开打期让位（判据=机端准备/打印态）**
+
+- 假设：002 上传 65KB 期间 C5P 录像 @10fps 拉流挤掉上传通道（terminated）→ `visualRecorder.js` 加让位：机端状态 准备中/切片中/打印中（或 gcodeState=PREPARE）时本轮不拉流，5 分钟复查。
+- ⚠ v208 取证修正：**该假设在 C5P 实案不成立**——上传失败时点录像段已在超时挂死态、且上传期机端状态仍是「已完成」（判据不触发）；34ms 即 RST 说明是固件主动拒收（弹窗）非带宽挤爆（A5P 对照上传两次全成功）。让位逻辑对拓竹 PREPARE 窗口仍有意义，保留；闪铸上传失败的正确归因走 v208。
+
+## v208 · 2026-12-23 · fix
+**闪铸 busy(code=2)=完成弹窗挡上传：按失败形态判定 + [等弹窗] 标记接自动恢复链（C5P 全套取证结案）**
+
+- 取证（C5P 真机，R20261223-002）：机端 `status=completed`（FINISH 弹窗页）→ uploadGcode 返 `code=2 Printer is busy` 或 34ms RST（同状态两形态）；轮询 /detail 全程 27-60ms 正常；`setClearPlatform` 返 Success 但弹窗不动（**ACK 空转实锤**，与 12-07 A5P 同族）；关相机流后同此；`printNow=true`/`jobCtl cancel`/五种 stateCtrl action/8899 文本口（C5P 不开）/**唯一文件名**/1KB 小文件全不奏效；**A5P 同参数对照上传两次全成功**（586/792ms code=0）——排除协议/体量/文件名/网络，锁定机器侧弹窗态。
+- 修两层：
+  - `flashforge.js`：busy 失败错误带稳定标记 `[等弹窗]`（`BUSY_DIALOG_MARKER`）——文案会改，标记不能改；清屏失败（RST）也带标记（保守：宁可多等人点一次）。
+  - `dispatch/pure.js` 新 `ffDialogBlockError(printer, err)` **按失败形态判**（v187 按机型判被实测推翻——「形态」与「机型」是两件事）：①busy 形态（带标记）→ 全闪铸机型成立（C5P 实测在案）；②terminated/RST 形态 → 仍只认 A5P 系（v187 结论保留）。
+  - `dispatcher.js` 终局+重试分支改用 `ffDialogBlockError` 打 `_rstDialogBlock` → `sweepGivenUpDialogRecovery`（10min 节奏）在机端 FINISH→IDLE（弹窗被点掉）后自动挂 recover- 闸恢复，经视觉验收后开打。
+- 测试：flashforge-client-test +3 项（标记必带/清屏失败也带/非 busy 不带）；dispatcher-test 形态判定 6 断言 + 锚点更新。
+- 遗留：002 在 v208 部署前进的放弃池、无标记——守望器（台式机 60s 轮询）盯 C5P IDLE 后 manual 恢复兜底；新失败单走标记自动恢复。
