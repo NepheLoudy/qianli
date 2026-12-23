@@ -397,6 +397,9 @@ class Dispatcher {
         // （本征特征法）另起 v172 批落地后，基准比对整体降级为旁证
         // this.sweepBaselineCandidate().catch((err) => console.error('[分发] 候选基准复核失败:', err.message));
         this.sweepGivenUpDialogRecovery().catch((err) => console.error('[分发] 弹窗恢复轮询失败:', err.message));
+        // v215（曼波令「耗材标签状态应当与耗材存在状态同步」）：特种槽同步巡检——
+        // 槽被取出（机端 type 空连续两轮确认）自动洗掉特种标记（空槽顶标记=新材料被隔离）。
+        try { this.sweepSpecialSlotSync(); } catch (err) { console.error('[特种槽同步] 失败:', err.message); }
       }, 10 * 60 * 1000);
       // v131b（008 撞机窗口实案）：部署重启后 manager 状态真空期+对账首轮要等 10 分钟
       // ——外部占用补登记延迟即撞板窗口（008 在重启后 1 分钟提交直发 H2D 实锤）。

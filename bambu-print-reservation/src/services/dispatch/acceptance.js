@@ -1131,6 +1131,48 @@ function installAcceptance(proto, helpers = {}) {
    * 护栏：只碰 RST+闪铸标记任务；恢复失败回池带标记下轮再试；挂 receiptTtlTimer
    * 10 分钟节奏（弹窗点到自动续，最长延迟一轮巡检）。
    */
+  /**
+   * v215（曼波 12-24 令「耗材标签状态应当与耗材存在状态同步，有发现某槽被取出就洗掉
+   * 特种和标记」）：特种槽同步巡检——特种标记是我们叠在机端料位上的**人工覆盖层**，
+   * 机端把丝取出后覆盖层不会自己消失（空槽顶着特种标记：新材料进场会被隔离、标记护着
+   * 空槽没有意义）。判定信号=机端该槽 type 已空（与 candidateTrays「type 非空才可见」
+   * 同口径）。护栏：
+   *   ①只信新鲜报文（stateStale 机不判定——断链不洗配置）
+   *   ②槽不在报文里（AMS 单元离线/缺报文）不判定——缺报文≠取出
+   *   ③连续 2 个巡检周期都空才洗（10min 节奏≈20min——防 AMS 瞬断假空）
+   * 洗的动作=specialSlotsStore 去掉该槽 + plaza 留痕。
+   */
+  proto.sweepSpecialSlotSync = function () {
+    const store = require('../specialSlotsStore');
+    const plaza = require('../plaza');
+    if (!this._specialEmptySeen) this._specialEmptySeen = new Map();
+    for (const [name, slots] of Object.entries(store.all())) {
+      if (!Array.isArray(slots) || !slots.length) continue;
+      const st = printerManager.getApiStates().find((p) => p.name === name);
+      if (!st || st.stateStale) continue; // ①断链不判定
+      for (const slot of [...slots]) {
+        const tray = (st.ams || []).find((t) => t.slot === slot);
+        if (!tray) continue; // ②槽不在报文=AMS 离线，不判定
+        const key = name + '/' + slot;
+        if (String(tray.type || '').trim()) {
+          this._specialEmptySeen.delete(key); // 有料：清确认计数
+          continue;
+        }
+        // type 空=丝被取出（与「type 非空才可见」同口径）
+        const seen = this._specialEmptySeen.get(key) || 0;
+        if (seen + 1 >= 2) {
+          this._specialEmptySeen.delete(key);
+          store.set(name, slots.filter((s) => s !== slot));
+          plaza.append({ event: '特种槽同步', title: `${name} 的「${slot}」已无料（连续两轮确认）——特种标记自动洗掉，槽位恢复普通匹配` });
+          console.log(`[特种槽同步] ${name} ${slot} 已空——特种标记洗掉`);
+        } else {
+          this._specialEmptySeen.set(key, seen + 1);
+          console.log(`[特种槽同步] ${name} ${slot} 本轮空（${seen + 1}/2）——下轮确认后洗标记`);
+        }
+      }
+    }
+  };
+
   proto.sweepGivenUpDialogRecovery = async function () {
     for (const [recordId, task] of [...this.givenUp.entries()]) {
       if (!task._rstDialogBlock) continue;
