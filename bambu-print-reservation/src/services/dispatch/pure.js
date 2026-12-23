@@ -538,6 +538,19 @@ function buildAmsMapping(task, printer, fileMeta) {
   } else {
     entries.push({ ams_id: 0, slot_id: 0 });
   }
+  // v213（12-23 H2D 外挂喂料泄露同日第二实案，曼波「以前都这样打」实锤的识别/分发流错误）：
+  // project_settings 声明的料可能多于板子实际用料（第二丝常是残留声明）。固件会给
+  // ams_mapping 未覆盖的声明料**自选料源**——003 第二声明料 PETG 未映射 → 固件自选
+  // 外挂 PETG-CF 喂料（打废）；历史件第二声明料是 PLA、落到 PLA 外挂无害所以从未暴露
+  // （X1C「泄露命中 PETG-CF」旧案疑同族）。修=映射表覆盖全部声明料：超出的声明料
+  // **跟随首条槽位**（板子不消费它们，只为堵死固件自选空间；同槽=零额外换料动作）。
+  // 耗材隔离=底层不变量（曼波 12-23 裁决）。
+  const projDecls = fileMeta && Array.isArray(fileMeta.projectFilaments) ? fileMeta.projectFilaments : null;
+  if (projDecls && projDecls.length > entries.length && entries[0]) {
+    for (let i = entries.length; i < projDecls.length; i++) {
+      entries.push({ ams_id: entries[0].ams_id, slot_id: entries[0].slot_id });
+    }
+  }
   const amsMapping = entries.map((e) => (e.ams_id >= 254 ? e.ams_id : e.ams_id * 4 + e.slot_id));
   // v169：shadow 评分结果随帧返回（dispatcher 落台账时并入 basis；shadow 不改 entries）
   return {

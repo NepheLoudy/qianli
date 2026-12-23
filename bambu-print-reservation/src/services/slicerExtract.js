@@ -288,14 +288,37 @@ function extractFrom3mf(buffer) {
   // （project_settings.extruder_ams_count，如 ["1#0|4#0","1#0|4#1"]——「AMS组#单元|外挂组#编号」）。
   // 实锤：第二喷头绑到外挂组 #1（该外挂装 PETG-CF）的文件，固件按绑定从外挂喂料，
   // 开打帧 ams_mapping（AMS 域槽位）压不住——历史成功件各喷头统一绑 #0。提取供分发闸判定。
+  // ⚠ extractRawParams 把值 String() 化（数组→逗号串），两种形态都收（v213 修正：
+  //   首版只认 Array.isArray → 真源恒 null → 闸死——mock 对真源错又双叒，端到端断言进 v213 测试）。
   let extruderAmsCount = null;
-  if (Array.isArray(raw.extruder_ams_count) && raw.extruder_ams_count.length) {
-    extruderAmsCount = raw.extruder_ams_count.map(String);
+  const eacRaw = raw.extruder_ams_count;
+  const eacArr = Array.isArray(eacRaw)
+    ? eacRaw.map(String)
+    : (typeof eacRaw === 'string' && eacRaw.length ? eacRaw.split(',').map((x) => x.trim()) : []);
+  if (eacArr.length) {
+    extruderAmsCount = eacArr;
+  }
+
+  // v213（12-23 同日第二实案同根）：project 全量料声明（含未被板子使用的残留声明槽位）。
+  // 固件会给 ams_mapping 未覆盖的声明料**自选料源**——003 的第二声明料 PETG 未映射 →
+  // 固件自选外挂 PETG-CF 喂料（泄露）。历史件第二声明料是 PLA、落到 PLA 外挂无害所以
+  // 从未暴露。开打帧映射必须覆盖全部声明料（buildAmsMapping v213 消费）。
+  // ⚠ extractRawParams 把 project_settings 的值全部 String() 化（数组→逗号串），两种形态都收。
+  let projectFilaments = null;
+  const asArr = (v) => (Array.isArray(v) ? v.map(String) : (typeof v === 'string' && v.length ? v.split(',').map((x) => x.trim()) : []));
+  const declTypes = asArr(raw.filament_type);
+  if (declTypes.length) {
+    const declCols = asArr(raw.filament_colour);
+    projectFilaments = declTypes.map((t, i) => ({
+      type: t,
+      colorHex: String(declCols[i] || '').replace('#', '').slice(0, 6).toUpperCase(),
+    }));
   }
 
   return {
     source, params, raw, diff, estMinutes, filaments, bedType, machineModel,
     extruderAmsCount,
+    projectFilaments,
     sliced: hasSlicedGcode(zip),
     plateGcodePath, // v170n：实际板 gcode 路径（单板 plate_2 也支持；多板=最小板号兜底，提交口拒收）
     plateGcodeCount, // v170n：板数（>1 = 多板切片产物，提交口拒收+前端提示）
