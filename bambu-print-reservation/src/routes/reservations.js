@@ -401,11 +401,23 @@ router.post('/', requireUser(), upload.fields([
               details: ['切片器左上板列表：右键多余板 → 删除板，只留一个后重新导出'],
             });
           }
+          // v212（曼波裁决「耗材隔离=底层不变量」）：喷头-外挂绑定一致性闸（提交口 fail-fast
+          // ——分发口同款闸兜底老单）。12-23 H2D 实案 R20261223-003：extruder_ams_count
+          // 绑定不一致（第二喷头绑外挂组#1 装 PETG-CF）→ 固件按绑定从外挂喂料打废。
+          const bind = require('../services/dispatch/pure').extruderBindingConflict(extracted.extruderAmsCount);
+          if (bind && bind.conflict) {
+            try { removeUploads(file, ...srcFiles); } catch { /* 已不存在 */ }
+            return res.status(400).json({
+              error: `「${fileName}」的喷头-外挂绑定不一致（各喷头分别绑外挂组 ${bind.groups.join(' 与 ')}）——实锤该形态固件会按外挂喂料打错耗材（CF 与基材完全异类）。请在 Bambu Studio 确认各喷头料源都落在 AMS 槽后重新切片提交`,
+              details: ['切片器右上料槽视图：逐喷头核对料源，外挂槽（PETG-CF 等）不得参与非 CF 单'],
+            });
+          }
           // 板型/用料清单随单入档（2026-10-16 真单批）：分发帧 bed_type 与 ams 映射的底料
           embeddedParams = {
             source: extracted.source, params: extracted.params, estMinutes: extracted.estMinutes,
             bedType: extracted.bedType || null, filaments: extracted.filaments || [],
             machineModel: extracted.machineModel || null, // 内嵌目标机型（2026-10-16：直通单品牌路由权威）
+            extruderAmsCount: extracted.extruderAmsCount || null, // v212 喷头-外挂绑定表（随单入档供分发闸）
             nozzleDiameters: extracted.nozzleDiameters || [], // 切片喷嘴口径（v97 喷嘴硬校验数据源）
             sliceWarnings: extracted.sliceWarnings || [], // 切片器告警（建议级，随单红标展示）
           };

@@ -356,6 +356,35 @@ function materialMatch(required, trayType) {
 }
 
 /**
+ * v212（12-23 H2D 外挂喂料泄露实案 R20261223-003，曼波裁决「PETG-CF 与 PETG 完全异类，
+ * 耗材隔离是底层不变量，不论什么情况都不该乱打」）：喷头-外挂绑定一致性闸。
+ *
+ * 机理：H2D 双喷头的切片文件在 project_settings.extruder_ams_count 里携带每个喷头的
+ * 料源组绑定（如 ["1#0|4#0","1#0|4#1"]——「AMS组#单元|外挂组#编号」）。实案：第二喷头
+ * 绑到外挂组 #1（装 PETG-CF）→ 固件按绑定直接从外挂喂料打废——开打帧 ams_mapping/
+ * ams_mapping2 只管 AMS 域槽位，压不住外挂域绑定。历史全部成功件的绑定=各喷头统一
+ * （["1#0|4#0","1#0|4#0"]）。
+ *
+ * 判据=各喷头的外挂绑定组**不一致** → 拒（只拦实证出错形态；统一绑定放行，不误伤正常单）。
+ * 解析失败的文件（无该字段/单喷头）不参与判定——提交口另有品牌/机型闸守门。
+ *
+ * @param {string[]|null} extruderAmsCount 文件提取的绑定表（slicerExtract v212 新字段）
+ * @returns {{conflict: boolean, groups: string[]}|null} null=文件无绑定表（不判定）；
+ *          conflict=true=绑定不一致（拒）。
+ */
+function extruderBindingConflict(extruderAmsCount) {
+  const list = Array.isArray(extruderAmsCount) ? extruderAmsCount.map(String) : [];
+  if (list.length < 2) return null;
+  const groups = list
+    .map((s) => (/\|\d+#([A-Za-z0-9]+)\s*$/.exec(s.trim()) || [])[1])
+    .filter((g) => g !== undefined && g !== '');
+  if (groups.length < 2) return null;
+  const uniq = [...new Set(groups)];
+  return { conflict: uniq.length > 1, groups: uniq };
+}
+
+
+/**
  * 指定机料位覆盖预检（v186 状态机提示）：文件用料逐条对该机实时料池（candidateTrays 单一
  * 真源）匹配——指定机料不够时分发层会按材料不匹配拒收（dispatcher err.rejection：落已取消
  * +残件闸），提单/审批选中指定机时提前告知。不可信态（失联/无料位/全特种隔离）ok=null
@@ -704,6 +733,7 @@ module.exports = {
   colorDistance,
   hexToRgb,
   materialMatch,
+  extruderBindingConflict,
   MATERIAL_TYPE_SENTINELS,
   materialTypeSentinel,
   materialCover,

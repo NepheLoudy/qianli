@@ -2819,3 +2819,17 @@
 - **机端直打守护适配**：无单任务 FAILED 两态全哑（已登记=只置闸零提醒；未及登记=连闸都没有）→ 证据门（新鲜 HMS/独立 printError/闪铸 errorCode）命中 → 群播「机端直打任务异常结束」；人因码/我方 stop → 静默（人自己点的取消不叫人）；置闸兜底保留。paused 播报本来就是机器级（回归锚防退化）。
 - 测试：v211-audit-fix-test 12 项（真形状行为 5 + 静态锚 7）；external-print-test/storage-hold-test 的 mock 假字段（rawState/raw.print）同步改真实形状——**「测试 mock 与生产数据两套形状」让两代 fail-safe 链空转，列入 NEVER 级教训**。
 - 实战背景：R20261223-003（零部件12_PETG）系统单在 H2D 打印中——闸释放→队列恢复自动派上，全链守护生效；部署重启后打印池正确恢复。
+
+## v212 · 2026-12-23 · fix
+**耗材隔离底层闸（曼波裁决「PETG-CF 与 PETG 完全异类，不论什么情况都不该乱打」）——H2D 外挂喂料泄露实案闭环**
+
+- 实案链（R20261223-003 零部件12_PETG @ H2D）：文件/映射/品牌闸全对（Bambu H2D 档 PETG 青、ams_mapping 发 AMS 槽3、特种槽排除生效）——但文件 `extruder_ams_count=["1#0|4#0","1#0|4#1"]`（第二喷头绑外挂组#1，装 PETG-CF）→ **固件按文件绑定从外挂喂料**，ams_mapping（AMS 域槽位）压不住外挂域绑定。历史全部成功件绑定统一（两组 #0）——唯一实据差异。
+- 修三层（同一判据单一真源 `pure.extruderBindingConflict`）：
+  - `slicerExtract` 提取 `extruder_ams_count` → meta.extruderAmsCount
+  - 提交口 fail-fast（400+清理上传，文案给重切指引）
+  - 分发口 fail-closed（noRetry 抛错，兜底提交时未提取的老单——与多板闸同款）
+  - 判据=各喷头外挂绑定组**不一致**即拒（只拦实证出错形态；统一绑定放行不误伤；C5P 档实测同字段统一形态不误伤）
+- 同批实证清点：CF 闸既有四处（materialMatch v161 / machineLearning v185c / candidateTrays / reservation CF 态判定）全部在位无缺；本次补的是第五处=唯一实证绕过路径（喷头绑定域）。
+- 事故副产物实锤：003 屏幕取消收尾 26 分钟后**固件自重启任务**（PREPARE→RUNNING 无在册单）——v211 直打守护首战抓到（机端直打异常结束→挂闸+播报）；我停机止损时归因错误（误判为「他的件的僵尸」，实为泄露任务），教训入记忆。
+- 测试：v212-extruder-binding-test 7 项（实案签名/统一放行/边界/混合形态/三层锚/文案可执行/v161 回归）。
+- 待续：识别流/分发流/机器读取流的更大规模审查（工位今天四次供应商故障，明日重派）；H2D「取消后自重启」守卫待裁决。

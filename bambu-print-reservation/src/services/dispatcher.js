@@ -37,6 +37,7 @@ const {
   colorDistance,
   hexToRgb,
   materialMatch,
+  extruderBindingConflict,
   MATERIAL_TYPE_SENTINELS,
   buildAmsMapping,
   ffDialogBlockPrinter,
@@ -1247,6 +1248,17 @@ class Dispatcher {
         // 抛错不能被「读取失败按默认下发」catch 吃掉
         if ((fileMeta && (fileMeta.plateGcodeCount || 0) > 1)) {
           throw new Error(`多板切片产物（含 ${fileMeta.plateGcodeCount} 个板的刀轨）——请只保留一块板重新导出后再提交（R20261207-007 实案：机端 0x0500-4003 拒打）`);
+        }
+        // v212（曼波裁决「耗材隔离=底层不变量，不论什么情况都不该乱打」）：喷头-外挂绑定
+        // 一致性闸——12-23 H2D 实案（R20261223-003）：文件 extruder_ams_count 绑定不一致
+        // （第二喷头绑外挂组#1，该外挂装 PETG-CF）→ 固件按绑定从外挂喂料打废，开打帧
+        // ams_mapping（AMS 域槽位）压不住外挂域绑定。老单（提交时未提取）分发时刻现读
+        // 补防（与上方多板闸同款 fail-closed）。noRetry=确定性失败（文件不重切不可能自愈）。
+        const bind = extruderBindingConflict(fileMeta && fileMeta.extruderAmsCount);
+        if (bind && bind.conflict) {
+          const e = new Error(`文件喷头-外挂绑定不一致（各喷头分别绑外挂组 ${bind.groups.join(' 与 ')}）——实锤该形态固件按外挂喂料打错耗材（CF 与基材完全异类）。请在切片器确认各喷头料源都落在 AMS 槽后重新切片提交`);
+          e.noRetry = true;
+          throw e;
         }
       }
       // 闪铸目标 + 3mf 工程文件（2026-10-16 曼波真机反馈批）：Orca 工程 .gcode.3mf（拿闪铸机子

@@ -284,8 +284,18 @@ function extractFrom3mf(buffer) {
     } catch { /* 解析失败按无内嵌处理 */ }
   }
 
+  // v212（12-23 H2D 外挂喂料泄露实案 R20261223-003）：喷头↔料源组绑定表
+  // （project_settings.extruder_ams_count，如 ["1#0|4#0","1#0|4#1"]——「AMS组#单元|外挂组#编号」）。
+  // 实锤：第二喷头绑到外挂组 #1（该外挂装 PETG-CF）的文件，固件按绑定从外挂喂料，
+  // 开打帧 ams_mapping（AMS 域槽位）压不住——历史成功件各喷头统一绑 #0。提取供分发闸判定。
+  let extruderAmsCount = null;
+  if (Array.isArray(raw.extruder_ams_count) && raw.extruder_ams_count.length) {
+    extruderAmsCount = raw.extruder_ams_count.map(String);
+  }
+
   return {
     source, params, raw, diff, estMinutes, filaments, bedType, machineModel,
+    extruderAmsCount,
     sliced: hasSlicedGcode(zip),
     plateGcodePath, // v170n：实际板 gcode 路径（单板 plate_2 也支持；多板=最小板号兜底，提交口拒收）
     plateGcodeCount, // v170n：板数（>1 = 多板切片产物，提交口拒收+前端提示）
