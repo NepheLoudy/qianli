@@ -51,24 +51,20 @@ function check(name, fn) {
     assert.deepStrictEqual(r.groups.sort(), ['0', '2']);
   });
 
-  await check('静态锚：提取层 extruderAmsCount 在位（extractor + 两处闸 + 随单入档）', () => {
+  await check('静态锚：绑定检查在位但降级为警告留痕（v213 归因修正：真泄露口=未映射声明料，已由全声明映射堵死）', () => {
     const ext = fs.readFileSync(path.join(__dirname, '../src/services/slicerExtract.js'), 'utf8');
     assert.ok(ext.includes('extruderAmsCount'), '提取字段在位');
-    assert.ok(ext.includes('raw.extruder_ams_count'), '读 project_settings 在位');
+    assert.ok(ext.includes("raw.extruder_ams_count"), '读 project_settings 在位');
     const sub = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
-    assert.ok(sub.includes('extruderBindingConflict(extracted.extruderAmsCount)'), '提交口闸在位');
+    assert.ok(sub.includes('extruderBindingConflict(extracted.extruderAmsCount)'), '提交口检查在位');
     assert.ok(sub.includes('extruderAmsCount: extracted.extruderAmsCount || null'), '随单入档在位');
+    assert.ok(!sub.includes('喷头-外挂绑定不一致（各喷头分别绑外挂组'), '提交口不再硬拒（v213 降级）');
     const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-    assert.ok(disp.includes('extruderBindingConflict(fileMeta && fileMeta.extruderAmsCount)'), '分发口闸在位（老单兜底）');
-    assert.ok(disp.includes('noRetry = true'), '确定性失败不重排');
-  });
-
-  await check('静态锚：闸的文案必须可执行（引导重切+点明异类语义）', () => {
-    const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-    const sub = fs.readFileSync(path.join(__dirname, '../src/routes/reservations.js'), 'utf8');
-    assert.ok(disp.includes('完全异类'), '分发口文案点明异类语义');
-    assert.ok(sub.includes('完全异类'), '提交口文案点明异类语义');
-    assert.ok(sub.includes('重新切片提交'), '提交口给重切指引');
+    assert.ok(disp.includes('extruderBindingConflict(fileMeta && fileMeta.extruderAmsCount)'), '分发口检查在位（老单兜底）');
+    assert.ok(disp.includes('v213 全声明映射已覆盖自选空间'), '警告文案带归因（v213 降级）');
+    // v213 全声明映射=真修（跟随首条槽位）
+    assert.ok(pureSrc().includes('ams_id: entries[0].ams_id'), '全声明映射跟随首条在位');
+    function pureSrc() { return fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8'); }
   });
 
   await check('回归：materialMatch 的 v161 CF 互斥闸仍在（PETG↔PETG-CF 双向 false）', () => {

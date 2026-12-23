@@ -401,16 +401,12 @@ router.post('/', requireUser(), upload.fields([
               details: ['切片器左上板列表：右键多余板 → 删除板，只留一个后重新导出'],
             });
           }
-          // v212（曼波裁决「耗材隔离=底层不变量」）：喷头-外挂绑定一致性闸（提交口 fail-fast
-          // ——分发口同款闸兜底老单）。12-23 H2D 实案 R20261223-003：extruder_ams_count
-          // 绑定不一致（第二喷头绑外挂组#1 装 PETG-CF）→ 固件按绑定从外挂喂料打废。
+          // v212→v213（同日迭代）：绑定不一致降级为**警告留痕**（不再硬拒）——真泄露口=
+          // 未映射声明料（v213 已修：buildAmsMapping 覆盖全部声明料）。绑定形状与泄露的
+          // 相关性被 v213 归因修正覆盖；extruderAmsCount 仍随单入档（见 embeddedParams）。
           const bind = require('../services/dispatch/pure').extruderBindingConflict(extracted.extruderAmsCount);
           if (bind && bind.conflict) {
-            try { removeUploads(file, ...srcFiles); } catch { /* 已不存在 */ }
-            return res.status(400).json({
-              error: `「${fileName}」的喷头-外挂绑定不一致（各喷头分别绑外挂组 ${bind.groups.join(' 与 ')}）——实锤该形态固件会按外挂喂料打错耗材（CF 与基材完全异类）。请在 Bambu Studio 确认各喷头料源都落在 AMS 槽后重新切片提交`,
-              details: ['切片器右上料槽视图：逐喷头核对料源，外挂槽（PETG-CF 等）不得参与非 CF 单'],
-            });
+            console.warn(`[提交] ${fileName} ⚠ 喷头-外挂绑定不一致（外挂组 ${bind.groups.join(' 与 ')}）——v213 全声明映射已覆盖自选空间，如再现错料带此标记回报`);
           }
           // 板型/用料清单随单入档（2026-10-16 真单批）：分发帧 bed_type 与 ams 映射的底料
           embeddedParams = {
