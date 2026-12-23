@@ -137,7 +137,7 @@ async function main() {
     const origStates = manager.getApiStates;
     manager.getApiStates = () => [{
       id: 9, name: 'H2D-EXT', model: 'H2D', autoDispatch: true, status: '故障', gcodeState: 'FAILED', stateStale: false,
-      subtaskName: '', rawState: { raw: { print: { nozzle_temper: 30, nozzle_target_temper: 0, bed_target_temper: 0, mc_percent: 0 } } },
+      subtaskName: '', nozzleTemp: 30, nozzleTargetTemp: 0, bedTargetTemp: 0, progress: 0,
     }];
     try {
       dispatcher._sweepExternal();
@@ -152,7 +152,7 @@ async function main() {
       dispatcher.receiptHoldAt.delete(9);
       manager.getApiStates = () => [{
         id: 9, name: 'H2D-EXT', model: 'H2D', autoDispatch: true, status: '故障', gcodeState: 'FAILED', stateStale: false,
-        rawState: { raw: { print: { nozzle_temper: 220, nozzle_target_temper: 220, bed_target_temper: 60, mc_percent: 37 } } },
+        nozzleTemp: 220, nozzleTargetTemp: 220, bedTargetTemp: 60, progress: 37,
       }];
       dispatcher.externalBusy.delete(9);
       dispatcher._sweepExternal();
@@ -170,7 +170,7 @@ async function main() {
     const origStates = manager.getApiStates;
     const stuck = () => [{
       id: 9, name: 'H2D-EXT', model: 'H2D', autoDispatch: true, status: '故障', gcodeState: 'FAILED', stateStale: false,
-      rawState: { raw: { print: { nozzle_temper: 30, nozzle_target_temper: 0, bed_target_temper: 0, mc_percent: 0 } } },
+      nozzleTemp: 30, nozzleTargetTemp: 0, bedTargetTemp: 0, progress: 0,
     }];
     manager.getApiStates = stuck;
     try {

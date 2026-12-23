@@ -175,11 +175,13 @@ function installExternal(proto, helpers = {}) {
       }
       this._healExternalBusy(st, pid, status, now); // v178 P1：事件丢失自愈（方法化供非自动机路径共用）
       if (!failedStuck || this.externalBusy.get(pid)?.event === 'failed-stuck') continue;
-      const raw = (st.rawState && st.rawState.raw && st.rawState.raw.print) || {};
-      const nozzle = Number(raw.nozzle_temper) || 0;
-      const nozzleTarget = Number(raw.nozzle_target_temper) || 0;
-      const bedTarget = Number(raw.bed_target_temper) || 0;
-      const percent = Number(raw.mc_percent) || 0;
+      // v211（审查 A 域 P1-3 实锤：getApiStates 无 rawState 字段——原判据恒 {} →
+      // 温度证据恒空闲 → 「真故障不误置闸」防线不存在+播报假数据「喷嘴 0°C」。
+      // 改读 printerStates 顶层归一字段（manager.getApiStates 已给 nozzleTemp 等）。
+      const nozzle = Number(st.nozzleTemp) || 0;
+      const nozzleTarget = Number(st.nozzleTargetTemp) || 0;
+      const bedTarget = Number(st.bedTargetTemp) || 0;
+      const percent = Number(st.progress) || 0;
       if (nozzle < 50 && nozzleTarget === 0 && bedTarget === 0 && percent === 0) {
         // 挂态空转：机端物理空闲（温度证据）但状态冻结在 FAILED——置保险闸打破排队死锁
         // ⚠ 故意不走 _gateSet（第三轮 C 线钉死）：保险闸必须保留下面刚写的 externalBusy

@@ -2807,3 +2807,15 @@
 - **结局（同日 ~04:00）**：C5P 冻结态自愈 → 守望器命中 IDLE → manual 恢复 → 002 正常开打并**打完**（PETG 黑槽2，20 层）——收尾链全绿（FINISH→取件闸 R20261223-002→「已完成」→等取件）。002 全案闭环。
 - 文档：C5P 协议差异与冻结态档案入 `PRINTER-LAN-API.md`（Creator 5 Pro 专节——四喷头/固件版本线/8899 不开/冻结态运维口径，此前该机型协议档案为空白）。
 - 遗留：冻结态机理未定（固件完成态会话未关闭/Creator 5 Pro 协议未覆盖的专有状态）；后续候选=给 C5P 冻结态放宽分发重试上限或回队重排（自愈后自动续，不躺放弃池）。
+
+## v211 · 2026-12-23 · fix
+**审查 A 域修复批（P0×1+P1×4）+ 机端直打守护适配（曼波令「不论系统发的件还是直接存储转移过去直接打印都要适配，提醒肯定要生效」）**
+
+- **P0 spoolUnavailable 判据形状错配（整链死路）**：HMS 条目是 {attr,code} 双字段（外挂盘断料=attr 0x07FE2000/code 0x00020002），旧 rawCode 拿十进制/镜像值拼不出带连字符四段全码 → `isSpoolSpentCode` 正则永不命中 → v203/v205 外挂盘预拦从上线起就是死路（X1C PETG-CF 白跑的复发防线不存在）。修=paused 路径用 `hmsFullCode(attr,code)` 拼真全码（07FE-2000-0002-0002）优先喂判据。测试留证：十进制/半截/镜像值断言 false。
+- **P1-2 sweepStorageHold 读不存在的 st.raw?.print?.sdcard**：恒 undefined → sdOK 恒 false → 存储熔断只有重启能解（v160 R4 想治的「插回 U 盘 3 天无人解」在代码层无解）→ 改读 printerStates 顶层 `sdcard`。
+- **P1-3 _sweepExternal FAILED 空转温度证据读不存在的 st.rawState**：恒 {} → 「真故障不误置闸」防线不存在+播报假数据（喷嘴 0°C）→ 改读顶层 `nozzleTemp/nozzleTargetTemp/bedTargetTemp/progress`。
+- **P1-4 v159c 早期失败熔断只做账面取消不停机**：机端残留 PAUSE、DM 谎称「机器已释放」、残件闸被对账「暂停∈工作态」当过时清掉护航 → 先 `stopWithRetry`（取消语义，humanStopRequested 标记）再 humanTerminateTask 收尾。
+- **P1-5 isAutoDispatchable 恒真死条件**：brandOf 永不返回 'unknown'（DEFAULT_CAP brand='bambu' 兜底）→ 未登记机型被当拓竹自动分发（工程 3mf v187 豁免链按拓竹档切片=废件）→ 改按 `REGISTRY` 命中判定；brandOf 全局兜底语义不动。
+- **机端直打守护适配**：无单任务 FAILED 两态全哑（已登记=只置闸零提醒；未及登记=连闸都没有）→ 证据门（新鲜 HMS/独立 printError/闪铸 errorCode）命中 → 群播「机端直打任务异常结束」；人因码/我方 stop → 静默（人自己点的取消不叫人）；置闸兜底保留。paused 播报本来就是机器级（回归锚防退化）。
+- 测试：v211-audit-fix-test 12 项（真形状行为 5 + 静态锚 7）；external-print-test/storage-hold-test 的 mock 假字段（rawState/raw.print）同步改真实形状——**「测试 mock 与生产数据两套形状」让两代 fail-safe 链空转，列入 NEVER 级教训**。
+- 实战背景：R20261223-003（零部件12_PETG）系统单在 H2D 打印中——闸释放→队列恢复自动派上，全链守护生效；部署重启后打印池正确恢复。

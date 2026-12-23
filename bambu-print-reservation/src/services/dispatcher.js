@@ -547,7 +547,15 @@ class Dispatcher {
         // 让下一单不再踩同一个坑（改走 AMS 或转人工），并把真因写进日志。
         try {
           const spool = require('./spoolUnavailable');
-          const rawCode = hmsCode || printer.failReason || printer.printError || '';
+          // v211（审查 A 域 P0 实锤：判据形状错配整链死路）——HMS 条目是 {attr,code} 双
+          // 字段（attr=0x07FE2000/code=0x00020002），rawCode 拿到的是十进制/镜像值，拼不出
+          // 带连字符的四段全码，isSpoolSpentCode 正则永不命中 → v203/v205 外挂盘预拦链
+          // 从上线起就是死路（X1C PETG-CF 白跑复发防线不存在）。修=用 hmsFullCode 从
+          // attr/code 拼真全码（07FE-2000-0002-0002）优先喂判据。
+          const fullCodeText = (hmsTail && Number(hmsTail.attr) > 0 && Number(hmsTail.code) > 0)
+            ? (ec.hmsFullCode(Number(hmsTail.attr), Number(hmsTail.code)) || '')
+            : '';
+          const rawCode = fullCodeText || hmsCode || printer.failReason || printer.printError || '';
           if (spool.isSpoolSpentCode(rawCode)) {
             spool.mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
           }
@@ -576,6 +584,14 @@ class Dispatcher {
             console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
             storeSafe(() => reservationStore.appendHistory(task.recordId,
               `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`, { type: 'early-fail' }), 'early-fail-abort');
+            // v211（审查 A 域 P1-4 实锤：熔断只做账面取消、机端残留 PAUSE 无人处理）——
+            // 此前 humanTerminateTask 只清账面（printing/闸/DB），机端任务原样挂 PAUSE：
+            // DM 却说「机器已释放」（假话）；申请人以为没事，操作员恢复队列 → 已取消单
+            // 在真机上续打到完白耗整盘料；且挂上的残件 external- 闸在下一轮对账因
+            // 「暂停∈工作态」被当过时闸摘掉护航。修=先 stopWithRetry 主动停机（取消
+            // 语义，取消窗口路径同款）再走账面收尾——「机器已释放」从此是真话。
+            task.humanStopRequested = true; // 取消语义：后续 FAILED 事件按人工终止收尾（不重排）
+            this.stopWithRetry(printer.id, task, printer, 1);
             // v159c 语义：曼波令「主动熔断取消」——取消（不重排不占机），非 failTask 重排
             // （文件级失败重排只会再失败再占机 3 轮）；走 humanTerminateTask 同款收尾
             // （挂残件闸/置已取消），文案定制为「系统熔断」防误读「人工取消」。
@@ -684,9 +700,28 @@ class Dispatcher {
               this.failTask(task, printer, reason175);
             }
           }
-        } else if (external) {
-          // v131：机端直打失败/取消——板上可能有残留件或半成品，同样置闸（fail-safe）
-          this._settleExternal(printer, external, '异常结束');
+        } else if (!task) {
+          // v211（曼波 12-23「不论系统发的件还是直接存储转移过去直接打印都要适配，提醒肯定要生效」）：
+          // 机端直打失败此前两态全哑——已登记（externalBusy）只置闸零提醒；未及登记
+          // （10 分钟对账窗口内起打+失败）连闸都没有。对齐系统单播报口径：
+          //   真故障（证据门=新鲜 HMS / 独立 printError / 闪铸 errorCode）→ 群播失败卡；
+          //   人因码 / 我方 stop → 静默（人自己点的取消，不用叫人——「人工取消直接落
+          //   已取消」 doctrine 同族）；置闸照旧（板面残留 fail-safe）。
+          const humanCode2 = isHumanCancelFailReason(printer.failReason) || isHumanCancelFailReason(printer.printError);
+          const ffCode2 = String(printer.errorCode || '').trim();
+          const evidence2 = freshHmsCount(printer.hms) > 0
+            || (Number(printer.printError) > 0 && Number(printer.printError) !== Number(printer.failReason))
+            || Boolean(ffCode2);
+          if (!humanCode2 && !humanStop && evidence2) {
+            const file = String(printer.subtaskName || rawStatus || '').trim() || '未知文件';
+            sendFailureReport(
+              printer.name,
+              `机端直打任务异常结束（非系统单）：${file}——板面残留由巡检兜底置闸；需要处理请到机器旁查看`,
+              '',
+              'failed',
+            );
+          }
+          if (external) this._settleExternal(printer, external, '异常结束');
         }
       } else if (event === 'start') {
         // 预估时长捕获（v46）：start 时刻打印机已算出本任务 ETA（mc_remaining_time，

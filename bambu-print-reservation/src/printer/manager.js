@@ -2,7 +2,7 @@ const config = require('../config');
 const PrinterClient = require('./client');
 const FlashforgeClient = require('./flashforge');
 const bitableApi = require('../feishu/bitable');
-const { capabilitiesFor, supports, STATE_SETS } = require('./capabilities');
+const { capabilitiesFor, supports, STATE_SETS, REGISTRY } = require('./capabilities');
 
 /**
  * 机型 → 品牌适配层分派（2026-10-18 P0：能力矩阵统一收编，见 capabilities.js，
@@ -14,8 +14,13 @@ function brandOf(model) {
 
 // 判断打印机是否支持自动分发：两条链路就绪后拓竹与闪铸均可（gcode/3mf 文件类型
 // 由 dispatcher 按品牌校验）
+// v211（审查 A 域 P1-5 实锤：brandOf 永不返回 'unknown'——DEFAULT_CAP brand='bambu'
+// 兜底使本判据恒真死条件，未登记机型被当拓竹参与自动分发；工程 3mf v187 豁免链会按
+// 拓竹档现场切片下发→废件）。改按 REGISTRY 命中判定；brandOf 的全局兜底语义不动
+// （相机/topic/适配层消费方依赖它）。
 function isAutoDispatchable(printer) {
-  return brandOf(printer.model) !== 'unknown';
+  const m = String(printer.model || '').toUpperCase();
+  return REGISTRY.some((r) => r.match.test(m));
 }
 
 /**

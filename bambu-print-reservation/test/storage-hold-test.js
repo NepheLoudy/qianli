@@ -42,12 +42,12 @@ check('sweepStorageHold：sdcard 恢复 true 自动解除；未恢复/失联保�
   dispatcher.sweepStorageHold();
   assert.ok(dispatcher.storageHold.has(91), '机队里查无此机（失联）必须保持熔断');
   // 恢复：解除（updateState 对未知 id 静默忽略——测试直接注入 printerStates）
-  printerManager.printerStates[92] = { id: 92, name: '测试机', status: '空闲', raw: { print: { sdcard: true } } };
+  printerManager.printerStates[92] = { id: 92, name: '测试机', status: '空闲', sdcard: true };
   dispatcher.storageHold.set(92, { at: Date.now() - 60000, recordId: 'R-HOLD-B' });
   dispatcher.sweepStorageHold();
   assert.ok(!dispatcher.storageHold.has(92), 'sdcard=true 必须自动解除');
   // 未恢复：sdcard=false 保持
-  printerManager.printerStates[93] = { id: 93, name: '掉卡机', status: '空闲', raw: { print: { sdcard: false } } };
+  printerManager.printerStates[93] = { id: 93, name: '掉卡机', status: '空闲', sdcard: false };
   dispatcher.storageHold.set(93, { at: Date.now(), recordId: 'R-HOLD-C' });
   dispatcher.sweepStorageHold();
   assert.ok(dispatcher.storageHold.has(93), 'sdcard=false 必须保持熔断');

@@ -930,7 +930,10 @@ function installAcceptance(proto, helpers = {}) {
     for (const [pid, info] of [...this.storageHold.entries()]) {
       const st = printerManager.getApiStates().find((p) => String(p.id) === String(pid));
       let sdOK = false;
-      try { sdOK = st && st.raw?.print?.sdcard === true; } catch { /* 缺报文视为未恢复 */ }
+      // v211（审查 A 域 P1-2 实锤：getApiStates 无 raw 字段——原判据恒 undefined →
+      // sdOK 恒 false → 存储熔断只有重启能解，v160 R4 想治的「插回 U 盘 3 天无人解」
+      // 在代码层无解）。sdcard 是 printerStates 顶层字段（manager.js 归一层直接给）。
+      try { sdOK = Boolean(st && st.sdcard === true); } catch { /* 缺报文视为未恢复 */ }
       if (!sdOK) {
         // v160 R4（全量审查 C 线 P1 实案：X1C U盘熔断 3 天无人插回，滞留单静默零提醒）：
         // 熔断滞留超 2h 升级提醒（申请人 DM+简报），4h 节流重催——不再「一次播报后沉默」
