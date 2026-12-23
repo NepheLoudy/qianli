@@ -520,7 +520,13 @@ function buildAmsMapping(task, printer, fileMeta) {
       } else if (filaments && filaments[i]) {
         entries.push(mapFilament(filaments[i], i));
       } else if (i === 0) {
-        entries.push({ ams_id: 0, slot_id: 0 });
+        // v214：同款盲默认修正（见下方 else 分支注释）——按单据材料取同型槽，不盲指 {0,0}
+        const want0 = String((task && task.materialType) || '').trim();
+        const same0 = want0 ? trays.filter((t) => materialMatch(want0, t.type) !== false) : [];
+        const pick0 = same0[0] || trays[0] || null;
+        entries.push(pick0 && Number.isInteger(pick0.amsId) && Number.isInteger(pick0.trayId)
+          ? { ams_id: pick0.amsId, slot_id: pick0.trayId }
+          : { ams_id: 0, slot_id: 0 });
       }
     }
   } else if (task.prefTray && Number.isInteger(task.prefTray.amsId) && Number.isInteger(task.prefTray.trayId)) {
@@ -536,7 +542,21 @@ function buildAmsMapping(task, printer, fileMeta) {
       entries.push(mapFilament(filaments[i], i));
     }
   } else {
-    entries.push({ ams_id: 0, slot_id: 0 });
+    // v214（12-23 台账实锤：H2D 10 条决策被盲映射到特种槽——曼波「一堆泄露到特种槽」实据）：
+    // 旧默认盲指 {ams_id:0, slot_id:0}=H2D 的特种隔离槽 AMS 0（PETG 特种料）——纯 .gcode
+    // 单（无用料清单）全吃这个默认，PLA/PETG 单被指到特种槽=耗材泄露。改为按单据材料
+    // 从候选池取第一个同型槽（候选池已排除特种槽 v124/外挂不可用 v203）；无候选退池首
+    // （特种槽已被池排除，池首不会是特种槽）。
+    const want = String((task && task.materialType) || '').trim();
+    const sameMat = want
+      ? trays.filter((t) => materialMatch(want, t.type) !== false)
+      : [];
+    const pick = sameMat[0] || trays[0] || null;
+    if (pick && Number.isInteger(pick.amsId) && Number.isInteger(pick.trayId)) {
+      entries.push({ ams_id: pick.amsId, slot_id: pick.trayId });
+    } else {
+      entries.push({ ams_id: 0, slot_id: 0 });
+    }
   }
   // v213（12-23 H2D 外挂喂料泄露同日第二实案，曼波「以前都这样打」实锤的识别/分发流错误）：
   // project_settings 声明的料可能多于板子实际用料（第二丝常是残留声明）。固件会给

@@ -2844,3 +2844,12 @@
 - **连带抓出 v212 的死闸**：`extractRawParams` 把 project_settings 值全 String() 化（数组→逗号串），v212 首版 `Array.isArray(raw.extruder_ams_count)` 恒 false → extruderAmsCount 恒 null → **闸上线即死**（mock 对真源错又双叒——v211 NEVER 级教训当日三犯）。修=两形态都收；端到端断言（合成 3mf 走真 extraction 路径）进测试。
 - 重打路径（曼波零动作追加）：003 复刻即可——同一文件、修复后的映射表覆盖双声明料，固件无自选空间。
 - 测试：v213-project-filaments-test 5 项（003 形态/回归/三声明/真源端到端含 v212 签名/静态锚）。
+
+## v214 · 2026-12-24 · fix
+**特种槽历史泄露修复（曼波实据「我这单之前也有一堆泄露到 h2d 特种槽」——台账坐实）**
+
+- 台账实锤（material-ledger.jsonl 165 决策全扫）：H2D **10 条决策被盲映射到特种槽 AMS 0**——PLA 舵面×3 + 零部件24 共 4 条材料错配（PLA 单指向 PETG 特种槽），轴套工装×4+拨盘围挡映射到外挂右 PLA（材料碰巧对），NUC 底壳 PETG-CF→CF 外挂（CF 单合法）。
+- 病根：buildAmsMapping 的盲默认 `{ams_id:0, slot_id:0}`——泛泛的「第一个槽」假设，在 H2D 上正好=特种隔离槽 AMS 0。纯 .gcode 单（无用料清单）全吃这个默认。
+- 修：两处盲默认（else 分支 + prefTrays 分支）改**材料感知判定**——按单据材料从候选池取第一个同型槽（池已排除特种槽 v124/不可用外挂 v203）；无同型槽退池首；池空才落 {0,0} 保底。
+- 测试：v214-special-slot-default-test 4 项（PLA/PETG 指向/无同型退池首/静态锚含「{0,0} 前必须有 pick 判定」）。
+- 关联：v213 全声明映射（同一晚）+ v214 盲默认修正 = 特种槽与外挂域两大泄露口都堵上。
