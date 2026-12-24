@@ -9,6 +9,9 @@
  *  冒烟纪律：PRINTER_HOSTS 置空防真连；ve/相机/机队全走测试桩（receipt-gate 模式）。 */
 
 const os = require('os');
+
+// v216 本征交叉验证 stub：守卫要求本征置信空才入库——测试桩恒置信空（白环拒收另测）
+require('../src/services/visualIntrinsic').analyzeBedIntrinsic = async () => ({ empty: true, features: { hotE15: 0 }, note: 'stub 置信空' });
 const path = require('path');
 const __testTmp = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'bambu-test-v185-')); // v185：mkdtemp 目录隔离替代 pid 命名（Windows pid 回绕复用曾致 push 闸撞残留状态）
 process.env.RESERVATIONS_STORE_FILE = path.join(__testTmp, 'res');

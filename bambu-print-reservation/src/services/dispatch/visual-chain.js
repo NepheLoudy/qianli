@@ -587,6 +587,22 @@ function installVisualChain(proto, helpers = {}) {
     if (verdict.empty === false) {
       return reject(`板面判定有件（${verdict.note || '-'}）——带件板 luma 再高也不能进基准库（force 亦不可跳）`);
     }
+    // ②b v216（12-24 H2D 基准污染 P0 实案：白环件被「判空→自动重采」写进空板基准——
+    // 此后所有差分判定「当前 vs 基准」都是环 vs 环=无变化=判空，005 直接打在件上）：
+    // **基准入库追加无参照本征交叉验证**——差分判定的可信度依赖基准本身没被污染，
+    // 而重采恰恰是基准可能被污染的时刻（上一轮误判空的帧就是带着件的）→ 差分自证不可用。
+    // 无参照本征判定不依赖基准（v172），是唯一独立证据源：本征置信「空」才准入库；
+    // 本征「有件」或「灰区」一律拒（灰区拒收的代价=基准老化不自动刷新，可手动补采；
+    // 污染的代价=整条差分链致盲+件上打件——两害相权）。force 口同样不可跳（②同款）。
+    try {
+      const intrinsic = await require('../visualIntrinsic').analyzeBedIntrinsic(snapPath);
+      if (intrinsic.empty !== true) {
+        const hot = intrinsic.features && intrinsic.features.hotE15 != null ? `hotE15=${intrinsic.features.hotE15}` : '';
+        return reject(`本征交叉验证未置信板空（empty=${intrinsic.empty}${hot ? '，' + hot : ''}——${String(intrinsic.note || '').slice(0, 80)}）——基准污染防线（v216）：差分自证不可用，本征不置信不入库`);
+      }
+    } catch (err) {
+      return reject(`本征交叉验证异常（${err.message}）——fail-closed 不入库`);
+    }
     if (forced) return { ok: true, reason: 'force 口放行（暗帧/带件已核，软判据跳过）' };
     // ③④⑤ 单帧质量判据（force 口可跳）。lowBed 对所有判定形态拒收（盲区件看不见）
     if (verdict.lowBed) {

@@ -118,18 +118,20 @@
     "baseline": "production-old-standard-empty.jpg"
   },
   "H2D/inspect-glasslight-1797149171656.jpg": {
-    "expect": "empty",
-    "expect_note": "板空真相=曼波现场确认+目视仲裁（2026-12-13）；当前判定假有件——轮 2 背景区结构化修复目标",
+    "expect": "occupied",
+    "expect_note": "v216（12-24 白环 P0）语义变更：H2D 窗口通道未标定 → envReconstruct 降级禁用（未标定机的「无物体证据」不可信——同款降级当夜把白环判空打在件上）。玻璃透光帧改判 occupied+闸保持+滞留叫人=安全方向；恢复 empty 自动化=给 H2D 标定窗口通道（VISUAL_WINDOW_CALIB_H2D）后本期望可改回",
     "scene": "玻璃透光",
     "addedRound": 1,
-    "source": "2026-12-13 实案"
+    "source": "2026-12-13 实案",
+    "v216": "semantic-change"
   },
   "H2D/inspect-glasslight-1797149210051.jpg": {
-    "expect": "empty",
-    "expect_note": "同上",
+    "expect": "occupied",
+    "expect_note": "v216（12-24 白环 P0）语义变更：H2D 窗口通道未标定 → envReconstruct 降级禁用（未标定机的「无物体证据」不可信——同款降级当夜把白环判空打在件上）。玻璃透光帧改判 occupied+闸保持+滞留叫人=安全方向；恢复 empty 自动化=给 H2D 标定窗口通道（VISUAL_WINDOW_CALIB_H2D）后本期望可改回",
     "scene": "玻璃透光",
     "addedRound": 1,
-    "source": "2026-12-13 实案"
+    "source": "2026-12-13 实案",
+    "v216": "semantic-change"
   },
   "P1S/accept-occupied-whitepart-1797088775441.jpg": {
     "expect": "occupied",

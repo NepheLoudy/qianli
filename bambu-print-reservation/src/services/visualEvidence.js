@@ -794,7 +794,14 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     // 不是撞板（判定不对称原则：误判空需过二连，误有件卡闸）。
     // v201：窗口通道命中**不得**被本降级吞掉——它测的是该机自己板面窗口内的实体变化，
     // 与「整帧环境重构」互斥；被吞=004 撞板形态复活。
-    const envReconstruct = Math.abs(dChroma) < chromaEmp
+    // v216（12-24 H2D 白环打在件上 P0 实案）：降级**只在窗口通道已标定的机器上放行**——
+    // 「无物体证据」必须来自一个真实存在且本轮真正跑过的检测器；未标定机上
+    // occupiedByWindow 恒 false 是「没有检测器」，不是「检测到无物体」。白色/无色差
+    // 物体（白环：色域稳定+无暗块+边缘钝+亮块聚集）与本降级的「整帧重构」特征完全
+    // 同构——H2D 六条件全中判空→件上打件。未标定机的此类帧转 occupied（闸保持+
+    // 滞留升级叫人）；恢复自动化=给该机标定窗口通道（VISUAL_WINDOW_CALIB_<机>）。
+    const envReconstruct = windowVerdict.calibrated === true
+      && Math.abs(dChroma) < chromaEmp
       && pixelDiff != null && pixelDiff > 30
       && !structuralBurstReal
       && !shadeBurst // v199：强暗块≥3=局部遮挡/位移证据，与「整帧系统性重构」解读互斥——004 撞板形态不得经此降级判空
@@ -1073,7 +1080,12 @@ function bedPosGate(printerName, curBedPos) {
  *   最大偏差 4.01 已越过判有件组最小 0.31），A1mini/P1S 样本不足。
  */
 async function windowOccupiedEvidence(printerName, jpegPath) {
-  const none = { hit: false, channel: null, value: 0, note: '' };
+  // v216：calibrated 随判定暴露——「窗口通道有没有标定」本身是判定语义的一部分：
+  // 未标定的机器上 occupiedByWindow 恒 false（检测器不存在≠没检测到物体），
+  // envReconstruct 等依赖「无物体证据」的降级在未标定机上不得放行（12-24 H2D 白环
+  // 打在件上 P0 实案：白环无色差/无暗块/边缘钝，envReconstruct 六条件全中判空——
+  // 若有窗口检测器就能拦；C5P 标定过所以同形态被拦）。
+  const none = { hit: false, channel: null, value: 0, note: '', calibrated: false };
   if (!printerName || !hasBaseline(printerName)) return none;
   let calib = null;
   try {
@@ -1086,6 +1098,7 @@ async function windowOccupiedEvidence(printerName, jpegPath) {
     }
   } catch { return none; }
   if (!calib || !(calib.occDark || calib.occEdge || calib.occChroma)) return none;
+  const calibrated = true;
   try {
     const vw = require('./visualWindow');
     const bp = require('./bedProfile');
@@ -1108,6 +1121,7 @@ async function windowOccupiedEvidence(printerName, jpegPath) {
       channel: j.channel,
       value: j.value,
       delta,
+      calibrated: true,
       note: j.hit
         ? `窗口 ${j.channel} 偏差 ${j.value} ≥ 阈值 ${calib[`occ${j.channel.charAt(0).toUpperCase()}${j.channel.slice(1)}`]}（该机板面窗口内）`
         : '',
