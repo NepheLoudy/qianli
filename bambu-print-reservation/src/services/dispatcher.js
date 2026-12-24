@@ -280,6 +280,7 @@ class Dispatcher {
     this._manualLightOn = new Map();
     this.humanStops = new Map();  // printerId → {at, reason}：系统发起的停止意图（failed/idle 事件消费）
     this.inFlight = [];           // 分发进行中的任务（已出队未入 printing；落盘携带，重启重回队列）
+    this.maintenanceMode = Boolean(process.env.DISPATCH_MAINTENANCE === '1'); // v217 维护模式总闸（曼波 12-24 令「先不打印了」）——冻结自动派单，视觉修复验证期间队列只进不出
     this.dispatching = new Set(); // 正在分发中的 printerId（人工指定 vs 自动匹配互斥闸门；
                                   // 刻意不持久化——崩溃后清零重新评估，残留锁才危险）
     this.timer = null;

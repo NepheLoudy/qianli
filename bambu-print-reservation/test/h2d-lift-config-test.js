@@ -220,18 +220,19 @@ t('X1C 第一步即可见：正方向 +40 一步后回滚 −40（默认机型�
   assert.ok(re.snapPath, '可见帧路径返回（判定与帧同源契约）');
 });
 
-t('_snapBestView 同走 H2D 负方向配置（两处抬升共用同一真源）+ 对称归位', async () => {
+t('_snapBestView 定高拍摄（v217b）：标定机无条件抬满标定高度在满高拍——高度恒定帧才可比', async () => {
   const { fake, moves } = makeLiftFixture({
     printerState: { id: 1, name: 'H2D', model: 'H2D', brand: 'bambu', gcodeState: 'IDLE' },
     verdictSeq: [
-      { lowBed: true, note: '首拍 lowBed' }, // _snapBestView 首帧判定
-      { lowBed: false, empty: true, note: '升板一步后床面入画' }, // 第 1 步可见——收口
+      { lowBed: true, note: '首拍 lowBed' },
+      { lowBed: false, empty: true, note: '升板一步后床面入画' }, // 旧语义此处收口（-80/-120 混用根源）
+      { lowBed: false, empty: true, note: '满高帧' }, // v217b：继续抬满，最终帧=满高
     ],
   });
   const snap = await fake._snapBestView(1, 'H2D', 'best');
   assert.ok(snap.ok, '取图成功');
-  assert.deepStrictEqual(moves.map((m) => m.distance), [-40, 40],
-    '_snapBestView 升板走负方向配置，归位对称取反');
+  assert.deepStrictEqual(moves.map((m) => m.distance), [-40, -40, -40, 40, 40, 40],
+    'v217b 定高：无条件抬满 3 步（-120），归位对称 +40×3——高度恒定=帧可比');
   assert.strictEqual(moves.reduce((s, m) => s + m.distance, 0), 0, '总位移归零');
 });
 

@@ -52,7 +52,8 @@ function resolveLiftPlan(printer = {}) {
   const modelKey = printerKey(printer.model);
   // v195 内置标定按机型（model）或机名命中（生产机名就叫 H2D；改名后 model 兜底）
   const hit = MODEL_DEFAULTS.find((d) => d.match.test(modelKey) || d.match.test(nameKey));
-  if (hit) base = { dir: hit.dir, mm: hit.mm, steps: hit.steps };
+  let calibrated = false;
+  if (hit) { base = { dir: hit.dir, mm: hit.mm, steps: hit.steps }; calibrated = true; }
   // env 覆盖（机名键，生产 .env 未授权改——但覆盖通道必须留）
   const dirEnv = Number(process.env['VISUAL_LIFT_DIR_' + nameKey]);
   if (Number.isFinite(dirEnv) && dirEnv !== 0) base.dir = dirEnv > 0 ? 1 : -1;
@@ -62,6 +63,7 @@ function resolveLiftPlan(printer = {}) {
   if (Number.isFinite(stepsEnv) && stepsEnv >= 1 && stepsEnv <= 8) base.steps = Math.trunc(stepsEnv);
   return {
     dir: base.dir,
+    calibrated,
     stepMm: base.mm,
     steps: base.steps,
     // v195 符号映射（任务卡钉死）：dir=-1 → 每步 G1 Z+|mm|（历史正方向）；

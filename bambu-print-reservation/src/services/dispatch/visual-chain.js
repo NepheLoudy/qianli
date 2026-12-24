@@ -760,6 +760,38 @@ function installVisualChain(proto, helpers = {}) {
    */
   proto._snapBestView = async function (printerId, printerName, tag) {
     const ve = require('../visualEvidence');
+    // v217b（曼波 12-24「自动升板和 Z 轴一致化还是没有效果」）：标定机型**定高拍摄**——
+    // 旧「抬到刚好可见就拍」让拍摄高度随可见时机浮动（12-23/24 实测 -80/-120 混用），
+    // 基准与验收帧不同高=像素差污染判定（z 轴一致是采集不变量）。一致化唯一解=
+    // 无条件抬满标定高度、在满高拍（H2D=-120mm 完整入画点；基准/验收两侧同高可比）。
+    // 低 Z 首拍只作诊断不进判定；升板失败回落首拍路径（lowBed/灰区护栏在判定侧拦）。
+    const printerPre = printerManager.getPrinterState(printerId)
+      || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    const planPre = resolveLiftPlan(printerPre);
+    if (planPre.calibrated && printerPre.brand === 'bambu' && printerManager.canJogMachine(printerPre.gcodeState)) {
+      console.log(`[视觉] ${printerName} 定高拍摄（v217b）：无条件抬满 ${planPre.desc}——基准/验收同高可比`);
+      let liftedMm = 0;
+      let best = null;
+      for (let i = 0; i < planPre.steps; i++) {
+        try {
+          await printerManager.moveAxisOnPrinter(printerId, 'Z', planPre.movePerStep);
+          liftedMm += planPre.movePerStep;
+          await new Promise((r) => setTimeout(r, 2500));
+        } catch (err) {
+          console.warn(`[视觉] ${printerName} Z 升板失败：${err.message}`);
+          break;
+        }
+        const snapN = await this._snapWithLight(printerId, printerName, i === planPre.steps - 1 ? tag : `${tag}-lifted${liftedMm}`);
+        if (snapN.ok) best = snapN;
+      }
+      if (liftedMm !== 0) {
+        await this._returnLiftZ(printerId, printerName, liftedMm, planPre, printerPre);
+      }
+      if (best) return best;
+      console.warn(`[视觉] ${printerName} 定高拍摄升板全败——回落 Z0 首拍（判定侧护栏拦）`);
+      const snapFall = await this._snapWithLight(printerId, printerName, tag);
+      return snapFall;
+    }
     const snap = await this._snapWithLight(printerId, printerName, tag);
     if (!snap.ok) return snap;
     let verdict = null;
@@ -953,6 +985,9 @@ function installVisualChain(proto, helpers = {}) {
     let liftedMm = 0; // v195：带符号累计（负方向机型为负值），归位=-liftedMm 对称回滚
     let finalVerdict = null;
     let finalSnapPath = null;
+    // v217b 定高复审：标定机型（plan.calibrated）不在「板面可见」提前停——抬满标定
+    // 高度在满高帧复审（与 _snapBestView 定高同口径；高度浮动=帧不可比，Z 一致化前提）。
+    const liftFullHeight = plan.calibrated === true;
     // v179（曼波令「a1mini 要回中，不同机器的位移不一样」）：滑动床机型纯 lowBed 时
     // 抬 Z 无效（板+喷头整体上移，Y 偏移不解决）——先床回中（G28）再重拍，仍 lowBed
     // 才走抬 Z 链。30min 节流在 _bedRecenterNow 内。
@@ -995,7 +1030,7 @@ function installVisualChain(proto, helpers = {}) {
         finalVerdict = v2;
         finalSnapPath = snapN.path;
         console.log(`[视觉] ${printerName} 升板 ${liftedMm}mm 后板底可见（无高件挡视野）——复审：${v2.note}`);
-        break;
+        if (!liftFullHeight) break; // v217b：标定机不定高不停——抬满在满高帧复审
       }
     }
     // v195：归位判定改 liftedMm!==0（负方向机型 liftedMm<0，锚 >0 会让归位整体不触发

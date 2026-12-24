@@ -26,6 +26,14 @@ function installMatching(proto, helpers = {}) {
   /** @returns {boolean} 本轮是否发生过分发动作（供 trigger 判断是否立即重跑） */
   proto.match = async function (reason) {
     let dispatched = false;
+    // v217（曼波 12-24 令「先不打印了，先修视觉模块和分发逻辑」）：维护模式总闸——
+    // 视觉链 P0（白环压件）修复验证期间冻结自动派单。runtime 开关（dispatcher.
+    // maintenanceMode）+ admin 端点（/api/dispatch/maintenance）切换，队列/在打不受影响
+    //（只停「新派单」，已开打的收尾链照走）；每次 match 被跳过都留痕防静默。
+    if (this.maintenanceMode) {
+      if (this.queue.length) console.log(`[分发] 🔧 维护模式：自动派单冻结（${this.queue.length} 单在队，${reason}）——视觉模块修复验证期间不派新单`);
+      return dispatched;
+    }
     // 回执丢失对账（2026-10-16 R-008 真单实况）：分发时 project_file 回执超时被误判失败
     // 回滚回队列，但机器实际已在打印本任务（subtask_name 匹配）——先补记为「打印中」移出
     // 队列，防机器空闲后二次开打同一文件（自愈也适用于升级部署前遗留在队列的旧案）
