@@ -870,6 +870,21 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     empty = null;
     cautious = false;
   }
+  // v218 细网格亮物体否决（曼波 P0 白环实案判定层根治）：判空/灰区结论先过 16×12
+  // 细网格物体扫描——紧凑正亮簇（Δ≥30 聚 ≤35% 格面积）= 物体证据 → 判空封锁转人工。
+  // 仅在结论为空/灰区时跑（occupiedHit 无需复扫）；基准文件缺失时跳过（V2 模式上游已 fail-closed）。
+  if ((empty === true || empty === null) && !occupiedHitFinal) {
+    try {
+      const fine = await fineObjectScan(printerName, jpegPath);
+      if (fine && fine.hit) {
+        console.warn(`[视觉] ${printerName || '?'} 细网格亮物体否决判空：${fine.note}`);
+        empty = null; // 转人工（保守——白环 P0 的判定层根治）
+        cautious = false;
+      }
+    } catch (err) {
+      console.warn(`[视觉] ${printerName || '?'} 细网格扫描异常（不阻塞判定链）: ${err.message}`);
+    }
+  }
   const features = { cur, curNorm, base: base.feats, dEdge, dBright, dDark, dChroma, pixelDiff, blockDiff, strongNeg, bedPos: curBedPos, bedGate: bedGate.reason, window: windowVerdict.hit ? { channel: windowVerdict.channel, value: windowVerdict.value, delta: windowVerdict.delta } : null }; // v199：强暗块计数随特征落样本（JSONL 可审计）；v201：窗口通道判定随特征落样本
   const dTxt = `边缘${dEdge >= 0 ? '+' : ''}${dEdge}/超阈块${blockDiff.hotBlocks}（亮${dBright >= 0 ? '+' : ''}${dBright}/暗${dDark >= 0 ? '+' : ''}${dDark} 旧通道仅记录）/色域${dChroma >= 0 ? '+' : ''}${dChroma}`;
   // v161a：光照型灰区降级标记随返回值——note/调用方轨迹/样本 label 都能区分「干净判空」与「光照降级判空」
@@ -1079,6 +1094,71 @@ function bedPosGate(printerName, curBedPos) {
  *   —— 2026-12-21 六机实测：这条通道只在 H2D/X1C/C5P 上可分（A5P 不可分：判空组
  *   最大偏差 4.01 已越过判有件组最小 0.31），A1mini/P1S 样本不足。
  */
+/**
+ * v218（12-24 白环压件 P0 判定层根治，曼波令「细网格物体检测」）：16×12 细网格
+ * 亮物体扫描——4×4 粗网格把「白环正亮簇 + 环境负漂移」平均成零（实案 Δ+28~+82
+ * 的板心亮簇被粗网格均值吸收 → 判空 → 件上打件）。本扫描在细网格上找
+ * 「紧凑正亮簇」：Δ≥阈值 的块聚在 ≤35% 格面积的外接框里 = 物体证据。
+ * 标定（12-24 白环帧 vs 12-02 真空板实算）：Δ≥+30 共 12 块，外接框 14.6% 格面积。
+ * @returns {{hit:boolean, blocks:number, coverage:number, note:string}|null} null=基准文件缺失（不判定）
+ */
+async function fineObjectScan(printerName, jpegPath) {
+  const file = baselinePath(printerName);
+  let baseExists = false;
+  try { baseExists = fs.existsSync(file); } catch { baseExists = false; }
+  if (!baseExists) return null;
+  const T = Number(process.env.VISUAL_FINE_OBJ_DELTA || 30); // 亮块 Δ 阈值
+  const MIN_BLOCKS = Number(process.env.VISUAL_FINE_OBJ_MINBLOCKS || 6);
+  const MAX_COVER = Number(process.env.VISUAL_FINE_OBJ_MAXCOVER || 0.35);
+  const GXf = 16, GYf = 12;
+  const img = await Jimp.read(jpegPath);
+  if (img.bitmap.width > 640) img.resize(640, Jimp.AUTO);
+  const base = await Jimp.read(file);
+  if (base.bitmap.width > 640) base.resize(640, Jimp.AUTO);
+  const grays = [img, base].map((im) => {
+    const W = im.bitmap.width, H = im.bitmap.height, data = im.bitmap.data;
+    const g = new Float32Array(W * H);
+    for (let i = 0, p = 0; p < W * H; i += 4, p++) g[p] = (data[i] + data[i + 1] + data[i + 2]) / 3;
+    return { W, H, g };
+  });
+  const [cur, ref] = grays;
+  const yTop = Math.floor(cur.H * 0.42), yBot = Math.min(cur.H - 2, Math.floor(cur.H * 0.98));
+  const yRange = yBot - yTop;
+  const x0F = Math.floor(cur.W * 0.15), x1F = Math.floor(cur.W * 0.85);
+  const xRange = x1F - x0F;
+  const hot = [];
+  for (let gy = 0; gy < GYf; gy++) {
+    const cy0 = yTop + Math.floor(yRange * gy / GYf), cy1 = yTop + Math.floor(yRange * (gy + 1) / GYf);
+    for (let gx = 0; gx < GXf; gx++) {
+      const cx0 = x0F + Math.floor(xRange * gx / GXf), cx1 = x0F + Math.floor(xRange * (gx + 1) / GXf);
+      // 同位基准块（两图同尺寸——resolve 阶段已统一 640 宽）
+      const by0 = Math.floor(ref.H * 0.42) + Math.floor((ref.H * 0.56) * gy / GYf);
+      const by1 = Math.floor(ref.H * 0.42) + Math.floor((ref.H * 0.56) * (gy + 1) / GYf);
+      const bx0 = Math.floor(ref.W * 0.15) + Math.floor((ref.W * 0.7) * gx / GXf);
+      const bx1 = Math.floor(ref.W * 0.15) + Math.floor((ref.W * 0.7) * (gx + 1) / GXf);
+      let cs = 0, cn = 0, bs = 0, bn = 0;
+      for (let y = cy0; y < cy1; y++) for (let x = cx0; x < cx1; x++) { cs += cur.g[y * cur.W + x]; cn++; }
+      for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) { bs += ref.g[y * ref.W + x]; bn++; }
+      const delta = (cn && bn) ? (cs / cn - bs / bn) : 0;
+      if (delta >= T) hot.push({ gx, gy });
+    }
+  }
+  if (hot.length < MIN_BLOCKS) {
+    return { hit: false, blocks: hot.length, coverage: 0, note: `细网格亮块 ${hot.length}/${MIN_BLOCKS}（阈值 Δ≥${T}）——无物体簇` };
+  }
+  const rows = hot.map((b) => b.gy);
+  const cols = hot.map((b) => b.gx);
+  const bbox = (Math.max(...rows) - Math.min(...rows) + 1) * (Math.max(...cols) - Math.min(...cols) + 1);
+  const coverage = +(bbox / (GXf * GYf)).toFixed(2);
+  const hit = coverage <= MAX_COVER;
+  return {
+    hit,
+    blocks: hot.length,
+    coverage,
+    note: `细网格亮簇 ${hot.length} 块（Δ≥${T}，外接框覆盖 ${(coverage * 100).toFixed(0)}%）${hit ? '——紧凑亮簇=物体证据' : '（弥散=光照形态，不判物体）'}`,
+  };
+}
+
 async function windowOccupiedEvidence(printerName, jpegPath) {
   // v216：calibrated 随判定暴露——「窗口通道有没有标定」本身是判定语义的一部分：
   // 未标定的机器上 occupiedByWindow 恒 false（检测器不存在≠没检测到物体），
@@ -1165,7 +1245,7 @@ async function decodeGray(jpegPath) {
 module.exports = {
   compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures,
   saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX,
-  bedPosGate, locatePlateRegion, windowOccupiedEvidence,
+  bedPosGate, locatePlateRegion, windowOccupiedEvidence, fineObjectScan,
   /** v200：取某帧的板位几何（板位档案采集/标定用） */
   async bedGeometry(jpegPath, opts = null) {
     try {
