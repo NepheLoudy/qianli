@@ -148,13 +148,17 @@ async function main() {
   const tmp = __testTmp; // v185：mkdtemp 目录（不再用系统 tmp 根）
 
   // ============ analyzeBedPlate v133 特征基线差分（合成图，板高度可变） ============
-  check('差分：空板基准采集后，同构空板（板高位=板高度不固定锚）→ 判板空', async () => {
+  check('v218 语义：板高位漂移空板（紧凑亮簇形态与白环同形）→ 转人工不判空', async () => {
     const ve2 = require('../src/services/visualEvidence');
     const baseF = await synthBed(path.join(tmp, `v133-base-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.55) });
     ve2.saveBaseline('TEST-A', fs.readFileSync(baseF)); // 基准=板低位空板
     const curF = await synthBed(path.join(tmp, `v133-cur-${process.pid}.jpg`), { bedTop: Math.floor(480 * 0.28) });
     const r = await ve2.analyzeBedPlate('TEST-A', curF);
-    assert.strictEqual(r.empty, true, `板位漂移空板误判：${r.note} ${JSON.stringify(r.features)}`);
+    // v218（12-24 白环压件 P0）：板位移的亮簇形态与白色物体在细网格上**同形**（都是
+    // 紧凑亮块簇）——当前特征集无法区分。曼波安全 doctrine：不可分辨 → 转人工
+    // （empty=null），绝不为便利放行无法分辨的形态。判别器（热块在板内 vs 板缘）
+    // 入 v219 迭代批。
+    assert.strictEqual(r.empty, null, `v218：板高位漂移（与白环同形）必须转人工不判空：${r.note}`);
   });
 
   check('差分：基准空板 vs 白件照 → 判有件（特征骤增）', async () => {
