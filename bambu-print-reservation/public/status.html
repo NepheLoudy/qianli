@@ -110,7 +110,7 @@
 </header>
 
 <div class="wrap" id="appBody" style="display:none">
-  <div class="detail" style="padding:14px 0 8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span>拓竹（MQTT 推送）+ 闪铸（HTTP 轮询）双链路 · 画面经本服务内网代理 · 设备全量控制 · 每 5s 刷新</span><button class="mini" id="amsSyncBtn" onclick="amsSync(this)" title="让拓竹机重推全部状态（换料后立即刷新料盘）">🔄 AMS 同步</button></div>
+  <div class="detail" style="padding:14px 0 8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span>拓竹（MQTT 推送）+ 闪铸（HTTP 轮询）双链路 · 画面经本服务内网代理 · 设备全量控制 · 每 5s 刷新</span><button class="mini" id="amsSyncBtn" onclick="amsSync(this)" title="让拓竹机重推全部状态（换料后立即刷新料盘）">🔄 AMS 同步</button><!-- v220 权限管理（admin）：openPermsPanel 见脚本区 --><button class="mini" id="permsBtn" onclick="openPermsPanel()" title="打印机分组与人员授权（分发/观察/更改设置）" style="display:none">🛡 权限管理</button></div>
   <!-- v70 单据快捷操作：回执/复刻/取消不用回主界面翻（曼波令） -->
   <div class="card" id="quickOps" style="margin-top:12px">
     <h3 style="margin:0 0 8px;font-size:14px">📋 单据快捷操作 <span class="detail" style="font-weight:400">——等取件/进行中的单直接在此确认与处理（15s 刷新）</span></h3>
@@ -413,6 +413,9 @@ async function loadQueueOverview(force = false) {
 function applyRole() {
   IS_REVIEWER = ['reviewer', 'admin'].includes(ME.role);
   IS_ADMIN = ME.role === 'admin';
+  // v220 权限管理按钮：仅 admin 显示
+  const pb = document.getElementById('permsBtn');
+  if (pb) pb.style.display = IS_ADMIN ? '' : 'none';
 }
 
 async function loadMe() {
@@ -545,6 +548,129 @@ async function toggleSpecialSlot(id, slot) {
  * 打开时 GET /:id/special-slots 取权威清单（防 FLEET 缓存滞后），勾选态以服务端为准；
  * 保存=POST 全量覆盖（与逐槽 toggle 同端点同语义）。
  */
+/**
+ * v220 权限管理面板（曼波令「账号权限架构隔离」）：分组 CRUD + 人员授权矩阵。
+ * 数据=GET/POST /api/perms（admin）；语义=组含打印机集合，授权(username,target,perms)。
+ * perms: observe=看状态画面 / dispatch=派单放行重打 / settings=改设置与控制指令。
+ */
+const PERM_KINDS = [['observe', '观察'], ['dispatch', '分发'], ['settings', '更改设置']];
+async function openPermsPanel() {
+  if (!IS_ADMIN) return toast('仅管理员可管理权限');
+  let data = { groups: [], grants: [], kinds: PERM_KINDS.map((k) => k[0]) };
+  try {
+    const r = await fetch('/api/perms');
+    if (r.status === 401) { location.reload(); return; }
+    if (r.ok) data = await r.json();
+  } catch { /* 空数据兜底 */ }
+  const dlg = document.createElement('dialog');
+  dlg.style.cssText = 'min-width:720px;max-width:94vw;max-height:86vh;overflow:auto;background:var(--card);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:16px 18px;font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif';
+  const fleet = FLEET || [];
+  const prName = (id) => { const p = fleet.find((x) => x.id === Number(id)); return p ? p.name : ('#' + id); };
+  const grpName = (gid) => { const g = (data.groups || []).find((x) => x.id === gid); return g ? g.name : gid; };
+  const permChk = (name, p, on) => `<label style="margin-right:10px;cursor:pointer"><input type="checkbox" class="${name}" value="${p[0]}" ${on ? 'checked' : ''}>${p[1]}</label>`;
+
+  const groupsHtml = (data.groups || []).map((g) => `
+    <div class="grpRow" data-id="${esc(g.id)}" style="border:1px solid var(--line);padding:8px;margin-bottom:6px">
+      <input class="gName" value="${esc(g.name)}" style="width:140px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
+      <span class="detail">含打印机：</span>
+      ${fleet.map((p) => `<label style="margin-right:8px;cursor:pointer"><input type="checkbox" class="gPr" value="${p.id}" ${g.printerIds.includes(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('')}
+      <button class="mini" onclick="saveGroupRow('${esc(g.id)}',this)">保存</button>
+      <button class="mini ghost" onclick="delGroupRow('${esc(g.id)}')">删组</button>
+    </div>`).join('');
+
+  const grantsHtml = (data.grants || []).map((g) => {
+    const tgtTxt = g.target.startsWith('group:') ? '组「' + esc(grpName(g.target.slice(6))) + '」' : '打印机「' + esc(prName(g.target.slice(8))) + '」';
+    const tgtVal = g.target;
+    return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)">
+      <b style="min-width:90px">${esc(g.username)}</b><span class="detail">→ ${tgtTxt}</span>
+      <span class="detail">${(g.perms || []).join('/')}</span>
+      <button class="mini ghost" style="margin-left:auto" onclick="delGrantRow('${esc(g.username)}','${esc(g.target)}')">删除授权</button>
+    </div>`;
+  }).join('') || '<div class="detail">暂无授权记录</div>';
+
+  const tgtOptions = fleet.map((p) => `<option value="printer:${p.id}">打印机：${esc(p.name)}</option>`).join('')
+    + (data.groups || []).map((g) => `<option value="group:${esc(g.id)}">组：${esc(g.name)}</option>`).join('');
+
+  dlg.innerHTML = `<h3 style="margin:0 0 6px;font-size:15px">🛡 权限管理（分组 + 人员授权）</h3>
+    <div class="detail" style="margin-bottom:8px">受控打印机=出现在下方授权里的打印机：未授权用户<b>不可见</b>；授权了某组=该组全部打印机按权限开放。admin 恒全通。perms：观察=看状态画面 · 分发=派单/放行/重打 · 更改设置=AMS/特种槽/控制指令</div>
+    <h4 style="margin:10px 0 4px;font-size:13px">打印机分组</h4>
+    <div id="permGroups">${groupsHtml}</div>
+    <div style="display:flex;gap:8px;margin:6px 0 2px;align-items:center">
+      <input id="newGName" placeholder="新组名" style="width:140px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
+      <button class="mini" onclick="addGroupRow()">+ 新增组（先存组名，再勾打印机保存）</button>
+    </div>
+    <h4 style="margin:12px 0 4px;font-size:13px">人员授权</h4>
+    <div>${grantsHtml}</div>
+    <div style="display:flex;gap:8px;margin:8px 0 2px;align-items:center;flex-wrap:wrap">
+      <input id="newGUser" placeholder="用户名（登录名）" style="width:150px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
+      <select id="newGTarget" style="background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">${tgtOptions}</select>
+      ${PERM_KINDS.map((k) => `<label style="cursor:pointer"><input type="checkbox" class="newPerm" value="${k[0]}" style="accent-color:var(--warn)">${k[1]}</label>`).join('')}
+      <button class="mini" onclick="addGrantRow()">+ 新增授权</button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="mini" onclick="this.closest('dialog').close()">关闭</button></div>`;
+  document.body.appendChild(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+}
+
+async function saveGroupRow(id, btn) {
+  const row = btn.closest('.grpRow');
+  const name = row.querySelector('.gName').value.trim();
+  const printerIds = [...row.querySelectorAll('.gPr:checked')].map((c) => Number(c.value));
+  try {
+    const r = await fetch('/api/perms/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name, printerIds }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { location.reload(); return; }
+    if (!r.ok) throw new Error(d.error || '保存失败');
+    toast('✅ 组已保存：' + name + '（' + printerIds.length + ' 台）');
+    openPermsPanel(); // 重开刷新
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+async function addGroupRow() {
+  const name = document.getElementById('newGName').value.trim();
+  if (!name) return toast('先填组名');
+  try {
+    const r = await fetch('/api/perms/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, printerIds: [] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || '失败');
+    toast('✅ 组已建：' + name);
+    openPermsPanel();
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+async function delGroupRow(id) {
+  try {
+    const r = await fetch('/api/perms/group/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+    if (!r.ok) throw new Error('删除失败');
+    toast('组已删除');
+    openPermsPanel();
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+async function addGrantRow() {
+  const username = document.getElementById('newGUser').value.trim();
+  const target = document.getElementById('newGTarget').value;
+  const perms = [...document.querySelectorAll('.newPerm:checked')].map((c) => c.value);
+  if (!username || !target || !perms.length) return toast('填用户名、选目标、勾权限');
+  try {
+    const r = await fetch('/api/perms/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, target, perms }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || '失败');
+    toast('✅ 授权已保存：' + username);
+    openPermsPanel();
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
+async function delGrantRow(username, target) {
+  try {
+    const r = await fetch('/api/perms/grant/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, target }) });
+    if (!r.ok) throw new Error('删除失败');
+    toast('授权已删除');
+    openPermsPanel();
+  } catch (err) { toast('❌ ' + err.message); }
+}
+
 async function openSpecialSlotsEditor(id) {
   if (!IS_ADMIN) return toast('仅管理员可修改特种槽隔离');
   const p = (FLEET || []).find((x) => x.id === id);

@@ -16,6 +16,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { requireUser } = require('../auth');
+const { requirePrinterPerm, requirePrinterPermAuto, filterFleetForUser } = require('./permGuard');
+const permStore = require('../services/permStore'); // v220 可见性过滤
 const config = require('../config');
 const dispatcher = require('../services/dispatcher');
 const reservationService = require('../services/reservation');
@@ -33,7 +35,11 @@ const router = express.Router();
 router.get('/', requireUser(), (req, res) => {
   try {
     const printers = printerManager.getApiStates();
-    res.json(printers);
+    // v220 机队可见性过滤（曼波令「账号权限架构隔离」）：受控机（有授权涉及的打印机）
+    // 仅对被授权用户可见；非受控机维持现状全可见。admin/api-token 全可见。
+    const __visIds = permStore.visiblePrinterIds(req.user, printers.map((p) => p.id));
+    const __fleet = __visIds === null ? printers : printers.filter((p) => __visIds.has(Number(p.id)));
+    res.json(__fleet);
   } catch (err) {
     console.error('获取打印机状态失败:', err);
     res.status(500).json({ error: err.message });
@@ -43,7 +49,9 @@ router.get('/', requireUser(), (req, res) => {
 // 可用机清单（曾被 /:id 遮蔽的字面路径——DEVLOG:14 历史事故，永远在 :id 前）
 router.get('/available', requireUser(), (req, res) => {
   try {
-    const printers = printerManager.getAvailablePrinters();
+    const printersAll = printerManager.getAvailablePrinters();
+    const __visIds = permStore.visiblePrinterIds(req.user, printersAll.map((p) => p.id));
+    const printers = __visIds === null ? printersAll : printersAll.filter((p) => __visIds.has(Number(p.id)));
     res.json(printers);
   } catch (err) {
     console.error('获取可用打印机失败:', err.message);
@@ -104,6 +112,11 @@ router.post('/:id/special-slots', requireUser('admin'), (req, res) => {
 });
 
 // ---------- :id 路由段（字面路径已全部声明完毕，以下才允许 :id） ----------
+// v220 打印机级权限闸（曼波令「账号权限架构隔离」）：/:id 及其全部子路径——
+// GET=observe（无 observe=404 不泄露存在性），写操作=settings（无=403）。
+// 非受控机（无授权涉及）维持现状放行；受控机走 resolvePrinterPerms 判定。
+// ⚠ 与「板高位漂移转人工」（v218b）的交互：未标定机+板位漂移 → 转人工（安全优先）。
+router.use('/:id', requirePrinterPermAuto());
 
 // v186 状态机提示：指定机料位覆盖预检——文件用料逐条对该机实时料池（pure.materialCover，
 // 内走 candidateTrays 单一真源）匹配。只读；提单/审批台选中指定机时前端据此弹「分发时会按

@@ -2899,3 +2899,16 @@
 
 - v218 细网格否决上线后，external-release 的「板高位漂移空板判空」场景（板低位基准 vs 板高位现帧=紧凑亮簇）与白环**同形**——细网格无法区分「板位移」与「白色物体」。按曼波安全 doctrine：不可分辨 → 转人工（empty=null），绝不为便利放行无法分辨的形态。
 - 测试期望更新至 v218 语义（21/21），判别器（热块在板内=物体 vs 板缘=位移）入 v219 迭代批。
+
+## v220 · 2026-12-25 · feat
+**账号权限架构隔离（曼波令「分组管理打印机并给指定人员开放某组或某台打印机的分发、观察、更改设置等权限」）**
+
+- 数据模型（`services/permStore.js`，落 perm-groups.json）：**groups**（id/名/printerIds）+ **grants**（username × target[group:<gid>|printer:<id>] × perms⊆[observe,dispatch,settings]）。绑定键=username（登录名，稳定）。
+- **语义钉死**：受控机=出现在任一 grant target 的打印机；受控机+本人无记录 → **[]（不可见不可动）**；非受控机 → null（维持现状全通走角色闸）；admin/api-token 恒全通。**resolvePrinterPerms 首版把「受控+无记录」误返 null（放行）——安全语义修正为 []**，端到端断言钉住。
+- enforcement 三层：
+  - `printers.js`：:id 子树闸（`requirePrinterPermAuto`——GET=observe 缺失 404 不泄露存在性，写=settings 缺失 403）+ 机队列表/available 双过滤（无 observe 的受控机对用户不可见）
+  - `dispatch.js`：manual（指定机 dispatch 权限）、hold/hold-release/external-visual-release（printerId dispatch 权限）
+  - `reservations.js`：reprint（源单指定机 dispatch 权限）——审批链原有 reviewer 角色闸之上叠加
+- 管理面板：观察台「🛡 权限管理」admin 弹窗——组 CRUD（勾打印机）+ 授权矩阵（用户名+目标+三权限勾选），数据 GET/POST /api/perms
+- 测试：v220-perms-test 5 项（组 CRUD/授权 CRUD/并集解析/可见性过滤/admin 恒通）+ 端到端 smoke 10 断言全过
+- 已知边界：**审批通过链的打印机权限暂不拦**（approve 时打印机可能未定——auto-match 不走用户授权；指定机单在提交口已可拦）→ v221 议题；组嵌套不支持（平铺组表）

@@ -171,6 +171,8 @@ app.use('/api/printers', require('./routes/printers'));
 // （queue/:id/nudge）所在位置：printers 组挂载行之后；组内「字面路径在 :id 前」纪律
 // 与方法敏感自检见 routes/dispatch.js 文件头（POST 字面段已物理上移字面段）。
 app.use('/api/dispatch', require('./routes/dispatch'));
+// v220 权限架构：分组+人员授权管理端点（admin；语义见 services/permStore.js）
+app.use('/api/perms', require('./routes/perms'));
 
 // 拓竹画面 H.264 中继：P1/A1=TCP 6000 裸流 / X1-H2D=RTSPS 322（rtsps.js 归一 Annex-B）
 // → WebSocket 二进制（前端 WebCodecs 解码）。upgrade 不走 express 中间件，cookie 会话在此手动校验

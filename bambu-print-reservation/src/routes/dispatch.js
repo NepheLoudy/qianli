@@ -16,6 +16,7 @@
 // （与 routes/print.js 的 policy 窗口共用同一份），禁止复制第二份。
 const express = require('express');
 const { requireUser } = require('../auth');
+const { checkPrinterPerm } = require('../routes/permGuard'); // v220 打印机级分发权限
 const dispatcher = require('../services/dispatcher');
 const { getDurationBias } = require('./shared');
 
@@ -107,6 +108,9 @@ router.post('/external/visual-release', requireUser('reviewer', 'admin'), async 
   try {
     const { printerId } = req.body || {};
     if (!printerId) return res.status(400).json({ error: 'printerId 不能为空' });
+    // v220 打印机级分发权限：视觉放行=派单域动作，需对该机有「分发」授权
+    const deny = checkPrinterPerm(req.user, printerId, 'dispatch');
+    if (deny) return res.status(403).json({ error: deny });
     res.json(await dispatcher.releaseExternalVisual(printerId, req.user.displayName));
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -114,6 +118,13 @@ router.post('/external/visual-release', requireUser('reviewer', 'admin'), async 
 });
 
 router.post('/manual', requireUser('reviewer', 'admin'), async (req, res) => {
+  const { recordId, printerName } = req.body || {};
+  if (!recordId || !printerName) {
+    return res.status(400).json({ error: 'recordId 和 printerName 不能为空' });
+  }
+  // v220 打印机级分发权限：指定机的手动派单需对该机有「分发」授权（非受控机放行）
+  const deny = checkPrinterPerm(req.user, printerName, 'dispatch');
+  if (deny) return res.status(403).json({ error: deny });
   try {
     const { recordId, printerName } = req.body;
     if (!recordId || !printerName) {

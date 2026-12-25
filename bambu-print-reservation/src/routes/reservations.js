@@ -901,6 +901,10 @@ router.post('/:id/reprint', requireUser(), async (req, res) => {
   try {
     const srcRecord = reservationStore.get(req.params.id);
     assertCanManage(req.user, srcRecord);
+    // v220 复刻分发权限：被复刻单的指定机若为受控机，复刻人对该机需有「分发」授权
+    // （admin 恒过；非受控机放行）——permGuard.checkPrinterPerm 按名解析
+    const denyReprint = require('../routes/permGuard').checkPrinterPerm(req.user, srcRecord.assignedPrinter || srcRecord.printerName, 'dispatch');
+    if (denyReprint) return res.status(403).json({ error: denyReprint });
     if (!REPRINT_ALLOWED_STATUSES.includes(srcRecord.status)) {
       const err = new Error(`「${req.params.id}」当前状态「${srcRecord.status}」——只有已完成/已取消的单才能复刻`);
       err.statusCode = 400;
