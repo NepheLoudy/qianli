@@ -33,6 +33,8 @@ const {
   parseTaskColors,
   trayAllowed,
   trayPreferred,
+  taskFeedChannel,
+  amsSpentPauseNote,
   parseHexColor,
   colorDistance,
   hexToRgb,
@@ -469,6 +471,8 @@ class Dispatcher {
       // v221 收窄（12-25 X1C 三连单实案）：只有**本单映射用到外挂盘**才证明外挂可用——
       // 007 从 AMS 2 喂料开打即清了 006（CF 外挂断料熔断）留下的登记 → X1C 立刻回到
       // 「单喷嘴只看外挂」，下一张非 CF 单又被「无同材料有料槽」拒收（005 同款周期性复发）。
+      // （v222 起互斥只在外挂料装载态生效——机器报 tray_now 落外挂位才只看外挂，无装载时
+      //   全池，上面这条复发链不再成立；本处收窄本身仍成立：只有本单走外挂才证明外挂可用。）
       if (event === 'start') {
         try {
           const spool = require('./spoolUnavailable');
@@ -541,6 +545,26 @@ class Dispatcher {
         // 闪铸暂停永远「HMS 未知」。C5P 断料暂停 E0163 实锤（status:pause + errorCode）。
         const ffCode = String(printer.errorCode || '').trim();
         const ffDesc = ffCode ? ec.describeFlashforge(ffCode) : null;
+        // v222b：断料码族 + 本单料路（计算上移到播报之前）——07FF 断料码是「挤出机侧没料」，
+        // 外挂与 AMS 两路共用；v222 放开无装载态互斥后，AMS 单也会在外挂占着料道的机器上以
+        // 同一码暂停。播报文案与「外挂盘不可用」登记都必须带「本单走哪条道」：否则码表文案
+        // 「外挂料盘耗材用尽」会把人引去查外挂盘，登记还会把通着的那路拉黑 2h（错上加错）。
+        // v211（审查 A 域 P0 实锤：判据形状错配整链死路）：HMS 条目是 {attr,code} 双字段，
+        // rawCode 若拿十进制/镜像值拼不出四段全码，isSpoolSpentCode 永不命中——用 hmsFullCode
+        // 从 attr/code 拼真全码优先喂判据。判定失败按「非断料码/通道未知」降级，不阻塞暂停播报。
+        let rawCode = '';
+        let spoolCode = false;
+        let feed = 'unknown';
+        try {
+          const fullCodeText = (hmsTail && Number(hmsTail.attr) > 0 && Number(hmsTail.code) > 0)
+            ? (ec.hmsFullCode(Number(hmsTail.attr), Number(hmsTail.code)) || '')
+            : '';
+          rawCode = fullCodeText || hmsCode || printer.failReason || printer.printError || '';
+          spoolCode = require('./spoolUnavailable').isSpoolSpentCode(rawCode);
+          feed = taskFeedChannel(task && task.amsMapping2);
+        } catch (err) {
+          console.warn('[分发] 断料码/本单料路判定失败（按未知处理，不阻塞暂停播报）:', err.message);
+        }
         let reasonLine;
         let actionLine;
         if (hmsDesc) {
@@ -548,6 +572,12 @@ class Dispatcher {
           const keyText = hmsKeyText || `${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')}`;
           reasonLine = `${hmsDesc.desc}（HMS ${keyText} / ${hmsCode}）`;
           actionLine = `——${hmsDesc.action}`;
+          // v222b：本单走 AMS 的断料——断的不可能是外挂盘，码表文案与动作按实际料路改写
+          const pauseNote = amsSpentPauseNote(spoolCode, feed);
+          if (pauseNote) {
+            reasonLine += pauseNote.reasonSuffix;
+            actionLine = pauseNote.action;
+          }
         } else if (ffDesc) {
           reasonLine = `${ffDesc.desc}（闪铸码 ${ffCode}）`;
           actionLine = `——${ffDesc.action}`;
@@ -562,30 +592,27 @@ class Dispatcher {
           'paused',
         );
         // v204（12-23 曼波「双态隔离」裁决）：机端报「外挂料盘耗材用尽/未检测到」
-        // （HMS 07FE/07FF-2000-0002-0001/0002）= **实装态失效的实锤**——外挂盘登记着料
-        // （登记态）但机器送不出（实装态：盘没插进机器 / 料传感器摆臂卡滞）。
-        // 此时把该机外挂盘登记为不可用（TTL 内自动分发不再选它）——
-        // 治 X1C R20261222-009 实案：AMS 三槽是普通 PETG、外挂登记 PETG-CF，
+        // （HMS 07FE/07FF-2000-0002-0001/0002）= **供料通道失效的实锤**——登记着料但机器送不出
+        // （盘没插进机器 / 料传感器摆臂卡滞）。此时把该机外挂盘登记为不可用（TTL 内自动
+        // 分发不再选它）——治 X1C R20261222-009 实案：AMS 三槽是普通 PETG、外挂登记 PETG-CF，
         // 单喷嘴互斥规则把池收窄到只剩外挂 CF → CF 单被确定性映射到送不出料的外挂盘 →
         // 开打 275 秒 PAUSE progress=0 → v159c 熔断当「文件级失败」取消（单白跑+料白耗）。
         // 关键：熔断的语义是「文件级失败」，而本例真因是**供料通道失效**——本条登记
         // 让下一单不再踩同一个坑（改走 AMS 或转人工），并把真因写进日志。
-        try {
-          const spool = require('./spoolUnavailable');
-          // v211（审查 A 域 P0 实锤：判据形状错配整链死路）——HMS 条目是 {attr,code} 双
-          // 字段（attr=0x07FE2000/code=0x00020002），rawCode 拿到的是十进制/镜像值，拼不出
-          // 带连字符的四段全码，isSpoolSpentCode 正则永不命中 → v203/v205 外挂盘预拦链
-          // 从上线起就是死路（X1C PETG-CF 白跑复发防线不存在）。修=用 hmsFullCode 从
-          // attr/code 拼真全码（07FE-2000-0002-0002）优先喂判据。
-          const fullCodeText = (hmsTail && Number(hmsTail.attr) > 0 && Number(hmsTail.code) > 0)
-            ? (ec.hmsFullCode(Number(hmsTail.attr), Number(hmsTail.code)) || '')
-            : '';
-          const rawCode = fullCodeText || hmsCode || printer.failReason || printer.printError || '';
-          if (spool.isSpoolSpentCode(rawCode)) {
-            spool.mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
+        // v222b：登记方向先看本单走哪条料路——07FF 断料码外挂与 AMS 两路共用（判据
+        // fullCodeText/rawCode 与 feed 已上移到播报之前）。本单映射全走 AMS 时断的不可能是
+        // 外挂 → 不登记外挂（否则把通着的那路拉黑 2h，错上加错）；机端直打/无在册任务通道
+        // 未知，维持原登记语义。AMS 侧对称登记（本单走 AMS 断料 → 该槽/通道暂不可用）语义待裁决。
+        if (spoolCode) {
+          try {
+            if (feed === 'ams') {
+              console.warn(`[外挂盘] ${printer.name} 断料码 ${rawCode}，但本单映射走 AMS——不登记外挂盘（断的不是外挂；单 ${task.applicationNo || task.recordId}）`);
+            } else {
+              require('./spoolUnavailable').mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
+            }
+          } catch (err) {
+            console.warn('[分发] 外挂盘不可用登记失败:', err.message);
           }
-        } catch (err) {
-          console.warn('[分发] 外挂盘不可用登记失败:', err.message);
         }
         if (task) {
           storeSafe(() => reservationStore.appendHistory(task.recordId,

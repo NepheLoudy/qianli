@@ -256,7 +256,8 @@ function trayPreferred(tray, preferSrc) {
  * 只剩外挂、材料不匹配拒收取消」（005 型事故第二形态：选机/映射口径分叉）。
  * 规则合集：①type 非空（无料外挂盘/占位槽不可见，v142）②trayAllowed(materialExclude)
  * ③特种槽隔离（v124：AMS 未录入特种料的槽不可自动映射）④v182 分型互斥：单喷嘴机
- * 外挂在位（type 非空）→ 只看外挂（机端单料道物理事实）；双喷嘴机/无外挂 → 全池。
+ * 外挂在位（type 非空）→ 只看外挂（机端单料道物理事实；⚠v222：「在位」改按机器装载态
+ * tray_now 判，登记条目在场不算）；双喷嘴机/无装载/无外挂 → 全池。
  * ⑤v203 外挂盘不可用预拦（曼波 12-23 裁决）：机端报过「外挂料盘耗材用尽/未检测到」
  *   （HMS 07FE/07FF-2000-0002-0001/0002）→ 该机外挂盘在 TTL 内不进池——
  *   治「登记态≠实装态」：机端 AMS 三槽是普通 PETG、外挂盘登记着 CF，池里只剩 CF
@@ -272,6 +273,8 @@ function trayPreferred(tray, preferSrc) {
  *   「外挂料盘·右 PETG-CF」（拔盘前的旧登记残留）→ 池被收窄到只剩 CF → 白跑。
  *   正解：**外挂槽只在「当前报文确实报了它」时才算在场**（registrationAge 判据见
  *   client.js getAmsTrays 的 externalPresent 计算）——陈旧登记态不得进池。
+ *   ⚠ v222 勘正：X1C（老世代单外挂）拔盘后固件照报登记条目，externalPresent 恒 true，
+ *   分不清「登记着」与「接着」——单喷嘴机的料路占用改读机器装载态 tray_now（函数体 v222 段）。
  */
 function candidateTrays(printer, { exclude } = {}) {
   const specialSlots = (() => { try { return require('../specialSlotsStore').get(printer.name); } catch { return []; } })();
@@ -289,7 +292,48 @@ function candidateTrays(printer, { exclude } = {}) {
   const singleNozzle = !Array.isArray(printer.nozzles) || printer.nozzles.length < 2;
   // v203：单喷嘴机且外挂盘被判不可用 → 不再「只看外挂」（否则池空 → 必然无料匹配转人工）；
   // 改为退回全池（AMS 侧还有料就用 AMS），这是「装完料/换 AMS 打印」的正常路径。
-  return singleNozzle && extTrays.length ? extTrays : all;
+  //
+  // v222（曼波 12-27 裁决「接外挂还是接 AMS 应该是机器自己识别，不要问人」）：互斥方向
+  // 改由**机器识别的装载态**决定——tray_now 落在外挂位（extLoaded，client.js getAmsTrays）
+  // = 外挂料此刻装在挤出机里 = 单料道被外挂占着 → 只看外挂；否则（无装载 255 / AMS 槽料
+  // 在机）→ 全池。外挂**登记条目**在场 ≠ 外挂着：X1C 固件拔盘后照报登记条目，v182 起按
+  // 登记条目互斥 → 上线后非 CF 单被系统性误拒（R20261225-005 PETG 单：实况 AMS 通着，
+  // 被拒收；006 CF 单被送去没接的外挂断料熔断；007 从 AMS 2 打成才靠断料登记的 2h 窗口）。
+  // 无装载时哪路通，机器空闲报不出（X1 无料路传感器）→ 两路都放开，由装载结果说话：
+  // 装载成功=识别完成；外挂断料码=spoolUnavailable 登记（上方 spoolBlocked）。
+  const extLoaded = extTrays.some((t) => t.extLoaded === true);
+  return singleNozzle && extLoaded ? extTrays : all;
+}
+
+/**
+ * 本单走的料路（v222b）：按任务映射判「这一单从哪条道取料」。
+ *   'ext'     = 映射用到外挂位（ams_id ≥ 254——本仓 getAmsTrays 给外挂条目的 amsId 就是
+ *               vir 登记位 id：X1C 255 / 老世代兜底 254 / H2D 254·255，与 dispatcher 既有判据同口径）
+ *   'ams'     = 映射全走 AMS 槽
+ *   'unknown' = 无映射（机端直打 / v221 前的旧任务）——通道未知，调用方按原语义处理
+ * 用途：断料码 07FF-2000-0002-000x 是「挤出机侧没料」，外挂与 AMS 两路共用——
+ * v222 放开无装载态互斥后，AMS 单也会下发到外挂占着料道的机器上并在同一码上暂停；
+ * 登记「外挂盘不可用」前必须先看本单走哪条道（断的不是外挂就不能拉黑外挂）。
+ */
+function taskFeedChannel(amsMapping2) {
+  if (!Array.isArray(amsMapping2) || amsMapping2.length === 0) return 'unknown';
+  return amsMapping2.some((e) => Number(e && e.ams_id) >= 254) ? 'ext' : 'ams';
+}
+
+/**
+ * 断料暂停播报的料路说明（v222b）：码表把 07FE/07FF-2000-0002-000x 写成「外挂料盘耗材用尽/
+ * 未检测到」，动作是「检查外挂盘」——但 07FF 是挤出机侧没料，外挂与 AMS 两路共用。本单映射
+ * 全走 AMS 时按实际料路改写，否则会把人引去查外挂盘。
+ * @param {boolean} spoolCode 暂停码是否断料码族
+ * @param {'ext'|'ams'|'unknown'} feed taskFeedChannel 的结果
+ * @returns {{reasonSuffix:string, action:string}|null} 仅「断料码 + 本单走 AMS」返回改写，其余 null
+ */
+function amsSpentPauseNote(spoolCode, feed) {
+  if (!spoolCode || feed !== 'ams') return null;
+  return {
+    reasonSuffix: '〔本单映射走 AMS 供料——该码是挤出机侧未检测到料，外挂与 AMS 两路共用〕',
+    action: '——查 AMS 到工具头的料管是否接好、对应槽是否有料（不是外挂盘），处理后恢复打印',
+  };
 }
 
 /** hex 色解析：#RRGGBB / RRGGBB → 大写 hex（其他形态返回 null——色名不走此通道） */
@@ -762,6 +806,8 @@ module.exports = {
   trayAllowed,
   trayPreferred,
   candidateTrays,
+  taskFeedChannel,
+  amsSpentPauseNote,
   parseHexColor,
   colorDistance,
   hexToRgb,

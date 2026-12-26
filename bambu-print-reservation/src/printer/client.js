@@ -142,6 +142,11 @@ class PrinterClient {
       //   `Boolean([])` 是 **truthy** → 空数组会被判成「外挂在场」→ 12-23 病灶根本没堵住。
       //   正解：**按「域内有没有实体条目」判**，不看域本身是否 truthy：
       //     数组 → 至少一条 id≥254（vir_slot 口径）的条目；vt_tray → 有 type/id 的对象。
+      //
+      // ⚠ v222 勘正（2026-12-27 X1C 实测）：本判据对**老世代单外挂机（X1/P1）不成立**——
+      //   X1C 固件在 12-22 拔盘之后仍每帧照报 vir_slot/vt_tray 登记条目（id=255），即
+      //   externalPresent 恒 true，区分不了「登记着」与「接着」。它对 H2 新世代（真会撤域）
+      //   保留；单喷嘴机的料路占用判据改读机器自己的装载态 tray_now（见 getAmsTrays extLoaded）。
       const p = msg && msg.print;
       if (p && typeof p === 'object') {
         // 域「实体条目」提取（空数组/空对象/无 type 的占位都不算实体）
@@ -554,10 +559,26 @@ class PrinterClient {
     //   manager 快照仍挂着「外挂料盘·右 PETG-CF」）。
     //   保守口径：**从未见过外挂域的机器**（无 lastExternalReport）= 判定为在场
     //   （老机器/旧固件不报该域，不能因此误杀正常外挂打印）。
+    //   ⚠ v222 勘正：X1C（老世代）拔盘后照报登记条目，本判据在其上恒 true——料路占用
+    //   改读机器装载态 tray_now（下方 extLoaded），externalPresent 仅作「报文没报该域」的剔除。
     const extRep = this.lastExternalReport;
     const externalPresent = extRep
       ? Boolean(extRep.present) // v205：按「域内有实体条目」判（空数组/空对象=不在场）
       : true; // 无观测记录 → 保守视为在场（不因缺域误杀外挂打印）
+    // v222 机器识别的装载态（曼波 12-27：「接外挂还是接 AMS 应该是机器自己识别，不要问人」）：
+    // tray_now 是机器自己报的「此刻装在挤出机里的料来自哪个槽」——255=无装载（两路都没进
+    // 喷嘴；X1C/H2D 空闲实测同值）、0..15=AMS 槽、≥253=外挂位（老世代 X1/P1 单外挂=254）。
+    // 外挂登记条目（vir_slot/vt_tray）的 id **不是**它：X1C 登记条目 id=255，且拔盘后照报
+    // （12-22 曼波拔外挂后 12-27 实测条目仍在）——拿登记 id 当槽号判「在用」= 读反：
+    // 空闲无料时外挂被标「在用」，真用外挂打 CF 时反而标「没在用」（material-ledger 12 月全月）。
+    const trayNowN = trayNow != null && Number.isFinite(Number(trayNow)) ? Number(trayNow) : null;
+    const extLoaded = trayNowN !== null && trayNowN >= 253 && trayNowN !== 255;
+    const virCount = Array.isArray(vir)
+      ? vir.filter((v) => {
+        const i = Number(v && v.id);
+        return Number.isFinite(i) && i >= 254 && (v.tray_type || (Array.isArray(v.cols) && v.cols[0]));
+      }).length
+      : 0;
     let extFound = false;
     if (Array.isArray(vir)) {
       for (const v of vir) {
@@ -570,9 +591,13 @@ class PrinterClient {
           slot: vid === 254 ? '外挂料盘·左' : vid === 255 ? '外挂料盘·右' : `外挂料盘·${vid}`,
           type: v.tray_type || '',
           colorHex: cols,
-          active: trayNow === vid,
+          // 在用=机器报的装载态。单外挂位机（X1C：vir_slot 只有一条且同报 vt_tray）外挂位
+          // 唯一，落在区间即本盘；多外挂位机（H2D）两个登记位与 tray_now 的对应关系尚无
+          // 实证——保留逐位相等判定，仅修掉「255=无装载被当成右位在用」的误标。
+          active: virCount === 1 ? extLoaded : (vid !== 255 && trayNow === vid),
           external: true,
           externalPresent, // v204 双态：实装态判据（原始报文外挂域在场）
+          extLoaded, // v222：机器识别的外挂装载态（candidateTrays 互斥方向判据）
           amsId: vid, // 开打帧虚拟料位 id（254=左/255=右）
           trayId: 0,
           remain: Number.isFinite(Number(v.remain)) && Number(v.remain) > 0 ? Number(v.remain) : null,
@@ -585,9 +610,10 @@ class PrinterClient {
         slot: '外部料架',
         type: vt.type || '',
         colorHex: vt.colorHex ? String(vt.colorHex).slice(0, 6) : '',
-        active: trayNow === 254,
+        active: extLoaded,
         external: true,
         externalPresent, // v204 双态：实装态判据（原始报文外挂域在场）
+        extLoaded, // v222：机器识别的外挂装载态
         amsId: 254, // 老世代外部料架按虚拟料位 254 映射
         trayId: 0,
       });

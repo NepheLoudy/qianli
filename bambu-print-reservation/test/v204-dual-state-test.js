@@ -26,8 +26,8 @@ const AMS_TRAYS = {
   '3': { id: 3, type: 'PETG', colorHex: 'FFFFFF' },
 };
 
-/** 造一台 client：rawAmS = 累积态（可能带陈旧外挂域），报文序列 = 原始报文 */
-function mkClient(reportSeq) {
+/** 造一台 client：rawAmS = 累积态（可能带陈旧外挂域），报文序列 = 原始报文；trayNow=机器报的装载态 */
+function mkClient(reportSeq, trayNow = 255) {
   const c = new Client({ host: '1.2.3.4', serial: 'S', accessCode: 'C' });
   // 模拟库的累积态（mergeDefined 浅合并）：一旦报过外挂域，旧值永远留在累积态里
   const accumPrint = {};
@@ -37,7 +37,7 @@ function mkClient(reportSeq) {
   }
   c.state = {
     raw: { print: accumPrint },
-    ams: { trays: AMS_TRAYS, trayNow: 255, existBits: '1' },
+    ams: { trays: AMS_TRAYS, trayNow, existBits: '1' },
   };
   c.client = { getFullState: () => c.state };
   for (const msg of reportSeq) c._cacheDevice({ print: msg });
@@ -130,12 +130,46 @@ t('双态落地：实装态不在场时，X1C 候选池不再只剩外挂 CF（A
   assert.ok(types.some((x) => x.includes('AMS 2:PETG')), 'AMS 的 PETG 应可选：' + types.join(' | '));
 });
 
-t('双态落地：实装态在场时，单喷嘴机仍只看外挂（v182 物理事实不变）', () => {
+t('v222 落地：外挂【登记条目】在场 + 机器无装载（tray_now=255）→ 单喷嘴机全池（R20261225-005 实况）', () => {
+  // X1C 12-27 实测：12-22 拔盘后固件照报 vir_slot 登记条目（id=255），tray_now=255
+  // ——登记条目在场 ≠ 外挂着；v182 起按登记态互斥 = 非 CF 单系统性误拒
   const c = mkClient([{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }]);
   const trays = c.getAmsTrays();
   const pool = pure.candidateTrays({ name: 'X1C', nozzles: null, ams: trays });
-  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘·右'], '外挂在场 → 池只留外挂');
+  const slots = pool.map((x) => x.slot);
+  assert.ok(slots.includes('外挂料盘·右'), '登记条目照常进池（材料匹配时仍是候选）：' + slots.join(' | '));
+  assert.ok(slots.includes('AMS 2') && slots.includes('AMS 3'), '无装载时 AMS 槽放开：' + slots.join(' | '));
 });
 
-console.log(`\n— v204 双态隔离：${pass} 通过 / ${fail} 失败 —`);
+t('v222 落地：外挂料【装载在挤出机】（tray_now=254）→ 单喷嘴机只看外挂（v182 物理事实不变）', () => {
+  const c = mkClient([{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }], 254);
+  const trays = c.getAmsTrays();
+  const pool = pure.candidateTrays({ name: 'X1C', nozzles: null, ams: trays });
+  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘·右'], '外挂料在挤出机里=单料道被占 → 池只留外挂');
+});
+
+t('v222 在用标记读机器装载态（修「登记 id 当槽号」读反）：tray_now=255 不在用 / 254 在用', () => {
+  const seq = [{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }];
+  const idle = mkClient(seq, 255).getAmsTrays().find((x) => x.external);
+  const loaded = mkClient(seq, 254).getAmsTrays().find((x) => x.external);
+  assert.strictEqual(idle.active, false, '无装载时外挂不得标在用（旧实现 trayNow===255 恒误标）');
+  assert.strictEqual(idle.extLoaded, false);
+  assert.strictEqual(loaded.active, true, '外挂料在挤出机里应标在用（旧实现反而标 false）');
+  assert.strictEqual(loaded.extLoaded, true);
+});
+
+t('v222 多外挂位机（H2D 双 vir_slot）空闲 tray_now=255：两位都不标在用（修 255=右位误标）', () => {
+  const c = mkClient([{ vir_slot: [
+    { id: 254, tray_type: 'PETG-CF', cols: ['161616'] },
+    { id: 255, tray_type: 'PLA', cols: ['FFFFFF'] },
+  ] }]);
+  const ext = c.getAmsTrays().filter((x) => x.external);
+  assert.strictEqual(ext.length, 2, 'H2D 两个外挂位');
+  assert.deepStrictEqual(ext.map((x) => x.active), [false, false], '无装载 → 两位都不在用');
+  // 双喷嘴机不互斥：池仍是全池
+  const pool = pure.candidateTrays({ name: 'H2D', nozzles: [{ id: 0 }, { id: 1 }], ams: c.getAmsTrays() });
+  assert.ok(pool.some((x) => x.external) && pool.some((x) => !x.external), '双喷嘴全池不变');
+});
+
+console.log(`\n— v204 双态隔离 + v222 机器识别装载态：${pass} 通过 / ${fail} 失败 —`);
 process.exit(fail ? 1 : 0);

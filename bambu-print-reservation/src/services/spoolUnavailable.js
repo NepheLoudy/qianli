@@ -3,7 +3,8 @@
  *
  * 问题（X1C R20261222-009 实案）：
  *   ①机端 AMS 槽位登记态与**实装态**脱节——AMS 三槽全是普通 PETG，但外挂盘登记着
- *     PETG-CF（机端 `trayNow=255` 指向外挂右盘）；
+ *     PETG-CF（外挂登记条目 vir_slot id=255；⚠当时把 tray_now=255 读成「指向外挂右盘」
+ *     是错读——255=无装载，见 v222 client.js extLoaded）；
  *   ②`candidateTrays`（pure.js）只认 `type` 非空 → 池里只剩外挂的 PETG-CF
  *     → PETG-CF 单被确定性映射到外挂右盘；
  *   ③开打后机端报 `07FF-2000-0002-0002`（外挂料盘耗材用尽/未检测到），275 秒后 PAUSE、
