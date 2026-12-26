@@ -44,6 +44,43 @@ function readBaseline(printerName) {
   try { return fs.readFileSync(file); } catch { return null; }
 }
 
+// ===== v221 基准拍摄协议（provenance）=====
+// 基准可比性取决于「与验收同 Z（同拍摄协议）」，不是拍了多久（曼波 12-26 doctrine：
+// 「基准问题不应该是时间维度问题，z 轴不同应当依靠 Z 轴调整来保证一致性」）。
+// 协议键=该机升板计划：定高机 `cal:<dir>/<步长>/<步数>`，非定高机 `first-shot`（首拍原位）。
+// 档位文件与基准同目录（standard-empty.provenance.json），不进图不进样本。
+function baselineProvenancePath(printerName) {
+  return baselinePath(printerName).replace(/\.jpg$/, '.provenance.json');
+}
+/** 升板计划 → 协议键（纯函数；plan 形状同 dispatch/lift-config resolveLiftPlan 返回值） */
+function liftPlanKey(plan) {
+  if (!plan || plan.calibrated !== true) return 'first-shot';
+  return `cal:${Number(plan.dir)}/${Number(plan.stepMm)}/${Number(plan.steps)}`;
+}
+function readBaselineProvenance(printerName) {
+  try {
+    const d = JSON.parse(fs.readFileSync(baselineProvenancePath(printerName), 'utf-8'));
+    return d && typeof d === 'object' && d.plan ? d : null;
+  } catch { return null; }
+}
+function writeBaselineProvenance(printerName, info = {}) {
+  const file = baselineProvenancePath(printerName);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const mtime = (() => { try { return fs.statSync(baselinePath(printerName)).mtimeMs; } catch { return null; } })();
+  fs.writeFileSync(file, JSON.stringify({
+    plan: info.plan || 'unknown', planDesc: info.planDesc || null, calibrated: info.calibrated === true,
+    frame: info.frame || null, source: info.source || null,
+    baselineMtime: mtime, savedAt: new Date().toISOString(),
+  }, null, 2));
+  return file;
+}
+/** 基准拍摄协议与当前升板计划是否不一致（无 provenance 的历史基准一律视为不一致） */
+function baselineProvenanceStale(printerName, plan) {
+  const prov = readBaselineProvenance(printerName);
+  if (!prov) return true;
+  return prov.plan !== liftPlanKey(plan);
+}
+
 /**
  * 核心判定：当前照 vs 空板基准照。
  * @returns {{empty:boolean|null, diffPct:number, brightnessShift:number, note:string}}
@@ -272,7 +309,11 @@ async function analyzeBedPlate(printerName, jpegPath, opts = null) {
   // 边就「够用」了——判定质量没保障（P1S 露 25%、H2D 全底面 80%+，同一阈值没意义）。
   // 30% = 板面必须接近画面主体才可信，否则 lowBed 抬 Z 复审取最完全帧。逐机精调走
   // VISUAL_LOWBED_ROI_<机名>（大写无空格）环境变量覆盖。
-  const lowBed = roiFrac < lowBedLimitFor(printerName);
+  // v221：逐机 lowBed 阈值对「无基准差分的定位调用」也生效——调用方为跳过基准差分传
+  // printerName=null 时，经 opts.lowBedPrinter 透传真实机名取逐机阈值（此前 null 一路落到
+  // 通用 0.30：H2D 配的 0.12 在 V2 两条路径全部失效——满高定高帧被误判「板面不可见」
+  // → 重复升板 + 换中间帧判定，判定帧高度在 -80/-120 间游移，12-25/26 H2D 实案）。
+  const lowBed = roiFrac < lowBedLimitFor((opts && opts.lowBedPrinter) || printerName);
   // 特征（只在 ROI 内算）
   let edgePix = 0, roiPix = 0, brightPix = 0, darkPix = 0;
   let chromaSum = 0;
@@ -541,7 +582,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
         let lowBed = null;
         let intrinsicBedPos = null;
         try {
-          const legacyLoc = await analyzeBedPlateLegacy(null, jpegPath, opts);
+          const legacyLoc = await analyzeBedPlateLegacy(null, jpegPath, { ...(opts || {}), lowBedPrinter: printerName }); // v221：逐机 lowBed 阈值透传
           lowBed = legacyLoc.lowBed ?? null;
           intrinsicBedPos = (legacyLoc.features && legacyLoc.features.bedPos) || null;
         } catch { lowBed = null; }
@@ -566,8 +607,11 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
         const intrinsicBedGate = bedPosGate(printerName, intrinsicBedPos);
         if (intrinsicBedGate.blocksEmpty && intrinsic.empty === true) {
           console.warn(`[视觉] ${printerName || '?'} 本征路径板位闸：${intrinsicBedGate.note}`);
+          // v221：被板位闸封锁的判空带 veto——下游灰区/cautious 连判链不得再放行
+          // （原实现只把 empty 打成 null，本征帧 hotM=0/E20≤2 恰好满足灰区链的
+          // intrinsicGrayEmpty 稳定空侧判据 → 连判 2 轮照样摘闸 = 板位闸被架空）。
           return {
-            ...intrinsic, empty: null, cautious: false, lowBed,
+            ...intrinsic, empty: null, cautious: false, lowBed, veto: 'bed-gate',
             note: `本征判定被板位闸拦截：${intrinsicBedGate.note}——构图不可比，转人工/重新标定板位`,
           };
         }
@@ -599,7 +643,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   let cur;
   try { cur = await extractFeatures(jpegPath); } catch (err) {
     let lowBedOnFail = null;
-    try { lowBedOnFail = (await analyzeBedPlateLegacy(null, jpegPath)).lowBed ?? null; } catch { lowBedOnFail = null; }
+    try { lowBedOnFail = (await analyzeBedPlateLegacy(null, jpegPath, { lowBedPrinter: printerName })).lowBed ?? null; } catch { lowBedOnFail = null; }
     return { empty: null, features: {}, note: `特征提取失败：${err.message}——转人工判定`, lowBed: lowBedOnFail };
   }
   // v158b：低位板定位（与差分判定解耦）——legacy(null) 只跑块级 ROI 定位取 lowBed；
@@ -613,7 +657,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     const loc = await locatePlateRegion(jpegPath, wideBlock);
     if (loc) {
       curBedPos = loc.bedPos;
-      lowBed = loc.roiFrac < lowBedLimitFor(null);
+      lowBed = loc.roiFrac < lowBedLimitFor(printerName); // v221：逐机阈值（原 null 落通用 0.30）
     } else {
       // 定位失败 = 画面无足够均质区域（相机被挡/极端视角）——legacy 在这一步返回
       // lowBed:true（把「看不到板面」映射成「疑似低位板 → 触发升板复审取更完全帧」的
@@ -770,6 +814,13 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   const emptyOk = dEdgeEff <= empEdge && dBrightEff <= empBlobEff && dDarkEff <= dDarkEmpEff
     && Math.abs(dChroma) <= chromaEmp; // v170r：色域一致才算真空板侧
   let cautious = false;
+  // v221（12-26 曼波「视觉模块还是坏的」复查实锤）：**否决标记**——「判空被某道防线明确
+  // 封锁」与「判不出来（灰区）」必须可区分。此前否决只把 empty 打成 null，下游把否决帧
+  // 当普通灰区：灰区/cautious 连判链 2 轮「特征稳定在空板侧」就摘闸（12-26 09:22 H2D
+  // 空板实案：细网格否决命中 12 块 → 灰区 → 连判放行），防线形同虚设。带 veto 的帧
+  // 调用方一律不放行（连判计数归零 + 升级叫人）。取值：'bed-gate' 板位不可比 / 'fine-object'
+  // 细网格物体证据。
+  let veto = null;
 
   // ===== v200 板位一致性闸（曼波 12-21「所有机子的定制板位是你应该做的」）=====
   // 板位是**每台机自己的属性**，且板会自己动（C5P 床板在画面左前方↔正下方之间位移过；
@@ -869,6 +920,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     console.warn(`[视觉] ${printerName || '?'} 板位闸封锁判空：${bedGate.note}`);
     empty = null;
     cautious = false;
+    veto = 'bed-gate'; // v221：板位闸封锁的判空不得经连判链放行
   }
   // v218 细网格亮物体否决（曼波 P0 白环实案判定层根治）：判空/灰区结论先过 16×12
   // 细网格物体扫描——紧凑正亮簇（Δ≥30 聚 ≤35% 格面积）= 物体证据 → 判空封锁转人工。
@@ -880,6 +932,7 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
         console.warn(`[视觉] ${printerName || '?'} 细网格亮物体否决判空：${fine.note}`);
         empty = null; // 转人工（保守——白环 P0 的判定层根治）
         cautious = false;
+        veto = 'fine-object'; // v221：物体证据否决不得经连判链放行
       }
     } catch (err) {
       console.warn(`[视觉] ${printerName || '?'} 细网格扫描异常（不阻塞判定链）: ${err.message}`);
@@ -907,7 +960,9 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
   // v170 软复审：放宽窗判空必须 cautious（露底边帧视野不全，绝不能当干净判空直摘）——
   // V2 差分路径与 legacy 主矩阵同规（护栏②在 _lowBedSoftRetry 侧校验）
   if (wideBlock && empty === true) cautious = true;
-  return { empty, features, note: noteFinal, cautious, lowBed, lightGrayDowngraded }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记
+  const noteOut = veto ? `${noteFinal}｜否决：${veto}` : noteFinal;
+  const vetoFields = veto ? { veto } : {};
+  return { empty, features, note: noteOut, cautious, lowBed, lightGrayDowngraded, ...vetoFields }; // v158b：lowBed 补齐（升板协议判定链恢复）；v161a：光照降级标记；v221：否决标记随帧
 }
 
 /**
@@ -1246,6 +1301,8 @@ module.exports = {
   compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures,
   saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX,
   bedPosGate, locatePlateRegion, windowOccupiedEvidence, fineObjectScan,
+  // v221：基准拍摄协议（provenance）
+  baselineProvenancePath, readBaselineProvenance, writeBaselineProvenance, liftPlanKey, baselineProvenanceStale,
   /** v200：取某帧的板位几何（板位档案采集/标定用） */
   async bedGeometry(jpegPath, opts = null) {
     try {

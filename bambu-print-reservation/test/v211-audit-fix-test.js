@@ -18,6 +18,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+// v221：外挂盘登记文件隔离到临时目录——此前走模块默认路径（项目根
+// .printer-spool-unavailable.json），测试跑完在仓库里留下残留文件
+process.env.PRINTER_SPOOL_UNAVAILABLE_FILE = path.join(require('os').tmpdir(), `bambu-v211-spool-${process.pid}.json`);
 
 const checks = [];
 function check(name, fn) {

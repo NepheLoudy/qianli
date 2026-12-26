@@ -84,11 +84,13 @@ router.post('/receipt/visual', requireUser('reviewer', 'admin'), async (req, res
 // 队列暂停/恢复（admin 运维口，2026-10-28「板上有件先停机」）：人工把某机按入/解除
 // 「等待取件」态——清板/取件期间防队列下一件顶上。{printerId, recordId?} / {printerId}
 // v217 维护模式总闸（admin）：视觉模块修复验证期间冻结自动派单。{on:true|false}
-// runtime 开关不落盘（重启即恢复 .env DISPATCH_MAINTENANCE 语义）——恢复打印=显式关
+// v221：开关随 statePayload 落盘（此前仅运行时态——部署重启把 ON 静默重置为 OFF，
+// 冻结期内的自动派单在重启后偷偷恢复；恢复打印=显式关）
 router.post('/maintenance', requireUser('admin'), (req, res) => {
   const on = Boolean((req.body || {}).on);
   dispatcher.maintenanceMode = on;
-  console.log(`[分发] 🔧 维护模式${on ? '开启（自动派单冻结）' : '关闭（恢复自动派单）'}`);
+  dispatcher.persistState();
+  console.log(`[分发] 🔧 维护模式${on ? '开启（自动派单冻结）' : '关闭（恢复自动派单）'}（已落档，重启保持）`);
   res.json({ maintenanceMode: on, queue: dispatcher.queue.length });
 });
 router.post('/hold', requireUser('admin'), (req, res) => {

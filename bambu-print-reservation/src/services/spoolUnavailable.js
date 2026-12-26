@@ -29,8 +29,11 @@
 const fs = require('fs');
 const path = require('path');
 
+// v221：默认落数据区（与 specialSlotsStore/reservations 同区）——原默认在项目根，而部署
+// （push.js）会清空部署目录：每次部署登记静默丢失，预拦在部署后立即失效；测试跑完还会在
+// 项目根留下残留文件。生产 .env 未配本键，走默认。
 const FILE = process.env.PRINTER_SPOOL_UNAVAILABLE_FILE
-  || path.join(__dirname, '..', '..', '.printer-spool-unavailable.json');
+  || path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data/snapshots', '_spool-unavailable.json');
 
 // TTL：机端报过断料后，多久内不再自动选这个外挂盘（人工装料通常几分钟内完成；
 // 2h 是保守上限——宁可多等一轮，不可把单白跑到送不出料的盘上）

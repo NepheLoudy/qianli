@@ -93,7 +93,10 @@ function installAcceptance(proto, helpers = {}) {
     };
     let snap = null;
     try {
-      snap = await this._snapWithLight(printerId, printerName, `confirm-${recordId}`);
+      // v221：确认链取图统一走 _snapBestView（定高机在标定满高拍）——此前用 _snapWithLight
+      // 原位单拍，与定高基准（同机标定满高空板帧）不同 Z：12-26 H2D 实测原位/满高帧对同一
+      // 张基准差分结论相反（Z 一致是差分/细网格两条通道的共同前提，曼波 doctrine）。
+      snap = await this._snapBestView(printerId, printerName, `confirm-${recordId}`);
       // v185 批①（A5P 12-17 实案：确认时一拍失败→visualPending 干等 30min sweep——
       // 人已到场点了确认却卡半小时）：确认时刻的拍照秒级重试 3 连拍（间隔 2s），闪铸
       // 8080 间歇抽风一拍就中的场景当场自愈；仍全败才进 visualPending 走 sweep 链
@@ -144,7 +147,9 @@ function installAcceptance(proto, helpers = {}) {
             }
           }
           let pixelFallback = false; // v171a：像素 fallback 来源标记（判定链抛错/灰区回退——不进基准候选）
-          if (!verdict || verdict.empty === null) {
+          // v221：否决帧（veto：板位闸/细网格物体证据封锁判空）**不走像素 fallback**——
+          // 像素差分（diffPct≤1.5% 判空）看不见小件，灰区回退等于把防线否决结论丢掉重判。
+          if (!verdict || (verdict.empty === null && !verdict.veto)) {
             pixelFallback = true;
             verdict = await ve.compareWithBaseline(printerName, snap.path);
             // v158b P2-2：像素 fallback 判空补 cautious 防线——compareWithBaseline 无
@@ -698,6 +703,45 @@ function installAcceptance(proto, helpers = {}) {
       // 走 grayStreak 多帧稳定确认链——连续 2 轮稳定即放行，不靠「下个发单」重触发。
       // C 线审查 R6（验收永久去重）就此根治：只有 empty===true 才计入 lastAcceptFor 去重
       // 之前已经被记录的，cautious 轮重置 lastAcceptFor 让下轮同单可再试。
+      // v221（12-26 曼波「视觉模块还是坏的」复查实锤）：**否决帧守卫**——判定链带 veto
+      //（板位闸/细网格物体证据封锁判空）的帧不得进任何连判链。原实现把它当普通灰区：
+      // 灰区 2 轮「特征稳定在空板侧」即摘闸（12-26 09:22 H2D 空板实案：细网格否决命中
+      // 12 块 → 灰区 → 连判放行），防线被架空。处置=闸保持 + 连判计数归零 + 5min 重验
+      // 节流 + 连续 2 轮 DM reviewer；后续帧否决消失（物体取走/构图恢复）即正常判空放行。
+      if (verdict.veto) {
+        st.grayStreak = 0;
+        st.occupiedStreakAt = null;
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = Date.now() + Number(process.env.VISUAL_VETO_RETRY_MS || 5 * 60 * 1000);
+        st.vetoCount = (st.vetoCount || 0) + 1;
+        const vetoWhy = verdict.veto === 'fine-object' ? '细网格检出疑似物体' : '板位与档案不一致、构图不可比';
+        console.warn(`[视觉验收] ${printerName} 判空被否决（${verdict.veto}，第 ${st.vetoCount} 轮）——闸保持，不参与连判：${String(verdict.note || '').slice(0, 160)}`);
+        try {
+          if (reservationStore.get(recordId)) {
+            const recV = reservationStore.get(recordId);
+            const lastNoteV = Array.isArray(recV.history) && recV.history.length ? String(recV.history[recV.history.length - 1].note || '') : '';
+            if (!lastNoteV.includes('判空被否决')) {
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `🛑 ${printerName} 板面判空被视觉防线否决（${vetoWhy}）——闸保持不放行，系统每 5 分钟复验，否决消失后自动放行；板面确实已空可由管理员在观察台清闸`, { type: 'visual-round', data: { verdict: 'veto', veto: verdict.veto } }), 'visual-veto');
+            }
+          }
+        } catch { /* external/镜像单跳过轨迹 */ }
+        const VETO_DM_MS = Number(process.env.VISUAL_VETO_DM_MS || 2 * 60 * 60 * 1000);
+        if (st.vetoCount >= 2 && (!st.lastVetoDmAt || Date.now() - st.lastVetoDmAt > VETO_DM_MS)) {
+          st.lastVetoDmAt = Date.now();
+          try {
+            const authStore = require('../authStore');
+            const reviewerIds = (authStore.listUsers() || [])
+              .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
+              .map((u) => u.feishuOpenId);
+            for (const ridV of reviewerIds.slice(0, 3)) {
+              notifyUserDm(ridV, `⚠️ 视觉防线否决：${printerName} 连续 ${st.vetoCount} 轮判空被否决（${vetoWhy}）——排队单 ${recordId || '-'} 在等这块板。请到观察台看 ${printerName} 实拍画面：板上确有件请取走；板已空请人工清闸。`, 'visual-veto');
+            }
+          } catch { /* reviewer 列表不可用不阻塞 */ }
+          plaza.append({ event: '视觉否决滞留', title: `🛑 ${printerName} 连续 ${st.vetoCount} 轮判空被否决（${verdict.veto}）——闸保持，请现场确认板面` });
+        }
+        return;
+      }
       if (verdict.empty === true && verdict.cautious) {
         // v170d：床动机构图剧变先试自动回中（同复查链——A1mini 床板被推离实案）
         this._bedRecenterIfEligible(pid, printerName,

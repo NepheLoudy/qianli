@@ -447,21 +447,41 @@ class Dispatcher {
 
   bindPrinterEvents() {
     printerManager.on('jobEvent', ({ printer, event, prevState, rawStatus }) => {
+      // v221：任务变迁=固件必然回零/改 Z（开打前的 G28）——该机 Z 残留账作废
+      // （残留账只描述「上次升板归位失败后停在原地」，机器一动就不再成立）
+      try {
+        if (this._zResidual && this._zResidual.size && this._zResidual.has(Number(printer.id))) {
+          this._zResidual.delete(Number(printer.id));
+          this.persistState();
+        }
+      } catch { /* 账本异常不阻塞事件链 */ }
       // v181：打印事件进录像归档索引（print-start/print-end——协作者按窗口对齐录像段）
       if (event === 'start' || event === 'finish') {
         try {
-          require('./services/visualRecorder').recordEvent(printer.name || printer.id, `print-${event}`, { event, gcodeState: rawStatus && rawStatus.print && rawStatus.print.gcode_state });
+          // v221：修死链——本文件位于 src/services/ 下，v181 拆分时写成 './services/visualRecorder'
+          // → 自上线起每次事件落档都抛 Cannot find module（error 日志实锤），录像索引事件流一直缺失
+          require('./visualRecorder').recordEvent(printer.name || printer.id, `print-${event}`, { event, gcodeState: rawStatus && rawStatus.print && rawStatus.print.gcode_state });
         } catch (err) { console.warn('[录像索引] 事件落档失败（不阻塞）:', err.message); }
       }
       // v205（P1-2 补链，C 域审查实锤「clear 无生产调用方」）：**打印成功启动 = 供料通道已验证可用**
       // → 清该机的「外挂盘不可用」登记。头注承诺的「恢复即清」此前无实现 → 人工装完料后
       // 该机仍被预拦 2h（TTL），下一单白等。修法：开打成功即清（供得上料=外挂盘可用）。
+      // v221 收窄（12-25 X1C 三连单实案）：只有**本单映射用到外挂盘**才证明外挂可用——
+      // 007 从 AMS 2 喂料开打即清了 006（CF 外挂断料熔断）留下的登记 → X1C 立刻回到
+      // 「单喷嘴只看外挂」，下一张非 CF 单又被「无同材料有料槽」拒收（005 同款周期性复发）。
       if (event === 'start') {
         try {
           const spool = require('./spoolUnavailable');
           if (spool.isUnavailable(printer.name)) {
-            spool.clear(printer.name);
-            console.log(`[外挂盘] ${printer.name} 开打成功（供料通道已验证）→ 清「外挂盘不可用」登记，下一单恢复可选该外挂盘`);
+            const tStart = this.printing.get(printer.id);
+            const usedExt = !tStart // 机端直打：通道未知，维持原「开打即清」语义
+              || (Array.isArray(tStart.amsMapping2) && tStart.amsMapping2.some((e) => Number(e && e.ams_id) >= 254));
+            if (usedExt) {
+              spool.clear(printer.name);
+              console.log(`[外挂盘] ${printer.name} 开打成功（本单走外挂供料，通道已验证）→ 清「外挂盘不可用」登记，下一单恢复可选该外挂盘`);
+            } else {
+              console.log(`[外挂盘] ${printer.name} 本单走 AMS 供料——不证明外挂盘可用，「外挂盘不可用」登记保留（TTL 到期或走外挂开打成功才清）`);
+            }
           }
         } catch (err) {
           console.warn('[外挂盘] 登记清理失败（不阻塞）:', err.message);
@@ -832,6 +852,11 @@ class Dispatcher {
       // （001 实案：曼波自己的单，打完 4.3h 无人确认，闸仍在，码已随重启丢失）。
       pickupCodes: [...this.pickupCodes.entries()],
       baselineCandidate: this._baselineCandidate || null, // v171b：候选基准随档（复核窗跨重启不丢）
+      // v221：Z 残留账本随档（归位失败剩余偏移——下次拍摄前补归位；重启不丢）
+      zResidual: this._zResidual ? [...this._zResidual.entries()].map(([k, v]) => [Number(k), Number(v)]) : [],
+      // v221：维护模式随档——v217 首版仅内存态（env+运行时开关），部署重启即被静默重置为
+      // OFF：冻结期内的自动派单在重启后偷偷恢复（12-24 实况：队列恰好为空才没出事）
+      maintenanceMode: this.maintenanceMode === true,
     };
   }
 
@@ -895,6 +920,15 @@ class Dispatcher {
       // v171b：候选基准恢复（判空摘闸登记的候选帧引用——复核窗跨重启继续有效）
       this._baselineCandidate = (data.baselineCandidate && typeof data.baselineCandidate === 'object' && data.baselineCandidate.path)
         ? data.baselineCandidate : null;
+      // v221：Z 残留账本恢复（printerId → 带符号剩余偏移）
+      this._zResidual = new Map(
+        (Array.isArray(data.zResidual) ? data.zResidual : [])
+          .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) !== 0)
+          .map(([k, v]) => [Number(k), Number(v)])
+      );
+      // v221：维护模式恢复——档里记着 ON 就保持 ON（部署重启不再静默解冻）；
+      // 档里无此键（v221 前的旧档）按 undefined=维持构造时的 env 初值，不改写
+      if (typeof data.maintenanceMode === 'boolean') this.maintenanceMode = data.maintenanceMode === true;
       for (const t of this.queue) this.known.add(t.recordId);
       for (const [, t] of this.printing) this.known.add(t.recordId);
       // 审查修复（v62）：printing 映射回灌 manager 的 activeTask——首报文补收尾路径
@@ -1383,6 +1417,9 @@ class Dispatcher {
       );
 
       task.startedAt = Date.now();
+      // v221：供料映射随任务留存——收尾/事件链据此判断本单是否走了外挂盘（开打成功
+      // 只有「走了外挂」才证明外挂可用；AMS 喂料成功不得清外挂盘的不可用登记）
+      task.amsMapping2 = Array.isArray(amsFrame.amsMapping2) ? amsFrame.amsMapping2.map((e) => ({ ...e })) : [];
       // 盘内多件已一次成型：开打成功后关闭续件（失败路径保持原 remaining，重试仍按原份数切片）
       if (autoSliced) task.remaining = 0;
       // v160 F5（全量审查 C 线 R1 P0 实锤：下发 await 窗口内取消——checkCancelled 通过后

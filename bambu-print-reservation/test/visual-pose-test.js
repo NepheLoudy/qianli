@@ -131,7 +131,7 @@ t('三个判定消费方优先采信 softVerdict（不重跑全窗判定洗掉�
 
 t('V2 入口透传 opts：analyzeBedPlateV2 带 wideBlock 透传 legacy 定位窗', () => {
   assert.ok(veSrc.includes('async function analyzeBedPlateV2(printerName, jpegPath, opts = null)'), 'V2 入口必须收 opts');
-  assert.ok(veSrc.includes('analyzeBedPlateLegacy(null, jpegPath, opts)'), 'lowBed 定位 legacy 调用必须透传 opts');
+  assert.ok(veSrc.includes('analyzeBedPlateLegacy(null, jpegPath, { ...(opts || {}), lowBedPrinter: printerName })'), 'lowBed 定位 legacy 调用必须透传 opts（v221：并透传机名取逐机 lowBed 阈值）');
   assert.ok(veSrc.includes('analyzeBedPlateLegacy(printerName, jpegPath, opts)'), '无基准兜底 legacy 调用必须透传 opts');
 });
 

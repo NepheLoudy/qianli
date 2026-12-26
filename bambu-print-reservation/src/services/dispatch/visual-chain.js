@@ -544,7 +544,14 @@ function installVisualChain(proto, helpers = {}) {
       const ve = require('../visualEvidence');
       if (!ve.hasBaseline(printerName)) return; // 首采走标准端点，不在此处理
       const base = await ve.baselineFeatures(printerName);
-      if (!base || !base.aged) return;
+      if (!base) return;
+      // v221：触发条件加一条**协议维度**（与超龄并列，任一命中即重采）——基准的拍摄协议与
+      // 该机当前升板计划不一致（含无 provenance 的历史基准）= 构图不可比。曼波 12-26
+      // 「基准问题不应该是时间维度问题，z 轴不同应当依靠 Z 轴调整来保证一致性」。
+      const fleetNow = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+      const planStale = ve.baselineProvenanceStale(printerName, resolveLiftPlan(fleetNow));
+      if (!base.aged && !planStale) return;
+      if (planStale) console.log(`[基准治理] ${printerName} 基准拍摄协议与当前不一致（${ve.readBaselineProvenance(printerName) ? ve.readBaselineProvenance(printerName).plan : '无 provenance'} ≠ ${ve.liftPlanKey(resolveLiftPlan(fleetNow))}）——摘闸板空窗口重采`);
       const snap = await this._snapBestView(printerId, printerName, 'rebaseline');
       if (!snap.ok) { console.warn(`[基准治理] ${printerName} 重采拍照失败（下轮摘闸再试）：${snap.error}`); return; }
       const guard = await this._guardBaselineCapture(printerName, snap.path, null, { printerId }).catch(() => ({ ok: false, reason: '守卫链异常' }));
@@ -595,7 +602,9 @@ function installVisualChain(proto, helpers = {}) {
     // 本征「有件」或「灰区」一律拒（灰区拒收的代价=基准老化不自动刷新，可手动补采；
     // 污染的代价=整条差分链致盲+件上打件——两害相权）。force 口同样不可跳（②同款）。
     try {
-      const intrinsic = await require('../visualIntrinsic').analyzeBedIntrinsic(snapPath);
+      // v221：本征交叉验证按机型行裁剪（与主判定链 analyzeBedPlateV2 同口径传 printerName）
+      // ——此前不传，H2D/C5P 的背景行未剔除，空板更难置信
+      const intrinsic = await require('../visualIntrinsic').analyzeBedIntrinsic(snapPath, { printerName });
       if (intrinsic.empty !== true) {
         const hot = intrinsic.features && intrinsic.features.hotE15 != null ? `hotE15=${intrinsic.features.hotE15}` : '';
         return reject(`本征交叉验证未置信板空（empty=${intrinsic.empty}${hot ? '，' + hot : ''}——${String(intrinsic.note || '').slice(0, 80)}）——基准污染防线（v216）：差分自证不可用，本征不置信不入库`);
@@ -641,11 +650,22 @@ function installVisualChain(proto, helpers = {}) {
    * （板在这两拍之间动过 → 档案与基准描述的不是同一状态 → 板位闸误判）。
    * @returns {{saved:string, prevMtime:number|null, bedProfile:object|null}} 入库路径+旧基准 mtime+板位档案
    */
-  proto._commitBaseline = function (printerName, snapPath) {
+  proto._commitBaseline = function (printerName, snapPath, extra = {}) {
     const ve = require('../visualEvidence');
     let prevMtime = null;
     try { prevMtime = fs.statSync(ve.baselinePath(printerName)).mtimeMs; } catch { prevMtime = null; }
     const saved = ve.saveBaseline(printerName, fs.readFileSync(snapPath));
+    // v221：基准拍摄协议随档（provenance）——基准可比性取决于「与验收同 Z（同拍摄协议）」
+    // 而非拍了多久（曼波 12-26 doctrine）。协议键=该机升板计划（定高机 dir/步长/步数，
+    // 非定高机=首拍原位）；_rebaselineIfAged 据此判断「协议已变 → 基准不可比 → 重采」。
+    try {
+      const fleet = printerManager.getApiStates().find((p) => p.name === printerName) || {};
+      const plan = resolveLiftPlan(fleet);
+      ve.writeBaselineProvenance(printerName, {
+        plan: ve.liftPlanKey(plan), planDesc: plan.desc, calibrated: plan.calibrated === true,
+        frame: path.basename(snapPath), source: extra.source || null,
+      });
+    } catch (err) { console.warn(`[基准治理] ${printerName} provenance 写入失败（不影响基准入库）: ${err.message}`); }
     return { saved, prevMtime };
   };
 
@@ -736,9 +756,11 @@ function installVisualChain(proto, helpers = {}) {
         await printerManager.homeOnPrinter(printerId);
         await new Promise((r) => setTimeout(r, 25000));
         console.warn(`[视觉] ${printerName} Z 归位两次失败——G28 全轴归零兜底完成（滑动床回中=归位）`);
+        this._zResidualSet(printerId, 0); // v221：G28 已归零——残留账清
         return true;
       } catch (err) {
         console.warn(`[视觉] ${printerName} G28 兜底也失败（下次开打会自动回零）：${err.message}`);
+        this._zResidualSet(printerId, remaining); // v221：G28 失败——按已知剩余量记账（Z 实际位置不确定，下次拍摄先尝试补归位）
         return false;
       }
     }
@@ -746,7 +768,54 @@ function installVisualChain(proto, helpers = {}) {
       // 醒目日志（归位失败必须有人看得见）：残留偏移会留给下次开打回零兜底
       console.warn(`[视觉] ${printerName} ⚠ Z 归位失败（残留 ${remaining}mm，下次开打会自动回零）——升板未回位，开打首层前请留意`);
     }
+    // v221：归位结果记账——成功清账 / 失败记剩余偏移（下次拍摄前 _settleZResidual 补归位）
+    this._zResidualSet(printerId, homed ? 0 : remaining);
     return homed;
+  };
+
+  // ===== v221 Z 残留账本（曼波 12-26「z 轴不同应当依靠 Z 轴调整来保证一致性」）=====
+  // 升板是相对位移（G91）：归位失败的剩余量若不记账，「定高拍摄」就从残留位起算——
+  // 12-25 H2D 实案：残留 -40mm 后再抬满 120mm=实际 160mm，同一「满高」昨晚床顶到镜头前、
+  // 今早正常，同一张空板对同一张基准差分结论相反（判有件/判空）。账本随 statePayload
+  // 落盘；任务变迁（开打/回零由固件执行）即清账——jobEvent 钩子见 dispatcher.js。
+  proto._zResidualMap = function () {
+    if (!this._zResidual) this._zResidual = new Map();
+    return this._zResidual;
+  };
+  /** 该机 Z 相对原位的剩余偏移（带符号；0=无残留） */
+  proto._zResidualOf = function (printerId) {
+    const v = Number(this._zResidualMap().get(Number(printerId)) || 0);
+    return Number.isFinite(v) ? v : 0;
+  };
+  proto._zResidualSet = function (printerId, mm) {
+    const pid = Number(printerId);
+    if (mm) {
+      this._zResidualMap().set(pid, Number(mm));
+      console.warn(`[视觉] printer=${pid} Z 残留记账 ${mm}mm（下次拍摄前补归位；开打/回零即清账）`);
+    } else {
+      this._zResidualMap().delete(pid);
+    }
+    // 生产宿主=Dispatcher（有 persistState）；最小测试夹具只验机械位移协议时无此方法
+    if (typeof this.persistState === 'function') this.persistState();
+  };
+  /**
+   * 升板前补归位：把上次归位失败的剩余量补完（只是把失败的回滚做完，不引入新方向）。
+   * @returns {Promise<boolean>} true=起点已恢复/无残留可继续；false=补归位失败——本次拍摄
+   *   取消（不在未知 Z 上拍：判定帧高度不可控，差分/细网格全部失效）
+   */
+  proto._settleZResidual = async function (printerId, printerName, plan) {
+    const left = this._zResidualOf(printerId);
+    if (!left) return true;
+    const rest = await this._returnLiftedZSteps(printerId, printerName, left, plan);
+    if (rest === 0) {
+      this._zResidualSet(printerId, 0);
+      console.log(`[视觉] ${printerName} 上次归位残留 ${left}mm 已补归位——拍摄起点恢复`);
+      await new Promise((r) => setTimeout(r, 1500));
+      return true;
+    }
+    this._zResidualSet(printerId, rest);
+    console.warn(`[视觉] ${printerName} Z 残留补归位失败（仍偏 ${rest}mm）——本次拍摄取消（不在未知 Z 上拍）`);
+    return false;
   };
 
   /**
@@ -769,6 +838,10 @@ function installVisualChain(proto, helpers = {}) {
       || printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
     const planPre = resolveLiftPlan(printerPre);
     if (planPre.calibrated && printerPre.brand === 'bambu' && printerManager.canJogMachine(printerPre.gcodeState)) {
+      // v221：定高拍摄前提=起点 Z 确定——上次归位残留先补归位，补不上不在未知 Z 上拍
+      if (!(await this._settleZResidual(printerId, printerName, planPre))) {
+        return { ok: false, error: 'Z 残留补归位失败（起点 Z 未知——取消本次拍摄，不在未知高度判定）' };
+      }
       console.log(`[视觉] ${printerName} 定高拍摄（v217b）：无条件抬满 ${planPre.desc}——基准/验收同高可比`);
       let liftedMm = 0;
       let best = null;
@@ -982,6 +1055,11 @@ function installVisualChain(proto, helpers = {}) {
       return { verdict, lifted: false, poseTxt };
     }
     const plan = resolveLiftPlan(printer); // v195 按机型取升板方向/步长/步数（单一真源）
+    // v221：升板前补归位上次残留（起点不确定则不升——返回原判定，不把未知 Z 上的帧当证据）
+    if (!(await this._settleZResidual(printerId, printerName, plan))) {
+      console.warn(`[视觉] ${printerName} 升板复审取消：Z 残留补归位失败（起点 Z 未知）`);
+      return { verdict, lifted: false, snapPath: null };
+    }
     let liftedMm = 0; // v195：带符号累计（负方向机型为负值），归位=-liftedMm 对称回滚
     let finalVerdict = null;
     let finalSnapPath = null;
