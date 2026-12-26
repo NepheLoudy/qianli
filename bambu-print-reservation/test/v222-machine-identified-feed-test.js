@@ -105,20 +105,22 @@ t('X1C 空闲实拍帧（tray_now=255）：外挂登记条目照报，但不在�
   assert.strictEqual(ext.extLoaded, false);
 });
 
-t('005 场景重放：PETG 单 + X1C 无装载帧 → AMS 槽放开，映射 AMS 2（007 实际打法）', () => {
+t('005 场景重放：PETG 单 + X1C 无装载帧（两路都不在挤出机=AMS 态）→ 只看 AMS，映射 AMS 2（007 实际打法）', () => {
   const p = x1cPrinter();
   const pool = candidateTrays(p);
   assert.ok(pool.some((x) => x.slot === 'AMS 2' && x.type === 'PETG') && pool.some((x) => x.slot === 'AMS 3'), 'AMS 槽应进池：' + slots(pool).join(' | '));
+  assert.ok(!pool.some((x) => x.external), 'AMS 态下外挂登记条目不进池（绝不混池）：' + slots(pool).join(' | '));
   assert.deepStrictEqual(map(p, 'PETG', '#161616'), [{ ams_id: 0, slot_id: 2 }], '黑色 PETG 落 AMS 2（台账 007 实际映射）');
   assert.strictEqual(materialCover(p, ['PETG']).ok, true, '提单初审不再拦 PETG');
 });
 
-t('006 场景重放：PETG-CF 单 → 仍映射外挂 255（外挂没接由机器装载时识别 → 断料登记）', () => {
+t('006 场景重放：AMS 态下 PETG-CF 单拒收转人工（外挂登记条目不进池，不再白跑没接的外挂）', () => {
   const p = x1cPrinter();
-  assert.deepStrictEqual(map(p, 'PETG-CF', '#161616'), [{ ams_id: 255, slot_id: 0 }], 'CF 只有外挂登记 → 与台账 006 一致');
+  assert.throws(() => map(p, 'PETG-CF', '#161616'), /PETG-CF/, 'AMS 态无 CF 槽 → 拒收');
+  assert.strictEqual(materialCover(p, ['PETG-CF']).ok, false, '初审即拦');
 });
 
-t('外挂料滞留挤出机（tray_now=254；12-15/19/21 CF 单打完后的机器态）：只看外挂、外挂标在用', () => {
+t('外挂料滞留挤出机（tray_now=254；12-15/19/21 CF 单打完后的机器态）：外挂态——只看外挂、外挂标在用', () => {
   const p = x1cPrinter(254);
   const ext = p.ams.find((x) => x.external);
   assert.strictEqual(ext.active, true, '外挂料在挤出机里 → 在用（旧实现反而标 false）');
@@ -129,14 +131,29 @@ t('外挂料滞留挤出机（tray_now=254；12-15/19/21 CF 单打完后的机�
   assert.strictEqual(materialCover(p, ['PETG']).ok, false, 'AMS 被占——PETG 单此态下仍拦（物理事实不变）');
 });
 
-t('AMS 槽料在机（tray_now=2，打印中帧）：不算外挂装载——全池，AMS 2 标在用、外挂不在用', () => {
+t('AMS 槽料在机（tray_now=2，打印中帧）：AMS 态——只看 AMS，AMS 2 标在用、外挂不在用也不在池', () => {
   const p = x1cPrinter(2);
   assert.strictEqual(p.ams.find((x) => x.slot === 'AMS 2').active, true);
   assert.strictEqual(p.ams.find((x) => x.external).active, false);
-  assert.strictEqual(candidateTrays(p).some((x) => x.slot === 'AMS 1'), true, '全池');
+  const pool = candidateTrays(p);
+  assert.ok(pool.some((x) => x.slot === 'AMS 1') && !pool.some((x) => x.external), 'AMS 态不混池：' + slots(pool).join(' | '));
 });
 
-t('006 断料后（spoolUnavailable 登记）+ 无装载帧：外挂出池、AMS 可选（v203 预拦不回归）', () => {
+t('二态决策表（曼波 12 月时间线全覆盖）：两路都不在挤出机/AMS 料在机=AMS 态；外挂料在挤出机=外挂态', () => {
+  const owner = (trayNow) => { const pool = candidateTrays(x1cPrinter(trayNow)); return pool.some((x) => x.external) ? 'ext' : 'ams'; };
+  assert.deepStrictEqual([[255, owner(255)], [2, owner(2)], [254, owner(254)]], [[255, 'ams'], [2, 'ams'], [254, 'ext']]);
+  // 对应实况：12-05~12-14 空闲帧 PETG 单走 AMS ✓；12-15/19/21 CF 单外挂料滞留走外挂 ✓；
+  //           12-22 009 与 12-25 006（曼波已拔外挂、无装载）CF 单在 AMS 态下应拒收而不是白跑
+});
+
+t('纯外挂机（A1mini/P1S 形态，无 AMS 槽）：无装载不受二态影响，外挂槽照常可选', () => {
+  const a1 = { name: 'A1mini', stateStale: false, nozzles: [{ id: 0 }], ams: [{ slot: '外部料架', type: 'PLA', colorHex: 'FFFFFF', external: true, extLoaded: false, amsId: 254, trayId: 0 }] };
+  const pool = candidateTrays(a1);
+  assert.deepStrictEqual(pool.map((x) => x.slot), ['外部料架'], '没有 AMS 可看 → 仍只看外挂');
+  assert.deepStrictEqual(map(a1, 'PLA', '#FFFFFF'), [{ ams_id: 254, slot_id: 0 }]);
+});
+
+t('006 断料后（spoolUnavailable 登记）+ 无装载帧：池=AMS、CF 单拒收（v203 预拦不回归）', () => {
   const spool = require('../src/services/spoolUnavailable');
   try {
     spool.mark('X1C', '外挂料盘耗材用尽', '07FF-2000-0002-0002');
@@ -145,6 +162,15 @@ t('006 断料后（spoolUnavailable 登记）+ 无装载帧：外挂出池、AMS
     assert.ok(!pool.some((x) => x.external), '登记期内外挂不进池：' + slots(pool).join(' | '));
     assert.ok(pool.some((x) => x.slot === 'AMS 2'), 'AMS 照常可选');
     assert.throws(() => map(p, 'PETG-CF', '#161616'), /PETG-CF/, 'CF 无槽 → 拒收（转人工，不再白跑外挂）');
+  } finally { spool.clear('X1C'); }
+});
+
+t('外挂断料登记 + 外挂料仍在挤出机（tray_now=254）：v203 退回 AMS（「装完料/换 AMS 打印」路径）', () => {
+  const spool = require('../src/services/spoolUnavailable');
+  try {
+    spool.mark('X1C', '外挂料盘耗材用尽', '07FF-2000-0002-0002');
+    const pool = candidateTrays(x1cPrinter(254));
+    assert.ok(pool.some((x) => x.slot === 'AMS 2') && !pool.some((x) => x.external), '断料登记压过外挂态：' + slots(pool).join(' | '));
   } finally { spool.clear('X1C'); }
 });
 
@@ -211,11 +237,12 @@ t('v222b 断料暂停：播报与登记都按本单料路判方向——走 AMS 
   assert.ok(at > 0 && disp.slice(at, at + 400).includes('fullCodeText || hmsCode'), '全码优先于旧 rawCode 兜底');
 });
 
-t('静态锚：互斥判据=机器装载态（extLoaded），旧「登记条目在场=只看外挂」与「登记 id 当槽号」绝迹', () => {
+t('静态锚：单喷嘴机二态二选一（外挂料在挤出机=外挂态，其余=AMS 态），旧「登记条目在场=只看外挂」与中间版「无装载=全池」均绝迹', () => {
   const pureSrc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/pure.js'), 'utf8');
-  assert.ok(pureSrc.includes('const extLoaded = extTrays.some((t) => t.extLoaded === true);'), '互斥判据读机器装载态');
-  assert.ok(pureSrc.includes('return singleNozzle && extLoaded ? extTrays : all;'), '装载态才互斥');
-  assert.ok(!pureSrc.includes('singleNozzle && extTrays.length ? extTrays : all'), '旧登记态互斥已退役');
+  assert.ok(pureSrc.includes("if (!singleNozzle || !extTrays.length || !amsTrays.length) return all;"), '不适用二选一的形态（双喷嘴/纯外挂/无外挂）走全池');
+  assert.ok(pureSrc.includes("return extTrays.some((t) => t.extLoaded === true) ? extTrays : amsTrays;"), '二态判据=机器装载态（extLoaded），无装载归 AMS');
+  assert.ok(!pureSrc.includes('singleNozzle && extTrays.length ? extTrays : all'), 'v182 登记态互斥已退役');
+  assert.ok(!pureSrc.includes('singleNozzle && extLoaded ? extTrays : all'), 'v222 中间版「无装载=全池」已退役（曼波 12-27：两路都不在挤出机等效于接入 AMS）');
   const cli = fs.readFileSync(path.join(__dirname, '../src/printer/client.js'), 'utf8');
   assert.ok(cli.includes("active: virCount === 1 ? extLoaded : (vid !== 255 && trayNow === vid),"), '在用标记读装载态');
   assert.ok(!cli.includes('active: trayNow === vid,'), '旧「登记 id 当槽号」已退役');

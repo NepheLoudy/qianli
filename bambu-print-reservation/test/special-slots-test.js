@@ -87,16 +87,26 @@ check('v142 全部槽不可用（隔离/无料/外挂）→ 抛错拒收（v161b
     { filaments: [{ type: 'PLA', colorHex: '161616' }] },
   );
   assert.deepStrictEqual(fm.amsMapping2, [{ ams_id: 254, slot_id: 0 }], '黑色件色 exact 命中外挂左盘（v182 外挂正常匹配）');
-  // v182 单喷嘴互斥：X1C 型（nozzles<2）外挂在位时 AMS 槽临时排除（料道二选一）
+  // v182 单喷嘴互斥：X1C 型（nozzles<2）外挂占着料道时 AMS 槽临时排除（料道二选一）
+  // v222c：「占着料道」=外挂料在挤出机（机器报 tray_now 落外挂位 → extLoaded），登记条目不算
   const fmSingle = buildAmsMapping(
+    { color: '', materialExclude: [] },
+    { name: 'X1C', nozzles: [{}], ams: [
+      { slot: 'AMS 0·槽1', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 1 },
+      { slot: '外挂料盘·右', type: 'PETG-CF', colorHex: '161616', external: true, amsId: 255, trayId: 0, extLoaded: true },
+    ] },
+    { filaments: [{ type: 'PETG-CF', colorHex: '161616' }] },
+  );
+  assert.deepStrictEqual(fmSingle.amsMapping2, [{ ams_id: 255, slot_id: 0 }], '单喷嘴外挂态→PETG-CF 命中外挂（AMS 排除）');
+  // v222c：无装载（两路都不在挤出机）= AMS 态——外挂登记条目不进池，CF 单拒收而不是白跑
+  assert.throws(() => buildAmsMapping(
     { color: '', materialExclude: [] },
     { name: 'X1C', nozzles: [{}], ams: [
       { slot: 'AMS 0·槽1', type: 'PETG', colorHex: 'C1C1C1', amsId: 0, trayId: 1 },
       { slot: '外挂料盘·右', type: 'PETG-CF', colorHex: '161616', external: true, amsId: 255, trayId: 0 },
     ] },
     { filaments: [{ type: 'PETG-CF', colorHex: '161616' }] },
-  );
-  assert.deepStrictEqual(fmSingle.amsMapping2, [{ ams_id: 255, slot_id: 0 }], '单喷嘴+外挂在位→PETG-CF 命中外挂（AMS 排除）');
+  ), /PETG-CF/, '单喷嘴 AMS 态→外挂登记条目不进池，PETG-CF 拒收（绝不混池）');
   // v143c 曼波纠正：remain=-1/0 是「未知」不是「空」——X1C AMS 2/3 PETG remain=-1
   // 实际有料被余量护栏错误排除 → 004 误进放弃池。余量字段不参与槽位排除
   const fm2 = buildAmsMapping(

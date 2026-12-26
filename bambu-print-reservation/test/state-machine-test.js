@@ -300,7 +300,7 @@ t('materialCover：失联 → trusted=false 不误杀', () => {
   assert.strictEqual(o.ok, null);
 });
 
-t('materialCover：单喷嘴外挂料装载在挤出机 → 只看外挂池（镜像 v182 互斥，v222 按装载态）', () => {
+t('materialCover：单喷嘴外挂态（外挂料在挤出机）→ 只看外挂池（镜像 v182 互斥，v222c 按装载态）', () => {
   const { materialCover } = require(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'pure.js'));
   const p = { name: 'X1C', stateStale: false, nozzles: [{}], ams: [{ slot: 'AMS 1', type: 'PLA' }, { slot: '外挂·右', type: 'PETG-CF', external: true, extLoaded: true }] };
   const o = materialCover(p, ['PETG-CF']);
@@ -309,11 +309,11 @@ t('materialCover：单喷嘴外挂料装载在挤出机 → 只看外挂池（�
   assert.strictEqual(o2.ok, false);
 });
 
-t('materialCover：单喷嘴外挂登记在场但机器无装载 → 全池（v222，R20261225-005 实况）', () => {
+t('materialCover：单喷嘴 AMS 态（外挂登记在场但两路都不在挤出机）→ 只看 AMS 池，绝不混池（v222c）', () => {
   const { materialCover } = require(path.join(__dirname, '..', 'src', 'services', 'dispatch', 'pure.js'));
   const p = { name: 'X1C', stateStale: false, nozzles: [{}], ams: [{ slot: 'AMS 1', type: 'PLA' }, { slot: '外挂·右', type: 'PETG-CF', external: true }] };
-  assert.strictEqual(materialCover(p, ['PLA']).ok, true, '无装载时 AMS PLA 可选');
-  assert.strictEqual(materialCover(p, ['PETG-CF']).ok, true, '外挂登记条目照常是候选');
+  assert.strictEqual(materialCover(p, ['PLA']).ok, true, 'AMS 态：AMS PLA 可选');
+  assert.strictEqual(materialCover(p, ['PETG-CF']).ok, false, 'AMS 态：外挂登记条目不进池（不再白跑没接的外挂）');
 });
 
 t('materialCover：types 空 → 可信放行（无用料信息不拦）', () => {

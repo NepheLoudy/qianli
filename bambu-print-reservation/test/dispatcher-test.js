@@ -196,24 +196,34 @@ check('v185 005 场景复现：PLA 需求对仅装 TPU 外挂盘的机器 → �
 });
 
 // ---------- v185b 分发链口径统一（candidateTrays 单一真源） ----------
-check('v185b 005 第二形态：单喷嘴机 AMS+外挂混装——选机层不再 sees 被互斥的 AMS 槽', () => {
-  // 事故形态：X1C AMS 装 PLA、外挂装 TPU（单喷嘴料道二选一，v182 互斥）——
-  // PETG 单照旧口径会被「选机层 sees AMS PLA 槽」选中，到映射层 v182 互斥后只剩
-  // 外挂 TPU → 材料不匹配拒收白忙一轮。真源统一后选机层直接不选
-  const x1cMixed = {
+check('v185b 005 第二形态：单喷嘴机 AMS+外挂并存——选机层按机器装载态二态二选一，绝不混池（v222c）', () => {
+  // 事故形态：X1C AMS 装 PLA、外挂登记 TPU（单喷嘴料道二选一）——选机层若 sees 被互斥的槽，
+  // 到映射层才拒收=白忙一轮。v222c：归哪一态由机器报的装载态决定（extLoaded），不看登记条目
+  const mk = (extLoaded) => ({
     id: 9, name: 'X1C-MIX', model: 'X1 Carbon', autoDispatch: true, status: '空闲',
     nozzles: [{}],
     ams: [
       { slot: 'AMS 0·槽1', type: 'PLA', colorHex: '#FFFFFF', amsId: 0, trayId: 1 },
-      { slot: '外挂料盘·右', type: 'TPU', colorHex: '#000000', external: true, amsId: 255, trayId: 0 },
+      { slot: '外挂料盘·右', type: 'TPU', colorHex: '#000000', external: true, amsId: 255, trayId: 0, extLoaded },
     ],
-  };
-  assert.equal(dispatcher.matchPrinter({ materialType: 'PETG', color: '', fileName: 'J5.step' }, [x1cMixed]), null,
-    'PETG 需求对「AMS PLA+外挂 TPU」单喷嘴机不选（互斥后池中无 PETG 槽）');
-  assert.equal(
-    dispatcher.matchPrinter({ materialType: 'TPU', color: '', fileName: 'J5.step' }, [x1cMixed]).name, 'X1C-MIX',
-    'TPU 需求命中外挂盘（互斥后外挂在池）'
-  );
+  });
+  const petg = { materialType: 'PETG', color: '', fileName: 'J5.step' };
+  const tpu = { materialType: 'TPU', color: '', fileName: 'J5.step' };
+  const pla = { materialType: 'PLA', color: '', fileName: 'J5.step' };
+  const extState = mk(true);   // 外挂料在挤出机 → 外挂态
+  assert.equal(dispatcher.matchPrinter(petg, [extState]), null,
+    '外挂态：PETG 需求对「AMS PLA+外挂 TPU」不选（池中无 PETG 槽）');
+  assert.equal(dispatcher.matchPrinter(tpu, [extState]).name, 'X1C-MIX',
+    '外挂态：TPU 需求命中外挂盘');
+  assert.equal(dispatcher.matchPrinter(pla, [extState]), null,
+    '外挂态：AMS 槽被外挂占道，PLA 需求不选（绝不混池）');
+  const amsState = mk(false);  // 无装载=AMS 态（曼波：两路都不在挤出机等效于接入 AMS）
+  assert.equal(dispatcher.matchPrinter(petg, [amsState]), null,
+    'AMS 态：PETG 需求不选（AMS 里是 PLA）');
+  assert.equal(dispatcher.matchPrinter(tpu, [amsState]), null,
+    'AMS 态：外挂登记条目不进池，TPU 需求不选（不再白跑没接的外挂）');
+  assert.equal(dispatcher.matchPrinter(pla, [amsState]).name, 'X1C-MIX',
+    'AMS 态：PLA 需求命中 AMS 槽');
 });
 check('v185b 特种槽对选机层不可见（v124 缺位补齐——此前 findTray 无隔离）', () => {
   const specialSlotsStore = require('../src/services/specialSlotsStore');

@@ -130,18 +130,16 @@ t('双态落地：实装态不在场时，X1C 候选池不再只剩外挂 CF（A
   assert.ok(types.some((x) => x.includes('AMS 2:PETG')), 'AMS 的 PETG 应可选：' + types.join(' | '));
 });
 
-t('v222 落地：外挂【登记条目】在场 + 机器无装载（tray_now=255）→ 单喷嘴机全池（R20261225-005 实况）', () => {
+t('v222c 落地：外挂【登记条目】在场 + 机器无装载（tray_now=255）= AMS 态 → 单喷嘴机只看 AMS（R20261225-005 实况；曼波：两路都不在挤出机等效于接入 AMS）', () => {
   // X1C 12-27 实测：12-22 拔盘后固件照报 vir_slot 登记条目（id=255），tray_now=255
-  // ——登记条目在场 ≠ 外挂着；v182 起按登记态互斥 = 非 CF 单系统性误拒
+  // ——登记条目在场 ≠ 外挂着；外挂填进去的料不会自己退出来，无装载 ⟹ 没人填外挂 ⟹ AMS 态
   const c = mkClient([{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }]);
   const trays = c.getAmsTrays();
   const pool = pure.candidateTrays({ name: 'X1C', nozzles: null, ams: trays });
-  const slots = pool.map((x) => x.slot);
-  assert.ok(slots.includes('外挂料盘·右'), '登记条目照常进池（材料匹配时仍是候选）：' + slots.join(' | '));
-  assert.ok(slots.includes('AMS 2') && slots.includes('AMS 3'), '无装载时 AMS 槽放开：' + slots.join(' | '));
+  assert.deepStrictEqual(pool.map((x) => x.slot), ['AMS 1', 'AMS 2', 'AMS 3'], 'AMS 态：外挂登记条目不进池（绝不混池）：' + pool.map((x) => x.slot).join(' | '));
 });
 
-t('v222 落地：外挂料【装载在挤出机】（tray_now=254）→ 单喷嘴机只看外挂（v182 物理事实不变）', () => {
+t('v222c 落地：外挂料【装载在挤出机】（tray_now=254）= 外挂态 → 单喷嘴机只看外挂（v182 物理事实不变）', () => {
   const c = mkClient([{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }], 254);
   const trays = c.getAmsTrays();
   const pool = pure.candidateTrays({ name: 'X1C', nozzles: null, ams: trays });

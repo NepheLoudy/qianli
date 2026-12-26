@@ -198,32 +198,40 @@ t('闪铸空料名外挂豁免零回归（v155n）', () => {
 
 console.log('— v185c 选机料池与分发层同源（candidateTrays 分型互斥） —');
 
-const x1cMixedAms = [
+// v222c：单喷嘴机二态二选一——归哪一态由机器装载态决定（extLoaded=tray_now 落外挂位）。
+// 外挂料在挤出机=外挂态只看外挂；无装载（两路都不在挤出机）= AMS 态只看 AMS（曼波 12-27）。
+const x1cMixedAms = [ // 无 extLoaded → AMS 态（外挂只是登记条目）
   { slot: 'AMS 1', type: 'PETG', external: false },
   { slot: '外挂料盘·右', type: 'PETG-CF', external: true },
 ];
-
-t('v185c 单喷嘴机 AMS PETG + 外挂 PETG-CF：PETG-CF 需求覆盖通过（原「有 AMS 无视外挂」误判无料）', () => {
-  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
-    { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAms },
-  ], [], [0.4], 'PETG-CF');
-  assert.strictEqual(r.name, 'X1C', '外挂 PETG-CF 应覆盖 PETG-CF 需求（R20261219-001 实案）');
-});
-
-// v222：单喷嘴互斥判据改按机器装载态（extLoaded）——登记条目在场不再算占道
-const x1cMixedAmsExtLoaded = [
+const x1cMixedAmsExtLoaded = [ // 外挂料在挤出机 → 外挂态
   { slot: 'AMS 1', type: 'PETG', external: false },
   { slot: '外挂料盘·右', type: 'PETG-CF', external: true, extLoaded: true },
 ];
 
-t('v222 单喷嘴机外挂登记在场但机器无装载（R20261225-005 实况）：PETG 需求走 AMS——选机覆盖通过', () => {
+t('v185c 单喷嘴外挂态（外挂料在挤出机）AMS PETG + 外挂 PETG-CF：PETG-CF 需求覆盖通过（原「有 AMS 无视外挂」误判无料）', () => {
+  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
+    { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAmsExtLoaded },
+  ], [], [0.4], 'PETG-CF');
+  assert.strictEqual(r.name, 'X1C', '外挂 PETG-CF 应覆盖 PETG-CF 需求（R20261219-001 实案）');
+});
+
+t('v222c 单喷嘴 AMS 态（外挂登记在场但两路都不在挤出机，R20261225-005 实况）：PETG 需求走 AMS——选机覆盖通过', () => {
   const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
     { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAms },
   ], [], [0.4], 'PETG');
-  assert.strictEqual(r.name, 'X1C', `登记条目在场≠外挂着：AMS PETG 应覆盖 PETG 需求（basis: ${r && r.basis}）`);
+  assert.strictEqual(r.name, 'X1C', `AMS 态：AMS PETG 应覆盖 PETG 需求（basis: ${r && r.basis}）`);
 });
 
-t('v222 单喷嘴机外挂料装载在挤出机：AMS PETG 被互斥——PETG 需求 fail-closed（与分发层同池）', () => {
+t('v222c 单喷嘴 AMS 态：外挂登记条目不进池——PETG-CF 需求 fail-closed（R20261225-006 实况：不再白跑没接的外挂）', () => {
+  const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
+    { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAms },
+  ], [], [0.4], 'PETG-CF');
+  assert.strictEqual(r.name, null, 'AMS 态无 CF 槽 → 不选');
+  assert.strictEqual(r.noSameModel, true);
+});
+
+t('v222c 单喷嘴外挂态：AMS PETG 被互斥——PETG 需求 fail-closed（与分发层同池）', () => {
   const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
     { name: 'X1C', model: 'X1C', state: 'ready', nozzles: [{ id: 0 }], ams: x1cMixedAmsExtLoaded },
   ], [], [0.4], 'PETG');
@@ -241,7 +249,7 @@ t('v185c 双喷嘴机 AMS+外挂同池：PETG 与 PETG-CF 需求都覆盖', () =
   }
 });
 
-t('v222 候选缺 nozzles 字段：仍按单喷嘴从严——外挂料装载在机时 AMS PETG 不可见', () => {
+t('v222c 候选缺 nozzles 字段：仍按单喷嘴从严——外挂料装载在机时 AMS PETG 不可见', () => {
   const r = chooseMachineForSliced('Bambu Lab X1 Carbon', [
     { name: 'X1C', model: 'X1C', state: 'ready', ams: x1cMixedAmsExtLoaded },
   ], [], [0.4], 'PETG');
