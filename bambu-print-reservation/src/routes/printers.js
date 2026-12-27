@@ -22,7 +22,7 @@ const config = require('../config');
 const dispatcher = require('../services/dispatcher');
 const reservationService = require('../services/reservation');
 const printerManager = require('../printer/manager');
-const { BAMBU_FILAMENT_PRESETS } = require('../printer/client');
+const { BAMBU_FILAMENT_PRESETS, amsHasFilament } = require('../printer/client');
 const FlashforgeClient = require('../printer/flashforge');
 const { findApiPrinter, getSliceLayers } = require('./shared');
 const { STATE_SETS } = require('../printer/capabilities');
@@ -491,14 +491,17 @@ router.post('/:id/calibrate', requireUser('admin'), async (req, res) => {
     // v196（12-21 P1S 实案）：全机校准（full）被固件拒，回包只有乱码 reason="error string"
     // ——实测 **AMS 槽全空时固件拒 full**（trays:{} existBits:"0"），而 level（自动调平）
     // 与 full 无关因此能过（P1S 上 level HTTP 200 成功、机器进 RUNNING 执行校准）。
-    // 前置校验：full 且 AMS 无槽位时**提前**给人话错误（说明外挂料架不参与供料标定），
+    // 前置校验：full 且 AMS 无料时**提前**给人话错误（说明外挂料架不参与供料标定），
     // 别发出去等固件回乱码。**只在 AMS 槽位为空时拦**，不猜别的固件条件。
+    // v225（12-27 曼波「这些交互按钮又坏了」）：v196 的预检读 st.raw.ams.trays——但
+    // printerStates 上从无 raw 字段（raw 只在 client.getState()）→ trays 恒 {} →
+    // amsEmpty 恒 true → 全量校准被 409 死锁（H2D/X1C AMS 满料照样弹「AMS 槽位为空」）。
+    // 改读归一化 st.ams（= client.getAmsTrays()，v223 已剔幽灵外挂位）判有没有非外挂在料槽。
     const effType = type || 'full';
     if (effType === 'full') {
       try {
         const st = printerManager.getPrinterState(id) || {};
-        const trays = (st.raw && st.raw.ams && st.raw.ams.trays) || {};
-        const amsEmpty = !Object.keys(trays).length;
+        const amsEmpty = !amsHasFilament(st);
         if (amsEmpty) {
           return res.status(409).json({
             error: '全机校准需要 AMS 内有料（固件用 AMS 供料路径标定）——当前 AMS 槽位为空。'

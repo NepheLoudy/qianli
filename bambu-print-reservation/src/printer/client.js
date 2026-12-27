@@ -97,6 +97,17 @@ function decodeExtruderSource(snow, opt = {}) {
   return { kind: 'ams', amsId: hi, trayId: lo, label };
 }
 
+// 全机校准前置判据（v225，曼波 12-27「这些交互按钮又坏了」）：AMS 内是否有料——
+// 非外挂槽位（external=false）且料型非空才算有料（外挂料架不参与固件供料标定）。
+// 输入为 manager 的归一化打印机状态（printerStates[id]，其 ams = client.getAmsTrays()）。
+// ⚠ v196 预检读 st.raw.ams.trays，但 printerStates 上从无 raw 字段（raw 只在
+// client.getState()）→ trays 恒 {} → amsEmpty 恒 true → 全量校准被 409 死锁，
+// H2D/X1C AMS 满料照样被告「AMS 槽位为空」。改读归一化 st.ams（v223 已剔除幽灵外挂位）。
+function amsHasFilament(state) {
+  const trays = state && Array.isArray(state.ams) ? state.ams : [];
+  return trays.some((t) => t && !t.external && t.type);
+}
+
 // 板型：切片产物 curr_bed_type（显示名）→ 开打帧 bed_type token（2026-10-16 曼波真单批）。
 // 必须与切片一致：错配触发 H2 板检测警告/暂停（[0500-8051]，textured_plate 硬编码教训）；
 // token 从 OrcaSlicer.dll 实锤：cool_plate / hot_plate / textured_plate / supertack_plate；
@@ -1485,5 +1496,6 @@ module.exports.GCODE_STATE_MAP = GCODE_STATE_MAP;
 module.exports.decodeNozzleTemp = decodeNozzleTemp;
 module.exports.decodeExtruderSource = decodeExtruderSource;
 module.exports.extSlotName = extSlotName;
+module.exports.amsHasFilament = amsHasFilament;
 module.exports.BAMBU_FILAMENT_PRESETS = BAMBU_FILAMENT_PRESETS;
 module.exports.resolveFilamentPreset = resolveFilamentPreset;
