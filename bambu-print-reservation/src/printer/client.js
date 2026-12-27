@@ -59,6 +59,44 @@ function decodeNozzleTemp(raw) {
   return { current: n, target: null };
 }
 
+// 外挂虚拟位槽位名（v223，曼波 12-27「你看清楚哪边外挂，右边就不应该有外挂命中，那里是 AMS」）：
+// 方位命名跟**机载事实**走——哪路挤出机接着这个外挂位，就用那路挤出机的方位（id0=右、id1=左，
+// 与 nozzles[].side 同口径）。旧名「外挂料盘·左/·右」拿登记 id（254/255）臆造方位，把 X1C 唯一
+// 外挂位叫成「右」、把 H2D 的残留登记位 255 叫成「右外挂」——正是曼波质问的「哪来的右外挂」。
+// 机载报不出归属时退机端登记 id 原值（事实，不臆造）；单外挂位机不标方位。
+// 老单据 prefTray 里存着的旧名由 reservation.js resolveTray 侧别名兜底解析。
+function extSlotName(vid, opt = {}) {
+  if (opt.side) return `外挂料盘（${opt.side}）`;
+  return opt.multi ? `外挂料盘 ${vid}` : '外挂料盘';
+}
+
+/** 挤出机当前料源解码（v223，曼波 12-27「h2d ams 和喷嘴对应有问题，一切以目前机载事实为准」）。
+ *  机载 device.extruder.info[].snow / spre / star = 当前 / 上一次 / 目标料源，16 位值：
+ *  高字节 = AMS 单元号或外挂虚拟位号（254/255，与开打帧 ams_id 同值），低字节 = 单元内槽位。
+ *  2026-12-27 实测帧：X1C 空闲无装载 snow=0xFFFF（255=不存在）；H2D 挤出机 id0 吃 AMS 槽 0
+ *  打印时 snow=0x0000；挤出机 id1 挂着外挂 PETG-CF 时 snow=0xFE00（star/spre=0xFEFF=外挂组
+ *  无具体槽）。另收旧形态纯值 254（2026-10-16 实测注记）；纯值 255 在 X1C 上是「无」不是位 255。
+ *  @param {number|string|null} snow device.extruder.info[].snow 原值
+ *  @param {{multi?: boolean, side?: string}} [opt] multi=多外挂位机、side=接着的挤出机方位
+ *         （id0=右、id1=左，与 nozzles[].side 同口径）——label 的人话名用
+ *  @returns {{kind:'ams'|'ext'|'none', amsId:number|null, trayId:number|null, label:string}|null}
+ *           null=报文缺字段（未知不臆断） */
+function decodeExtruderSource(snow, opt = {}) {
+  if (snow === null || snow === undefined || snow === '' || !Number.isFinite(Number(snow))) return null;
+  const n = Number(snow) & 0xFFFF;
+  const hi = (n >>> 8) & 0xFF;
+  const lo = n & 0xFF;
+  if (n === 254) return { kind: 'ext', amsId: 254, trayId: 0, label: extSlotName(254, { multi: Boolean(opt.multi) }) };
+  if (hi >= 254) {
+    // 虚拟位：低字节 0 = 挂在该外挂位上；255 = 该组无具体槽（不算挂着料）
+    if (lo === 0) return { kind: 'ext', amsId: hi, trayId: 0, label: extSlotName(hi, { multi: Boolean(opt.multi) }) };
+    return { kind: 'none', amsId: null, trayId: null, label: '无料' };
+  }
+  if (lo === 255) return { kind: 'none', amsId: null, trayId: null, label: '无料' };
+  const label = hi === 0 ? `AMS ${lo}` : `AMS ${hi}-${lo}`;
+  return { kind: 'ams', amsId: hi, trayId: lo, label };
+}
+
 // 板型：切片产物 curr_bed_type（显示名）→ 开打帧 bed_type token（2026-10-16 曼波真单批）。
 // 必须与切片一致：错配触发 H2 板检测警告/暂停（[0500-8051]，textured_plate 硬编码教训）；
 // token 从 OrcaSlicer.dll 实锤：cool_plate / hot_plate / textured_plate / supertack_plate；
@@ -473,10 +511,16 @@ class PrinterClient {
             diameter: Number(spec.diameter) || null,
             type: spec.type || null,
             active: isActive,
-            // 左右喷嘴语义（2026-10-16 实机实证修正，旧映射作废）：**extruder 1 = 左喷嘴（外挂料盘）、
-            // extruder 0 = 右喷嘴（AMS）**——依据：运行中打印的热喷头=id1 且其料位指向外挂（snow=254）、
-            // 用户口径「左喷嘴是外挂料盘」双重印证（旧 Orca 机档数组顺序推导有误）；单喷头机型不标
+            // 左右喷嘴语义（2026-10-16 实机实证修正，旧映射作废）：**extruder 1 = 左喷嘴、
+            // extruder 0 = 右喷嘴**——依据：运行中打印的热喷头=id1 且其料位指向外挂（snow=254）、
+            // 用户口径「左喷嘴是外挂料盘」双重印证（旧 Orca 机档数组顺序推导有误）；单喷头机型不标。
+            // v223（曼波 12-27「你看清楚哪边外挂，右边就不应该有外挂命中，那里是 AMS」）：
+            // side=方位是**固定机架属性**；但「哪边是外挂/哪边是 AMS」不再写死——由机器自报的
+            // 每路当前料源决定（下方 source：挤出机 id0 snow=0x0000=AMS 槽、id1 snow=0xFE00=
+            // 外挂位 254），展示层标签按它渲染（extSlotName 归属命名 + UI 按 source 标料源）。
             side: exs.length >= 2 ? (Number(e.id) === 0 ? 'right' : Number(e.id) === 1 ? 'left' : null) : null,
+            // v223：机器自报的本路当前料源（AMS 槽 / 外挂虚拟位 / 无料），展示层据此标料源
+            source: decodeExtruderSource(e.snow, { multi: exs.length >= 2 }),
           };
         });
       })(),
@@ -545,8 +589,8 @@ class PrinterClient {
     }
 
 // H2 新世代外部料位（2026-10-16 曼波令）：不在 AMS 域，走 print.vir_slot——
-    // 254=外挂料盘·左 / 255=外挂料盘·右（虚拟料位，Bambuddy 同口径）；
-    // 老世代（X1/P1）单外部料架仍在 ams 域 vt_tray，保留兜底
+    // 登记条目只带 id（254/255 等），机端**不分左右**（v223 勘正：旧注「254=左/255=右」是系统
+    // 臆造的方位）；老世代（X1/P1）单外部料架仍在 ams 域 vt_tray，保留兜底
     const vir = state.raw && state.raw.print ? state.raw.print.vir_slot : null;
     // v204 双态隔离（曼波 12-23 物理判据）：**外挂盘的「在不在机器上」与「登记着什么料」
     //   是两件事**——
@@ -580,25 +624,52 @@ class PrinterClient {
       }).length
       : 0;
     let extFound = false;
+    // v223 多外挂位机（H2D vir_slot 两条）逐位实装态：登记条目只是料位登记，哪个位**真能送出料**
+    // 由机器自报的挤出机当前料源决定——某路挤出机 snow 指向哪个虚拟位，哪个位才有路（同日实测：
+    // 挤出机 id1 snow=0xFE00 → 位 254 挂着 PETG-CF；位 255 没有任何挤出机指向 = 残留登记，
+    // 台账实锤映射到 255 的 6 张单全败——曼波：「哪来的右外挂」）。device 域缺报文时
+    // 归属未知（undefined），不剔除（保守不误杀真外挂）。
+    const devForExt = this.lastDevice || (state.raw && state.raw.print && state.raw.print.device) || {};
+    const exsForExt = devForExt && Array.isArray(devForExt.extruder && devForExt.extruder.info)
+      ? devForExt.extruder.info
+      : null;
+    const attachedBy = new Map(); // 虚拟位 id → 指向它的挤出机 id
+    if (exsForExt) {
+      for (const e of exsForExt) {
+        const src = decodeExtruderSource(e && e.snow, { multi: true });
+        if (src && src.kind === 'ext' && !attachedBy.has(src.amsId)) attachedBy.set(src.amsId, Number(e.id));
+      }
+    }
     if (Array.isArray(vir)) {
       for (const v of vir) {
         const vid = Number(v && v.id);
         if (!Number.isFinite(vid) || vid < 254) continue;
         const cols = Array.isArray(v.cols) && v.cols[0] ? String(v.cols[0]).slice(0, 6) : '';
         if (!v.tray_type && !cols) continue; // 空位不展示
+        const multiExt = virCount > 1;
+        // v223 残留登记不进清单：多外挂位机上**没有任何挤出机指向**的位 = 幽灵位——
+        // 送不出料（台账实锤：H2D 映射到位 255 的 6 张单全败，位 254 的单成功），
+        // 展示与候选池都不再出现（曼波 12-27「哪来的右外挂」）。device 域缺报文时
+        // 归属未知（undefined）不剔除——保守不误杀真外挂。
+        if (multiExt && exsForExt && !attachedBy.has(vid)) continue;
         extFound = true;
+        const attExt = multiExt && exsForExt ? attachedBy.get(vid) : undefined;
+        // 方位命名跟机载归属走：接着本位的挤出机在哪一侧（id0=右、id1=左）
+        const extSide = attExt === 0 ? '右' : attExt === 1 ? '左' : null;
         trays.push({
-          slot: vid === 254 ? '外挂料盘·左' : vid === 255 ? '外挂料盘·右' : `外挂料盘·${vid}`,
+          slot: extSlotName(vid, { multi: multiExt, side: extSide }),
           type: v.tray_type || '',
           colorHex: cols,
           // 在用=机器报的装载态。单外挂位机（X1C：vir_slot 只有一条且同报 vt_tray）外挂位
-          // 唯一，落在区间即本盘；多外挂位机（H2D）两个登记位与 tray_now 的对应关系尚无
-          // 实证——保留逐位相等判定，仅修掉「255=无装载被当成右位在用」的误标。
+          // 唯一，落在区间即本盘；多外挂位机（H2D）按 tray_now 逐位相等判（无实证不做推断）。
           active: virCount === 1 ? extLoaded : (vid !== 255 && trayNow === vid),
           external: true,
           externalPresent, // v204 双态：实装态判据（原始报文外挂域在场）
-          extLoaded, // v222：机器识别的外挂装载态（candidateTrays 互斥方向判据）
-          amsId: vid, // 开打帧虚拟料位 id（254=左/255=右）
+          extLoaded, // v222：机器识别的外挂装载态（candidateTrays 互斥方向判据；单喷嘴机用）
+          // v223：多外挂位机——机端哪路挤出机的当前料源指向本位（挤出机 id）；
+          // undefined=单外挂位机或 device 域缺报文（归属未知，纯函数层不剔除）
+          extAttached: attExt === undefined ? undefined : attExt,
+          amsId: vid, // 开打帧虚拟料位 id（vir_slot 登记位 id 原值）
           trayId: 0,
           remain: Number.isFinite(Number(v.remain)) && Number(v.remain) > 0 ? Number(v.remain) : null,
         });
@@ -769,7 +840,7 @@ class PrinterClient {
     if (tray.external) {
       const vir = this.state && this.state.raw && this.state.raw.print ? this.state.raw.print.vir_slot : null;
       if (Array.isArray(vir) && vir.length > 1) {
-        // H2D 双外挂：每个外挂槽是独立虚拟 AMS 单元（254=左 / 255=右）
+        // H2D 多外挂位：每个外挂槽是独立虚拟单元（vir_slot 登记位 id 原值 → ams_id 同值、tray_id 0）
         amsId = Number(tray.amsId) >= 254 ? Number(tray.amsId) : 254;
         trayId = 0;
       } else {
@@ -1041,7 +1112,7 @@ class PrinterClient {
     const t = Number(trayId);
     const extSlot = a === 254 || a === 255;
     if (!Number.isInteger(a) || a < 0 || (a > 3 && !extSlot)) {
-      throw new Error('AMS 单元号必须是 0-3（254/255=外挂料盘·左/右）');
+      throw new Error('AMS 单元号必须是 0-3（254/255=外挂虚拟位，id 取机端 vir_slot 登记位原值）');
     }
     if (!Number.isInteger(t) || t < 0 || t > 3 || (extSlot && t !== 0)) {
       throw new Error('AMS 槽位必须是 0-3（外挂料位固定槽 0）');
@@ -1412,5 +1483,7 @@ class PrinterClient {
 module.exports = PrinterClient;
 module.exports.GCODE_STATE_MAP = GCODE_STATE_MAP;
 module.exports.decodeNozzleTemp = decodeNozzleTemp;
+module.exports.decodeExtruderSource = decodeExtruderSource;
+module.exports.extSlotName = extSlotName;
 module.exports.BAMBU_FILAMENT_PRESETS = BAMBU_FILAMENT_PRESETS;
 module.exports.resolveFilamentPreset = resolveFilamentPreset;

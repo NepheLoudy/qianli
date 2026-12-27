@@ -1461,7 +1461,12 @@ function renderApTrays() {
   if (nozzleRow) nozzleRow.style.display = nozzles.length >= 2 ? 'block' : 'none';
   if (!p || !nozzleRow) return;
   const nSel = document.getElementById('apNozzle');
-  const nzLabel = (n) => (n.side === 'left' ? '左喷嘴（外挂料盘）' : n.side === 'right' ? '右喷嘴（AMS）' : `喷头 ${n.id + 1}`);
+  // v223：方位 + 机载当前料源（nozzles[].source）——不再写死「左=外挂/右=AMS」
+  const nzLabel = (n) => {
+    const sideName = n.side === 'left' ? '左喷嘴' : n.side === 'right' ? '右喷嘴' : `喷头 ${(n.id != null ? n.id : 0) + 1}`;
+    if (!n.source) return sideName;
+    return `${sideName}（${n.source.kind === 'ext' ? '外挂' : n.source.kind === 'ams' ? 'AMS' : '无料'}）`;
+  };
   nSel.innerHTML = '<option value="">自动</option>' + nozzles.map((n) => `<option value="${n.id}">${nzLabel(n)}${n.active ? '（当前）' : ''}</option>`).join('');
 }
 

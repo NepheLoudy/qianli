@@ -143,7 +143,7 @@ t('v222c 落地：外挂料【装载在挤出机】（tray_now=254）= 外挂态
   const c = mkClient([{ vir_slot: [{ id: 255, tray_type: 'PETG-CF', cols: ['161616'] }] }], 254);
   const trays = c.getAmsTrays();
   const pool = pure.candidateTrays({ name: 'X1C', nozzles: null, ams: trays });
-  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘·右'], '外挂料在挤出机里=单料道被占 → 池只留外挂');
+  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘'], '外挂料在挤出机里=单料道被占 → 池只留外挂');
 });
 
 t('v222 在用标记读机器装载态（修「登记 id 当槽号」读反）：tray_now=255 不在用 / 254 在用', () => {

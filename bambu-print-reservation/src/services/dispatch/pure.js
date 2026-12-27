@@ -278,6 +278,12 @@ function trayPreferred(tray, preferSrc) {
  *   ⚠ v222 勘正：X1C（老世代单外挂）拔盘后固件照报登记条目，externalPresent 恒 true，
  *   分不清「登记着」与「接着」——本判据只保留「报文明确撤域」的剔除（H2 新世代形态）；
  *   单喷嘴机的料路归属改读机器装载态 tray_now（函数体 v222c 段）。
+ * ⑦v223 多外挂位机的幽灵位剔除（曼波 12-27「h2d ams 和喷嘴对应有问题，哪来的右外挂，
+ *   一切以目前机载事实为准」）：H2D vir_slot 有 254/255 两条登记，机端只认**挤出机当前
+ *   料源指向哪个位**（device.extruder.info[].snow → client.js extAttached）——没有任何挤出机
+ *   指向的位是残留登记，送不出料，不进池。实锤：台账里 H2D 映射到位 255 的 6 张单全部
+ *   失败（走到进料的全是 07FF 挤出机侧无料；R20261227-002 自动匹配按色距选中它白跑 4 分钟），
+ *   位 254 的单成功。extAttached 为 null 才剔除；undefined（device 域缺报文/单外挂位机）不剔除。
  */
 function candidateTrays(printer, { exclude } = {}) {
   const specialSlots = (() => { try { return require('../specialSlotsStore').get(printer.name); } catch { return []; } })();
@@ -290,6 +296,9 @@ function candidateTrays(printer, { exclude } = {}) {
     // v204 双态：外挂槽的实装态判据——当前报文没报这个外挂域 = 盘没插进机器（送不出料）
     // → 不得进池（陈旧登记态残留不算在场）
     && !(t.external && t.externalPresent === false)
+    // v223：多外挂位机上没有挤出机指向的位 = 残留登记（机载事实：送不出料）→ 不进池
+    //（client 侧已不进清单；此处第二道防线，防旧快照/回灌数据把幽灵位带回池）
+    && !(t.external && t.extAttached === null)
     && !(spoolBlocked && t.external));
   const extTrays = all.filter((t) => t.external);
   const amsTrays = all.filter((t) => !t.external);
@@ -305,11 +314,84 @@ function candidateTrays(printer, { exclude } = {}) {
   // 接着——v182 起按登记条目互斥 → 非 CF 单被系统性误拒（R20261225-005：实况 AMS 通着被拒；
   // 006 CF 单被送去没接的外挂白跑；007 靠断料登记 2h 窗口才打成）。AMS 态下外挂不进池，
   // CF 单直接拒收转人工而不是白跑。
-  // 不适用二选一的形态 → 全池：双喷嘴机（H2D 外挂独享喷嘴，曼波 12-15「天然喷嘴隔离」）/
+  // 不适用二选一的形态 → 全池：双喷嘴机（H2D：AMS 与外挂可同时挂着，外挂位能否送料由
+  // 上方 ⑦ 的机载逐位实装态把关，曼波 12-15「天然喷嘴隔离」）/
   // 无外挂槽/无 AMS 槽（纯外挂机 A1mini·P1S——没有 AMS 可看，仍只看外挂）/
   // 外挂被断料登记（spoolBlocked 后 extTrays 为空 → 退回 AMS，v203「装完料/换 AMS」路径）。
   if (!singleNozzle || !extTrays.length || !amsTrays.length) return all;
   return extTrays.some((t) => t.extLoaded === true) ? extTrays : amsTrays;
+}
+
+/**
+ * 双喷嘴机按切片声明的喷头定料路（v223，曼波 12-27「你看清楚哪边外挂，右边就不应该有
+ * 外挂命中，那里是 AMS」「h2d ams 和喷嘴对应有问题」）。
+ *
+ * 机载事实（2026-12-27 实测 + 台账）：H2D 每路挤出机一条进料口，接着谁由机器自报——
+ * device.extruder.info[].snow：挤出机 id0（右喷嘴）指向 AMS 槽、挤出机 id1（左喷嘴）指向
+ * 外挂虚拟位 254（client.js 把它落成 ams[].extAttached=挤出机 id）。切片文件 slice_info 的
+ * `<nozzle id>` 声明本单用哪个喷嘴（切片器挤出机序号 0=左、1=右）：生产台账里 H2D 全部
+ * 走 AMS 成功件均为 id1；唯一外挂 PETG-CF 成功件（R20261215-003）为 id0；右喷嘴件被映到
+ * 外挂位的 R20261219-009 / R20261222-007 / R20261227-002 全是 07FF 右挤出机无料。
+ *
+ * 规则：本单喷嘴所在侧**接着外挂**（机载 extAttached 落在该侧挤出机）→ 只许命中该侧外挂位；
+ * 否则只许命中 AMS 槽——外挂永不落到另一侧。机载报不出外挂归属（device 域缺报文）或文件
+ * 未声明喷头/双喷头都用 → 不判（null，维持全池），不臆断。
+ *
+ * @param {object} printer API 机态（nozzles[].side / ams[].external+extAttached）
+ * @param {object} fileMeta 切片元数据（slicerExtract printNozzles）
+ * @returns {{side:'left'|'right', extSides:string[], extSideByAmsId:Object<string,string>,
+ *            sameSideExt:Array<object>}|null} null=不适用（单喷嘴机/文件未声明喷头或双喷头都用/
+ *            机载报不出外挂归属）
+ */
+function nozzleFeedScope(printer, fileMeta) {
+  const nz = Array.isArray(printer && printer.nozzles) ? printer.nozzles : [];
+  if (nz.length < 2) return null;
+  const pn = Array.isArray(fileMeta && fileMeta.printNozzles)
+    ? [...new Set(fileMeta.printNozzles.map(Number).filter((n) => Number.isInteger(n) && n >= 0))]
+    : [];
+  if (pn.length !== 1) return null;
+  const side = pn[0] === 0 ? 'left' : pn[0] === 1 ? 'right' : null;
+  if (!side) return null;
+  const extSides = [];
+  const extSideByAmsId = {};
+  for (const t of (Array.isArray(printer.ams) ? printer.ams : [])) {
+    if (!t || !t.external || !t.type) continue;
+    if (t.extAttached === undefined) return null; // 机载归属未知 → 不臆断
+    if (t.extAttached === null) continue;          // 残留登记：不属于任何一侧（client 侧已不进清单）
+    const n = nz.find((x) => Number(x.id) === Number(t.extAttached));
+    if (!n || !n.side) return null;
+    if (!extSides.includes(n.side)) extSides.push(n.side);
+    extSideByAmsId[String(t.amsId)] = n.side;
+  }
+  return { side, extSides, extSideByAmsId };
+}
+
+/** 槽位是否落在 nozzleFeedScope 允许的料路上（scope=null 恒 true）：
+ *  外挂位 → 接着它的挤出机必须在本单喷嘴那一侧；AMS 槽 → 本单喷嘴那一侧不能被外挂占着 */
+function trayInNozzleScope(tray, scope) {
+  if (!scope || !tray) return true;
+  if (tray.external) return scope.extSideByAmsId[String(tray.amsId)] === scope.side;
+  return !scope.extSides.includes(scope.side);
+}
+
+/** 料路范围的人话说明（拒收/告警文案用；scope=null 返回 ''） */
+function nozzleScopeText(scope) {
+  if (!scope) return '';
+  const sideName = scope.side === 'left' ? '左喷嘴' : '右喷嘴';
+  return scope.extSides.includes(scope.side)
+    ? `本单切片用${sideName}打印，${sideName}接着外挂料盘——只能走外挂位（AMS 不在这一侧）`
+    : `本单切片用${sideName}打印，${sideName}接的是 AMS——只能走 AMS 槽（外挂料盘不在${sideName}这一侧）`;
+}
+
+/** 盲默认兜底（v223）：料路范围生效时池空 = 该侧没有任何可用槽 → 拒收，不盲指 AMS 0 槽 0
+ *  （那是另一侧的料路，机端必无料）；范围不生效时维持旧默认 {0,0} */
+function scopeBlindDefault(scope) {
+  if (scope) {
+    const rejErr = new Error(`本单喷嘴料路上没有任何可用槽——${nozzleScopeText(scope)}——拒收`);
+    rejErr.rejection = true;
+    throw rejErr;
+  }
+  return { ams_id: 0, slot_id: 0 };
 }
 
 /**
@@ -530,6 +612,23 @@ function buildAmsMapping(task, printer, fileMeta) {
   // v182 分型语义（双喷嘴外挂同池/单喷嘴按装载互斥）→ v185b 池子计算收敛到
   // candidateTrays 单一真源（选机层 matching 同池同口径，改口径只改一处）。
   const trays = candidateTrays(printer, { exclude: task.materialExclude });
+  // v223 双喷嘴机按切片声明的喷头定料路（曼波 12-27「右边就不应该有外挂命中，那里是 AMS」）：
+  // 右喷嘴的单只走 AMS，左喷嘴的单只走该侧挤出机接着的外挂位（nozzleFeedScope；null=不适用）。
+  // 自动映射与盲默认都只在 pool 里选——料路上没有就拒收，绝不落到另一侧的槽（机端必无料白跑）。
+  const scope = nozzleFeedScope(printer, fileMeta);
+  const pool = scope ? trays.filter((t) => trayInNozzleScope(t, scope)) : trays;
+  // 指定槽位的料路校验：特种槽隔离可由指定绕过（v124 人工意图权威），料路不行——指定错侧
+  // = 机端物理送不出料。校验只看料路维度，槽位不在实时清单里的指定不在此拦（交给既有闸）。
+  const guardManual = (pt) => {
+    if (!scope || !pt) return;
+    const found = (printer.ams || []).find((t) => t && Number(t.amsId) === Number(pt.amsId)
+      && (t.external || Number(t.trayId) === Number(pt.trayId)));
+    if (found && !trayInNozzleScope(found, scope)) {
+      const rejErr = new Error(`指定槽位「${found.slot}」不在本单喷嘴的料路上——${nozzleScopeText(scope)}。改选该侧料源，或在切片器里把实体改派到另一喷嘴重新导出`);
+      rejErr.rejection = true;
+      throw rejErr;
+    }
+  };
   // v169 槽位评分器（特征回归底层，shadow 默认）：对过硬闸的候选槽跑一次评分——
   // 结果随台账 basis 落档供对拍，shadow 模式下**不影响选槽结果**（现行 autoMapEntry
   // 规则不动）；active 模式（TRAY_SCORER_MODE=active）由曼波裁决后另行接线。
@@ -546,7 +645,20 @@ function buildAmsMapping(task, printer, fileMeta) {
   const userHex = parseHexColor(task && task.color);
   const colorNotes = [];
   const mapFilament = (f, i) => {
-    const r = autoMapEntry(f, trays, i === 0 ? userHex : null);
+    let r;
+    try {
+      r = autoMapEntry(f, pool, i === 0 ? userHex : null);
+    } catch (e) {
+      // 料路裁剪后才无槽的（另一侧其实有同材料）→ 文案点明是喷嘴料路问题，不是机器没这种料
+      if (scope && e && e.rejection) {
+        const want = String((f && f.type) || '').toUpperCase();
+        const otherSideHas = trays.some((tr) => materialMatch(want, tr.type) && !trayInNozzleScope(tr, scope));
+        if (otherSideHas) {
+          e.message = `文件用料「${want}」本机有，但不在本单喷嘴的料路上——${nozzleScopeText(scope)}——拒收（在切片器里把实体改派到另一喷嘴重新导出，或换料）`;
+        }
+      }
+      throw e;
+    }
     if (r.level === 'user-downgrade') {
       colorNotes.push({
         index: i,
@@ -567,21 +679,23 @@ function buildAmsMapping(task, printer, fileMeta) {
     for (let i = 0; i < n; i++) {
       const pt = prefTrays[i];
       if (pt && Number.isInteger(pt.amsId) && Number.isInteger(pt.trayId)) {
+        guardManual(pt);
         entries.push({ ams_id: pt.amsId, slot_id: pt.trayId }); // 指定即权威——不做颜色降级播报
       } else if (filaments && filaments[i]) {
         entries.push(mapFilament(filaments[i], i));
       } else if (i === 0) {
         // v214：同款盲默认修正（见下方 else 分支注释）——按单据材料取同型槽，不盲指 {0,0}
         const want0 = String((task && task.materialType) || '').trim();
-        const same0 = want0 ? trays.filter((t) => materialMatch(want0, t.type) !== false) : [];
-        const pick0 = same0[0] || trays[0] || null;
+        const same0 = want0 ? pool.filter((t) => materialMatch(want0, t.type) !== false) : [];
+        const pick0 = same0[0] || pool[0] || null;
         entries.push(pick0 && Number.isInteger(pick0.amsId) && Number.isInteger(pick0.trayId)
           ? { ams_id: pick0.amsId, slot_id: pick0.trayId }
-          : { ams_id: 0, slot_id: 0 });
+          : scopeBlindDefault(scope));
       }
     }
   } else if (task.prefTray && Number.isInteger(task.prefTray.amsId) && Number.isInteger(task.prefTray.trayId)) {
     const pref = task.prefTray;
+    guardManual(pref);
     entries.push({ ams_id: pref.amsId, slot_id: pref.trayId });
     if (filaments && filaments.length > 1) {
       for (let i = 1; i < filaments.length; i++) {
@@ -597,16 +711,16 @@ function buildAmsMapping(task, printer, fileMeta) {
     // 旧默认盲指 {ams_id:0, slot_id:0}=H2D 的特种隔离槽 AMS 0（PETG 特种料）——纯 .gcode
     // 单（无用料清单）全吃这个默认，PLA/PETG 单被指到特种槽=耗材泄露。改为按单据材料
     // 从候选池取第一个同型槽（候选池已排除特种槽 v124/外挂不可用 v203）；无候选退池首
-    // （特种槽已被池排除，池首不会是特种槽）。
+    // （特种槽已被池排除，池首不会是特种槽）。v223：候选池=本单喷嘴料路上的池。
     const want = String((task && task.materialType) || '').trim();
     const sameMat = want
-      ? trays.filter((t) => materialMatch(want, t.type) !== false)
+      ? pool.filter((t) => materialMatch(want, t.type) !== false)
       : [];
-    const pick = sameMat[0] || trays[0] || null;
+    const pick = sameMat[0] || pool[0] || null;
     if (pick && Number.isInteger(pick.amsId) && Number.isInteger(pick.trayId)) {
       entries.push({ ams_id: pick.amsId, slot_id: pick.trayId });
     } else {
-      entries.push({ ams_id: 0, slot_id: 0 });
+      entries.push(scopeBlindDefault(scope));
     }
   }
   // v213（12-23 H2D 外挂喂料泄露同日第二实案，曼波「以前都这样打」实锤的识别/分发流错误）：
@@ -813,6 +927,9 @@ module.exports = {
   trayAllowed,
   trayPreferred,
   candidateTrays,
+  nozzleFeedScope,
+  trayInNozzleScope,
+  nozzleScopeText,
   taskFeedChannel,
   amsSpentPauseNote,
   parseHexColor,

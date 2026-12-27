@@ -183,9 +183,15 @@ function parseFilaments(zip) {
  *  - sliceWarnings：<warning> 告警清单（热床/喷嘴硬度等）——**建议级**（1000C001/
  *    1000C002 昨晚成功件同样携带并照打成功），不拦提交，只随单红标展示。
  * 解析失败按无附加处理（不推翻既有闸门结论）。
+ * v223（曼波 12-27「你看清楚哪边外挂，右边就不应该有外挂命中，那里是 AMS」）：增 printNozzles——
+ * 本板刀轨用哪个喷嘴（slice_info `<nozzle id="N" extruder_id=…>`，N=切片器挤出机序号：
+ * 0=左挤出机、1=右挤出机）。双喷头机按它定料路：右喷嘴的单只许命中 AMS，左喷嘴的单只许
+ * 命中该侧接着的外挂位（纯函数层 nozzleFeedScope 消费）。生产台账实锤：H2D 全部走 AMS 成功件
+ * 均为 id1，唯一外挂 PETG-CF 成功件（R20261215-003）为 id0；右喷嘴件被映到外挂位 255 的
+ * R20261219-009 / R20261222-007 / R20261227-002 全是 07FF 右挤出机无料。无 <nozzle> 声明 → []（未知）。
  */
-function parseSliceInfoExtras(zip) {
-  const out = { nozzleDiameters: [], sliceWarnings: [] };
+function parseSliceInfoExtras(zip, plateNo = 1) {
+  const out = { nozzleDiameters: [], sliceWarnings: [], printNozzles: [] };
   try {
     const e = zip.getEntry('Metadata/slice_info.config');
     if (!e || entrySize(e) > MAX_CONFIG_BYTES) return out;
@@ -202,6 +208,23 @@ function parseSliceInfoExtras(zip) {
       for (const a of m[1].matchAll(/([\w-]+)\s*=\s*"([^"]*)"/g)) attrs[a[1]] = a[2];
       if (!attrs.msg) continue;
       out.sliceWarnings.push({ msg: attrs.msg, level: Number(attrs.level) || 0, errorCode: attrs.error_code || '' });
+    }
+    // 本板的喷嘴声明：多板文件取 plateGcodePath 对应的板号，找不到回落首板（分发层另有
+    // 多板 fail-closed 闸，这里不重复拦）
+    const plates = [...xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)].map((m) => m[1]);
+    let plateXml = null;
+    for (const p of plates) {
+      const im = /key="index"\s+value="(\d+)"/.exec(p);
+      if (im && Number(im[1]) === Number(plateNo)) { plateXml = p; break; }
+    }
+    if (plateXml === null && plates.length) plateXml = plates[0];
+    if (plateXml) {
+      const ids = new Set();
+      for (const m of plateXml.matchAll(/<nozzle\s+[^>]*\bid\s*=\s*"(\d+)"/g)) {
+        const n = Number(m[1]);
+        if (Number.isInteger(n) && n >= 0) ids.add(n);
+      }
+      out.printNozzles = [...ids].sort((a, b) => a - b);
     }
   } catch { /* 解析失败按无附加处理 */ }
   return out;
@@ -322,7 +345,7 @@ function extractFrom3mf(buffer) {
     sliced: hasSlicedGcode(zip),
     plateGcodePath, // v170n：实际板 gcode 路径（单板 plate_2 也支持；多板=最小板号兜底，提交口拒收）
     plateGcodeCount, // v170n：板数（>1 = 多板切片产物，提交口拒收+前端提示）
-    ...parseSliceInfoExtras(zip),
+    ...parseSliceInfoExtras(zip, plateGcodePath ? Number(/plate_(\d+)\./i.exec(plateGcodePath)?.[1] || 1) : 1),
   };
 }
 

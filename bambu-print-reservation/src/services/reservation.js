@@ -328,11 +328,18 @@ class ReservationService {
       const apiState = printerManager.getApiStates().find((p) => p.id === pr.id);
       const trays = (apiState && apiState.ams) || [];
       // 槽位名 → 实时料位 id 解析（2026-10-16）：前端只传槽位名，amsId/trayId 以服务端
-      // 料位清单为准（外挂料盘 ams_id=254/255、AMS 槽 ams_id=单元号/槽位），防两侧口径漂移
+      // 料位清单为准（外挂虚拟位 ams_id=登记位原值、AMS 槽 ams_id=单元号/槽位），防两侧口径漂移。
+      // v223 旧名别名兜底：v223 前的槽位名（外挂料盘·左/·右）可能存在老单据 prefTray 里——
+      // 单外挂位机（X1C 型）唯一外挂位直接命中；多外挂位机按旧口径「·左=登记位 254」对齐。
       const resolveTray = (slotRaw, labelPrefix) => {
         const wantSel = String(slotRaw || '').trim();
         if (!wantSel) return null;
-        const hit = trays.find((t) => t.slot === wantSel) || null;
+        let hit = trays.find((t) => t.slot === wantSel) || null;
+        if (!hit && /^外挂料盘·(左|右)$/.test(wantSel)) {
+          const exts = trays.filter((t) => t.external);
+          if (exts.length === 1) hit = exts[0];
+          else if (wantSel === '外挂料盘·左') hit = exts.find((t) => Number(t.amsId) === 254) || null;
+        }
         if (!hit) {
           throw new Error(`${labelPrefix || ''}槽位「${wantSel}」在 ${pr.name} 上不存在或未实装（可选：${trays.map((t) => t.slot).join('、') || '无料站信息'}）`);
         }
@@ -365,11 +372,15 @@ class ReservationService {
         if (nozzles.length < 2) throw new Error(`${pr.name} 非多喷头机型，无法指定喷嘴`);
         if (!nozzles.some((n) => n.id === nid)) throw new Error(`喷头 ${nid + 1} 不存在于 ${pr.name}`);
         pref.nozzleId = nid;
-        // 展示名（H2D 左右口径，2026-10-16 实锤）：id0=左（外挂料盘）、id1=右（AMS）
+        // 展示名（v223，曼波 12-27「你看清楚哪边外挂，右边就不应该有外挂命中，那里是 AMS」）：
+        // 方位+机载当前料源——「左喷嘴（外挂）/右喷嘴（AMS）」不再写死在代码里，nozzles[].source
+        // 是机器自报的每路当前料源（device.extruder.info[].snow 解码）；H2D 实测 id0=右吃 AMS 槽、
+        // id1=左接外挂 254。归属未知（缺报文）回落纯方位名，不臆测料源。
         const nz = nozzles.find((n) => n.id === nid);
-        pref.nozzleLabel = nz && nz.side === 'left' ? '左喷嘴（外挂料盘）'
-          : nz && nz.side === 'right' ? '右喷嘴（AMS）'
-          : `喷头${nid + 1}`;
+        const sideName = nz && nz.side === 'left' ? '左喷嘴' : nz && nz.side === 'right' ? '右喷嘴' : `喷头${nid + 1}`;
+        pref.nozzleLabel = nz && nz.source
+          ? `${sideName}（${nz.source.kind === 'ext' ? '外挂' : nz.source.kind === 'ams' ? 'AMS' : '无料'}）`
+          : sideName;
       }
     }
     // 用料指定摘要：多耗材逐条「序号→槽位/自动」（2026-10-16）；单槽沿旧格式

@@ -126,7 +126,7 @@ t('外挂料滞留挤出机（tray_now=254；12-15/19/21 CF 单打完后的机�
   assert.strictEqual(ext.active, true, '外挂料在挤出机里 → 在用（旧实现反而标 false）');
   assert.strictEqual(ext.extLoaded, true);
   const pool = candidateTrays(p);
-  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘·右'], '单料道被外挂占 → 池只留外挂');
+  assert.deepStrictEqual(pool.map((x) => x.slot), ['外挂料盘'], '单料道被外挂占 → 池只留外挂');
   assert.deepStrictEqual(map(p, 'PETG-CF', '#161616'), [{ ams_id: 255, slot_id: 0 }]);
   assert.strictEqual(materialCover(p, ['PETG']).ok, false, 'AMS 被占——PETG 单此态下仍拦（物理事实不变）');
 });
@@ -174,11 +174,12 @@ t('外挂断料登记 + 外挂料仍在挤出机（tray_now=254）：v203 退回
   } finally { spool.clear('X1C'); }
 });
 
-t('H2D 实拍帧（双外挂登记位，tray_now=255）：双喷嘴不互斥——全池，两位都不标在用', () => {
+t('H2D 实拍帧（双外挂登记位，tray_now=255，无 device 域）：双喷嘴不互斥——全池（归属未知不剔除），两位都不标在用', () => {
   const c = mkClient(H2D_PRINT_IDLE);
   const trays = c.getAmsTrays();
   const ext = trays.filter((x) => x.external);
-  assert.deepStrictEqual(ext.map((x) => `${x.slot}:${x.active}`), ['外挂料盘·左:false', '外挂料盘·右:false'], '无装载 → 两位都不在用（旧实现右位恒误标）');
+  // v223：无 device 域时归属未知（extAttached=undefined）不剔除；命名退登记 id（事实，不臆造方位）
+  assert.deepStrictEqual(ext.map((x) => `${x.slot}:${x.active}`), ['外挂料盘 254:false', '外挂料盘 255:false'], '无装载 → 两位都不在用（旧实现右位恒误标）');
   const pool = candidateTrays({ name: 'H2D', nozzles: [{ id: 0 }, { id: 1 }], ams: trays });
   assert.strictEqual(pool.length, trays.length, '双喷嘴全池：' + slots(pool).join(' | '));
 });
