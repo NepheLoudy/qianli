@@ -27,8 +27,11 @@ check('P0-A1 camFail/判定失败/有件三分支都清 lastAcceptFor（三处�
 });
 check('P0-A1 重验节流锚：入口 acceptRetryBlockUntil 检查+三分支设锚', () => {
   assert.ok(acc.includes('if (st.acceptRetryBlockUntil && Date.now() < st.acceptRetryBlockUntil) return;'), '入口节流锚检查');
-  const n = (acc.match(/st\.acceptRetryBlockUntil = Date\.now\(\) \+ 5 \* 60 \* 1000;/g) || []).length;
-  assert.strictEqual(n, 3, `三分支各设一次锚，实测 ${n}`);
+  // v226：拍照失败分支改条件退避（camDead → VISUAL_CAMDEAD_RETRY_MS 30min / 否则 5min）——
+  // 仍算设锚；另两支维持原 5min 锚。三处合计=3。
+  const n5 = (acc.match(/st\.acceptRetryBlockUntil = Date\.now\(\) \+ 5 \* 60 \* 1000;/g) || []).length;
+  const nCam = (acc.match(/st\.acceptRetryBlockUntil = Date\.now\(\) \+ \(camDead/g) || []).length;
+  assert.strictEqual(n5 + nCam, 3, `三分支各设一次锚，实测 ${n5 + nCam}（5min=${n5} camDead=${nCam}）`);
 });
 
 // ---------- P1-A1 _gateSet 覆盖闸清旧码 ----------

@@ -859,6 +859,28 @@ class Dispatcher {
         this.trigger('printer-idle');
       }
     });
+    // v226（曼波 12-28「让 c5p 以后也别再有这种问题了」）：机器回线事件（现场断电重启 /
+    // 脱网恢复后的 connect）——若该机挂取件闸，清视觉复验退避并触发一次发单级验收：
+    // 相机恢复 + 板空 → 自动摘闸（免人工清闸）；相机仍死 → 拍照失败继续走 cameraHealth
+    // dead 退避。节流 10min/机（轮询抖动反复 connect 不刷屏）；manual- 运维闸不碰。
+    printerManager.on('printerConnect', (printer) => {
+      try {
+        const pid0 = Number(printer && printer.id);
+        if (!Number.isFinite(pid0)) return;
+        const rid = this.receiptHold.get(pid0);
+        if (!rid || String(rid).startsWith('manual-')) return;
+        if (!this._connectAcceptAt) this._connectAcceptAt = new Map();
+        const nowC = Date.now();
+        if (nowC - (this._connectAcceptAt.get(pid0) || 0) < Number(process.env.VISUAL_CONNECT_ACCEPT_MS || 10 * 60 * 1000)) return;
+        this._connectAcceptAt.set(pid0, nowC);
+        const st = this._externalWatchState.get(pid0) || {};
+        st.lastAcceptFor = null;
+        st.acceptRetryBlockUntil = 0;
+        this._externalWatchState.set(pid0, st);
+        console.log(`[视觉验收] ${printer.name || pid0} 回线且有取件闸（${rid}）——触发一次复验（相机恢复+板空即摘闸）`);
+        this._acceptanceOnDispatch(pid0, rid).catch((err) => console.error('[视觉验收] 回线触发失败:', err.message));
+      } catch (err) { console.warn('[视觉验收] 回线触发异常:', err.message); }
+    });
   }
 
   /** 当前引擎状态快照（持久化载荷） */

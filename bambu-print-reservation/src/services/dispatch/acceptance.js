@@ -581,7 +581,23 @@ function installAcceptance(proto, helpers = {}) {
         st.camFailCount = (st.camFailCount || 0) + 1;
         const CAM_ESCALATE = Number(process.env.VISUAL_GRAY_ESCALATE || 3);
         const CAM_DM_MS = Number(process.env.VISUAL_GRAY_DM_MS || 12 * 60 * 60 * 1000);
-        console.warn(`[视觉验收] ${printerName} 拍照失败（第 ${st.camFailCount} 轮）：${snap.error}`);
+        // v226（曼波 12-28「让 c5p 以后也别再有这种问题了」）：相机通道健康度——连续失败
+        // 达阈值（cameraHealth dead）时明说「相机无响应·需现场断电重启」并把重试退避拉长
+        // （30min 档：C5P 12-27 一天空转 16 轮 20s 抽帧+重连风暴）；恢复由回线事件自愈。
+        let camDead = false;
+        try { camDead = require('../cameraHealth').isDead(printerName); } catch { /* 健康账异常不阻塞 */ }
+        console.warn(`[视觉验收] ${printerName} 拍照失败（第 ${st.camFailCount} 轮${camDead ? '·相机无响应' : ''}）：${snap.error}`);
+        if (camDead) {
+          // 单据轨迹落一次真相（末条已是相机无响应文案则不重复）；external/镜像单跳过
+          try {
+            const recC = reservationStore.get(recordId);
+            const lastNoteC = Array.isArray(recC && recC.history) && recC.history.length ? String(recC.history[recC.history.length - 1].note || '') : '';
+            if (recC && !lastNoteC.includes('相机无响应')) {
+              storeSafe(() => reservationStore.appendHistory(recordId,
+                `📷 ${printerName} 相机无响应（连续 ${st.camFailCount} 轮拍照失败：${String(snap.error).slice(0, 60)}）——疑似相机模块半死，远程无法恢复，需现场断电重启（打印中勿断，打完再断）。视觉验收与取件闸自动放行暂停；相机恢复回线后系统会自动复验，板空即摘闸`, { type: 'visual-round', data: { verdict: 'camera-dead' } }), 'visual-camera-dead');
+            }
+          } catch { /* external/镜像单跳过轨迹 */ }
+        }
         if (st.camFailCount >= CAM_ESCALATE && (!st.lastCamDmAt || Date.now() - st.lastCamDmAt > CAM_DM_MS)) {
           st.lastCamDmAt = Date.now();
           try {
@@ -589,17 +605,24 @@ function installAcceptance(proto, helpers = {}) {
             const reviewerIds = (authStore.listUsers() || [])
               .filter((u) => (u.role === 'reviewer' || u.role === 'admin') && u.feishuOpenId)
               .map((u) => u.feishuOpenId);
-            for (const rid of reviewerIds.slice(0, 3)) {
-              notifyUserDm(rid, `⚠️ 视觉通道异常：${printerName} 发单验收连续 ${st.camFailCount} 轮拍照失败（${String(snap.error).slice(0, 60)}）——黑帧/过曝/灯控异常，排队单在等这块板。请现场查灯/相机，或在审批台人工裁决。`);
-            }
+            const dmText = camDead
+              ? `⚠️ 相机无响应：${printerName} 发单验收连续 ${st.camFailCount} 轮拍照失败（${String(snap.error).slice(0, 60)}）——摄像头通道不可达，疑似相机模块半死（远程开/关流无效），需现场断电重启（打印中勿断，打完再断）。期间视觉验收与取件闸自动放行暂停；重启回线后系统会自动复验放行，或管理员可清闸。`
+              : `⚠️ 视觉通道异常：${printerName} 发单验收连续 ${st.camFailCount} 轮拍照失败（${String(snap.error).slice(0, 60)}）——黑帧/过曝/灯控异常，排队单在等这块板。请现场查灯/相机，或在审批台人工裁决。`;
+            for (const rid of reviewerIds.slice(0, 3)) notifyUserDm(rid, dmText);
           } catch { /* reviewer 列表不可用不阻塞 */ }
+          if (camDead) {
+            try { plaza.append({ event: '相机无响应', title: `📷 ${printerName} 相机无响应（连续 ${st.camFailCount} 轮拍照失败）——需现场断电重启；取件闸视觉验收暂停，回线后自动复验` }); } catch { /* 播报失败不阻塞 */ }
+          }
         }
         // v178 P0（审查工位A）：拍照失败分支原裸 return 不清去重键——lastAcceptFor 仍等于
         // 本单 → queue-sweep 重入被 :408 去重闸弹回，同单验收永不重试，camFailCount 冻结
         // 在 1、升级 DM（需 ≥3 轮）**一次都发不出**（v170 升级链在同单场景不可达）。
-        // 清键+5min 重验节流锚（配合入口 acceptRetryBlockUntil）
+        // 清键+退避重验锚（配合入口 acceptRetryBlockUntil）：v226 相机无响应（dead）时
+        // 拉长到 30min 档，不让每 5min 一轮 20s 抽帧+重连风暴反复轰死机相机
         st.lastAcceptFor = null;
-        st.acceptRetryBlockUntil = Date.now() + 5 * 60 * 1000;
+        st.acceptRetryBlockUntil = Date.now() + (camDead
+          ? Number(process.env.VISUAL_CAMDEAD_RETRY_MS || 30 * 60 * 1000)
+          : 5 * 60 * 1000);
         this._externalWatchState.set(pid, st);
         return;
       }

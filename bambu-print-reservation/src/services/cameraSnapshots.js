@@ -60,8 +60,11 @@ async function snapshot(printer, tag, client) {
     }
     const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
     if (size < 2000) throw new Error(`快照异常（${size}B，疑似黑帧/连接失败）`);
+    // v226：相机通道健康度（全仓唯一拍照出口的成败即相机活不活的实测信号）
+    try { require('./cameraHealth').reportOk(name); } catch { /* 健康账失败不阻塞拍照 */ }
     return { ok: true, path: file, ts: Date.now() };
   } catch (err) {
+    try { require('./cameraHealth').reportFail(name, err.message); } catch { /* 同上 */ }
     try { if (fs.existsSync(file) && fs.statSync(file).size < 2000) fs.unlinkSync(file); } catch { /* 清理失败忽略 */ }
     return { ok: false, error: err.message };
   }

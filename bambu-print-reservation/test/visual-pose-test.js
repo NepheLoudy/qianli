@@ -124,8 +124,9 @@ t('三个判定消费方优先采信 softVerdict（不重跑全窗判定洗掉�
   // external 链
   assert.ok(accSrc.includes('if (snap.softVerdict && snap.softVerdict.empty != null)'), 'external/accept 链 softVerdict 采信锚（external+accept 同款判定语句）');
   // accept 链采纳时跳过抬 Z 复审
+  // v226：拍照失败分支加了相机无响应（camDead）处理块，锚后移到 ~4.7k 字符处——窗口 4000→6000
   const acceptAt = accSrc.indexOf("snap = await this._snapBestView(pid, printerName, 'accept')");
-  const acceptSeg = accSrc.slice(acceptAt, acceptAt + 4000);
+  const acceptSeg = accSrc.slice(acceptAt, acceptAt + 6000);
   assert.ok(acceptSeg.includes("if (snap.softVerdict && snap.softVerdict.empty != null)"), 'accept 链采信锚在位');
 });
 

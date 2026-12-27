@@ -202,6 +202,9 @@ class PrinterManager {
       if (state) this.handleStateChange(printerId, state);
     }
     this.updateState(printerId, {});
+    // v226：回线事件透出（dispatcher 监听——现场断电重启/脱网恢复后清视觉复验退避并
+    // 跑一次发单级验收：相机恢复+板空即自动摘取件闸；退避节流在监听方）
+    try { this.notifyListeners('printerConnect', this.printerStates[printerId] || { id: printerId }); } catch { /* 监听异常不外抛 */ }
   }
 
   handleDisconnect(printerId) {
@@ -427,6 +430,12 @@ class PrinterManager {
         // X1/H2D 系=RTSP 暂不代理；闪铸=HTTP MJPEG 代理。机型不带摄像头则 false
         camera: cameraKind(p),
         cameraUrl: client && typeof client.getCameraUrl === 'function' ? client.getCameraUrl() : null,
+        // v226 相机通道健康度（cameraSnapshots 拍照成败累计→dead：连续失败≥阈值）——观察台
+        // 机队卡「📷 相机无响应 · 需现场断电重启」徽标消费；null=尚无拍照记录（健康）
+        cameraHealth: (() => {
+          try { return require('../services/cameraHealth').get(p.name); }
+          catch { return null; }
+        })(),
         // 打完等回执闸标记（2026-10-29 机队悬浮坞消费）：惰性 require 防循环依赖
         receiptHold: (() => {
           try {

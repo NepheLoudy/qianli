@@ -1529,6 +1529,7 @@ function cardHtml(p) {
       <span class="detail">${esc(p.model)} · ${esc(p.host)}</span>
       ${statusBadge(p)}
       ${p.halfDead ? '<span class="staleTag" style="font-weight:600">💀 服务端反复断开（RST）· 疑似半死</span>' : ''}
+      ${p.cameraHealth && p.cameraHealth.dead ? `<span class="staleTag" style="font-weight:600;color:var(--bad)" title="连续 ${p.cameraHealth.fails} 轮拍照失败：${esc(String(p.cameraHealth.lastError || '').slice(0, 80))}——视觉验收/取件闸自动放行暂停，现场断电重启（打印中勿断）后回线自动复验">📷 相机无响应 · 需现场断电重启</span>` : ''}
       ${p.autoDispatch ? '' : '<span class="detail">⚙️ 人工机型</span>'}
     </div>
     ${camSection(p)}

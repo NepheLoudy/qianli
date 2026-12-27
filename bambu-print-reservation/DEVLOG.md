@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v225**（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
+当前最新：**v226**（2026-12-28，相机通道健康度 + 取件闸回线自愈——C5P 相机 8080 半死反复发作：拍照失败升级为显式 cameraHealth dead 状态（状态页「📷 相机无响应 · 需现场断电重启」徽标）、验收失败分支 dead 退避 30min+单据轨迹/DM 说清断电重启、printerConnect 回线触发一次复验自愈）。此前 v225（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -3014,3 +3014,17 @@ v222 把「无装载（tray_now=255）」当成「未知、两路都放开」，
 - `src/routes/printers.js` calibrate：`const amsEmpty = !amsHasFilament(st)` 替换 `st.raw.ams.trays` 读法；409 文案/suggestion/`if (amsEmpty)` 语义保持（v196 原意：仅 AMS 无料时拦，非空放行让固件自己判）。
 
 **测试**：v225-calibrate-gate-test 7 项（H2D 实态放行 / X1C 放行 / P1S AMS 空仍拦 / 空槽与仅外挂有料仍拦 / 异常输入不抛 / 静态锚禁活代码读 st.raw + 锚 amsHasFilament 导出）。全量闸 105 文件 EXIT=0。
+
+## v226 相机通道健康度 + 取件闸回线自愈（2026-12-28，曼波「我已重启，把后续处理一下让 c5p 以后也别再有这种问题了」）
+
+**背景实案**：C5P 相机 8080 半死反复发作——轮转日志统计 12-24 起连日失败（12-24: 7 轮 / 12-26: 4 轮 / 12-27: 16 轮 / 12-28: 9 轮，抽帧超时 20s + 上游 connect ETIMEDOUT 重连风暴）；发单验收反复失败、取件闸摘不掉卡单，只有现场断电重启能恢复；重启后（队空时）系统也不主动复验，hold 继续挂着。修（四块）：
+- **`src/services/cameraHealth.js`（新）**：拍照成败健康账——`reportOk`（连续失败清零/摘 dead，返回 recovered）/ `reportFail`（连续失败 ≥ `CAMERA_DEAD_FAILS` 默认 3 → dead，since=首败时刻）/ `get`/`isDead`。纯内存态（相机活没活由下一拍实测重判）。
+- **`cameraSnapshots.snapshot()`**：全仓唯一拍照出口成功→reportOk / 失败→reportFail（含大小异常/黑帧拒收的快照异常）。
+- **观测面**：`manager.getApiStates()` 透出 `cameraHealth`；`public/status.html` 机队卡顶栏徽标「📷 相机无响应 · 需现场断电重启」（title 带连续失败轮次+最后错误）。
+- **调度面**：
+  - 验收拍照失败分支（`acceptance.js`）：读 `cameraHealth.isDead` → dead 时单据轨迹落「📷 相机无响应…需现场断电重启（打印中勿断，打完再断）…相机恢复回线后自动复验」（type=visual-round/verdict=camera-dead 词表内）、DM 改「相机无响应+断电重启」话术+plaza 播报、重验退避 5min→`VISUAL_CAMDEAD_RETRY_MS` 默认 30min（不再每 5min 空转 20s 抽帧+重连风暴）；
+  - `manager.handleConnect` 发 `printerConnect` 回线事件；`dispatcher.bindPrinterEvents` 监听：回线机有取件闸（非 manual-）→ 清 `acceptRetryBlockUntil`/`lastAcceptFor` 并触发一次 `_acceptanceOnDispatch` 复验（相机恢复+板空即自动摘闸，免人工清闸；`VISUAL_CONNECT_ACCEPT_MS` 默认 10min/机节流防轮询抖动刷屏）。
+
+**4A wifi-guard 防复发调味**（同步改 4A 路由器 `/usr/bin/wifi-guard.sh`，已备份 `.bak-v226`）：`MIN_INTERVAL` 600→240s——5min cron 下原锁 600s 让一次 bounce 后下一轮（+5min=300s）必被锁跳过，实际节奏 10~15min；改 240s 后每轮 cron 都能救（C5P 现场断电重启后「关联+DHCP 但 ARP INCOMPLETE」等了 ~10min 才被第二次 bounce 救回，改后 ≤5min）。
+
+**测试**：v226-camera-health-test 8 项（阈值/自愈翻转/多机隔离/连续语义/四组静态锚）。全量闸 106 文件 EXIT=0。
