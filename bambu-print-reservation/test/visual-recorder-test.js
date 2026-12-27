@@ -11,6 +11,7 @@ const path = require('path');
 
 // 隔离（必须在 require 前设置）：缓冲目录指向临时目录，机队零台，代理端口与令牌定值
 process.env.VISUAL_BUFFER_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'visual-recorder-'));
+process.env.VISUAL_ARCHIVE_ENABLED = '1'; // v224：.env 已置 0 停录——单测显式打开（dotenv 不覆盖已设 env）
 process.env.API_TOKEN = 'unit-test-token';
 process.env.PORT = '3001';
 process.env.PRINTER_HOSTS = '';

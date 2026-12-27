@@ -552,122 +552,163 @@ async function toggleSpecialSlot(id, slot) {
  * v220 权限管理面板（曼波令「账号权限架构隔离」）：分组 CRUD + 人员授权矩阵。
  * 数据=GET/POST /api/perms（admin）；语义=组含打印机集合，授权(username,target,perms)。
  * perms: observe=看状态画面 / dispatch=派单放行重打 / settings=改设置与控制指令。
+ * v224 重写（曼波 12-27「权限管理界面用不了，ui 也没做好」）：
+ *   ① 旧实现每次保存成功后 openPermsPanel() 再 new 一个 <dialog> 叠在旧弹窗上（旧的没关）→
+ *      弹窗叠罗汉；且新老弹窗 #newGName/#newGUser 同名 id 重复，getElementById 永远命中
+ *      最老那个空输入框 → 保存后必弹「先填组名」= 用不了。改为单弹窗（#permDlg）就地重绘。
+ *   ② 旧内联样式引用已废弃的旧令牌（--card/--txt/--line2/--dim）→ var() 未定义 → 弹窗背景/
+ *      边框透明。改用现行令牌 + 全局 dialog 皮肤（styles.css）。
+ *   ③ 授权用户名加 /api/auth/users 名册 datalist（原手输登录名常对不上）；权限列中文。
  */
 const PERM_KINDS = [['observe', '观察'], ['dispatch', '分发'], ['settings', '更改设置']];
+const PERM_LABEL = { observe: '观察', dispatch: '分发', settings: '更改设置' };
+
+/** 单实例权限弹窗（重绘不叠层） */
+function getPermDialog() {
+  let dlg = document.getElementById('permDlg');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'permDlg';
+    dlg.style.cssText = 'width:min(820px,94vw);max-width:94vw;max-height:86vh;overflow:auto';
+    document.body.appendChild(dlg);
+    dlg.addEventListener('close', () => dlg.remove());
+  }
+  return dlg;
+}
+
 async function openPermsPanel() {
   if (!IS_ADMIN) return toast('仅管理员可管理权限');
+  const dlg = getPermDialog();
+  await renderPermsPanel(dlg);
+  if (!dlg.open) dlg.showModal();
+}
+
+async function renderPermsPanel(dlg) {
   let data = { groups: [], grants: [], kinds: PERM_KINDS.map((k) => k[0]) };
+  let users = [];
   try {
     const r = await fetch('/api/perms');
     if (r.status === 401) { location.reload(); return; }
     if (r.ok) data = await r.json();
   } catch { /* 空数据兜底 */ }
-  const dlg = document.createElement('dialog');
-  dlg.style.cssText = 'min-width:720px;max-width:94vw;max-height:86vh;overflow:auto;background:var(--card);color:var(--txt);border:1px solid var(--line2);border-radius:8px;padding:16px 18px;font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif';
+  try {
+    const ur = await fetch('/api/auth/users');
+    if (ur.ok) users = await ur.json();
+  } catch { /* 名册取不到→手输用户名 */ }
   const fleet = FLEET || [];
   const prName = (id) => { const p = fleet.find((x) => x.id === Number(id)); return p ? p.name : ('#' + id); };
   const grpName = (gid) => { const g = (data.groups || []).find((x) => x.id === gid); return g ? g.name : gid; };
-  const permChk = (name, p, on) => `<label style="margin-right:10px;cursor:pointer"><input type="checkbox" class="${name}" value="${p[0]}" ${on ? 'checked' : ''}>${p[1]}</label>`;
 
   const groupsHtml = (data.groups || []).map((g) => `
-    <div class="grpRow" data-id="${esc(g.id)}" style="border:1px solid var(--line);padding:8px;margin-bottom:6px">
-      <input class="gName" value="${esc(g.name)}" style="width:140px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
-      <span class="detail">含打印机：</span>
-      ${fleet.map((p) => `<label style="margin-right:8px;cursor:pointer"><input type="checkbox" class="gPr" value="${p.id}" ${g.printerIds.includes(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('')}
-      <button class="mini" onclick="saveGroupRow('${esc(g.id)}',this)">保存</button>
-      <button class="mini ghost" onclick="delGroupRow('${esc(g.id)}')">删组</button>
-    </div>`).join('');
+    <div class="grpRow" data-id="${esc(g.id)}" style="border:1px solid var(--line);background:var(--surface);padding:8px 10px;margin-bottom:6px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input class="gName" value="${esc(g.name)}" title="组名" style="width:160px">
+        <button class="mini ok" onclick="saveGroupRow('${esc(g.id)}',this)">保存</button>
+        <button class="mini ghost" onclick="delGroupRow('${esc(g.id)}',this)">删组</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px">
+        <span class="detail">含打印机</span>
+        ${fleet.map((p) => `<label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" class="gPr" value="${p.id}" ${g.printerIds.includes(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('') || '<span class="detail">（机队为空）</span>'}
+      </div>
+    </div>`).join('') || '<div class="detail" style="padding:4px 0">还没有分组——在下方新建。</div>';
 
   const grantsHtml = (data.grants || []).map((g) => {
     const tgtTxt = g.target.startsWith('group:') ? '组「' + esc(grpName(g.target.slice(6))) + '」' : '打印机「' + esc(prName(g.target.slice(8))) + '」';
-    const tgtVal = g.target;
-    return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)">
-      <b style="min-width:90px">${esc(g.username)}</b><span class="detail">→ ${tgtTxt}</span>
-      <span class="detail">${(g.perms || []).join('/')}</span>
-      <button class="mini ghost" style="margin-left:auto" onclick="delGrantRow('${esc(g.username)}','${esc(g.target)}')">删除授权</button>
+    return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 2px;border-bottom:1px solid var(--soft-line)">
+      <b style="min-width:96px">${esc(g.username)}</b><span class="detail">→ ${tgtTxt}</span>
+      <span class="detail">${(g.perms || []).map((p) => PERM_LABEL[p] || p).join(' / ')}</span>
+      <button class="mini ghost" style="margin-left:auto" onclick="delGrantRow('${esc(g.username)}','${esc(g.target)}',this)">删除授权</button>
     </div>`;
-  }).join('') || '<div class="detail">暂无授权记录</div>';
+  }).join('') || '<div class="detail" style="padding:4px 0">暂无授权记录</div>';
 
   const tgtOptions = fleet.map((p) => `<option value="printer:${p.id}">打印机：${esc(p.name)}</option>`).join('')
     + (data.groups || []).map((g) => `<option value="group:${esc(g.id)}">组：${esc(g.name)}</option>`).join('');
+  const userList = users.map((u) => `<option value="${esc(u.username)}">${esc(u.displayName || u.username)}（${esc(u.role || '')}）</option>`).join('');
 
-  dlg.innerHTML = `<h3 style="margin:0 0 6px;font-size:15px">🛡 权限管理（分组 + 人员授权）</h3>
-    <div class="detail" style="margin-bottom:8px">受控打印机=出现在下方授权里的打印机：未授权用户<b>不可见</b>；授权了某组=该组全部打印机按权限开放。admin 恒全通。perms：观察=看状态画面 · 分发=派单/放行/重打 · 更改设置=AMS/特种槽/控制指令</div>
-    <h4 style="margin:10px 0 4px;font-size:13px">打印机分组</h4>
+  dlg.innerHTML = `<h3 style="margin:0 0 6px;font-size:16px">🛡 权限管理（分组 + 人员授权）</h3>
+    <div class="detail" style="margin-bottom:12px;line-height:1.7">受控打印机 = 出现在下方授权里的打印机：未授权用户<b>不可见</b>；授权到组 = 该组全部打印机按权限开放；未出现在任何授权里的打印机维持现状（全员可见）。admin 恒全通。<br>
+      <b>观察</b>=看状态/画面/单据 · <b>分发</b>=派单/放行/重打 · <b>更改设置</b>=AMS/特种槽/控制指令</div>
+
+    <h4 style="margin:0 0 6px;font-size:13px">打印机分组 <span class="detail" style="font-weight:400">（改完勾选点「保存」）</span></h4>
     <div id="permGroups">${groupsHtml}</div>
-    <div style="display:flex;gap:8px;margin:6px 0 2px;align-items:center">
-      <input id="newGName" placeholder="新组名" style="width:140px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
-      <button class="mini" onclick="addGroupRow()">+ 新增组（先存组名，再勾打印机保存）</button>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 4px">
+      <input id="newGName" placeholder="新组名" style="width:160px">
+      <button class="mini" onclick="addGroupRow(this)">＋ 新建组</button>
     </div>
-    <h4 style="margin:12px 0 4px;font-size:13px">人员授权</h4>
-    <div>${grantsHtml}</div>
-    <div style="display:flex;gap:8px;margin:8px 0 2px;align-items:center;flex-wrap:wrap">
-      <input id="newGUser" placeholder="用户名（登录名）" style="width:150px;background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">
-      <select id="newGTarget" style="background:var(--surface);color:var(--txt);border:1px solid var(--line2);padding:3px 6px">${tgtOptions}</select>
-      ${PERM_KINDS.map((k) => `<label style="cursor:pointer"><input type="checkbox" class="newPerm" value="${k[0]}" style="accent-color:var(--warn)">${k[1]}</label>`).join('')}
-      <button class="mini" onclick="addGrantRow()">+ 新增授权</button>
+
+    <h4 style="margin:14px 0 6px;font-size:13px">人员授权</h4>
+    <div id="permGrants">${grantsHtml}</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 2px">
+      <input id="newGUser" list="permUserList" placeholder="用户名（登录名）" style="width:150px">
+      <datalist id="permUserList">${userList}</datalist>
+      <select id="newGTarget" style="width:auto">${tgtOptions}</select>
+      ${PERM_KINDS.map((k) => `<label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" class="newPerm" value="${k[0]}" style="accent-color:var(--accent)">${k[1]}</label>`).join('')}
+      <button class="mini ok" onclick="addGrantRow(this)">＋ 新增授权</button>
     </div>
-    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="mini" onclick="this.closest('dialog').close()">关闭</button></div>`;
-  document.body.appendChild(dlg);
-  dlg.addEventListener('close', () => dlg.remove());
-  dlg.showModal();
+    <div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="mini" onclick="this.closest('dialog').close()">关闭</button></div>`;
 }
 
 async function saveGroupRow(id, btn) {
+  const dlg = btn.closest('dialog');
   const row = btn.closest('.grpRow');
   const name = row.querySelector('.gName').value.trim();
   const printerIds = [...row.querySelectorAll('.gPr:checked')].map((c) => Number(c.value));
+  if (!name) return toast('组名不能为空');
   try {
     const r = await fetch('/api/perms/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, name, printerIds }) });
     const d = await r.json().catch(() => ({}));
     if (r.status === 401) { location.reload(); return; }
     if (!r.ok) throw new Error(d.error || '保存失败');
     toast('✅ 组已保存：' + name + '（' + printerIds.length + ' 台）');
-    openPermsPanel(); // 重开刷新
+    await renderPermsPanel(dlg);
   } catch (err) { toast('❌ ' + err.message); }
 }
 
-async function addGroupRow() {
-  const name = document.getElementById('newGName').value.trim();
+async function addGroupRow(btn) {
+  const dlg = btn.closest('dialog');
+  const name = dlg.querySelector('#newGName').value.trim();
   if (!name) return toast('先填组名');
   try {
     const r = await fetch('/api/perms/group', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, printerIds: [] }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || '失败');
-    toast('✅ 组已建：' + name);
-    openPermsPanel();
+    toast('✅ 组已建：' + name + '——勾选打印机后点保存');
+    await renderPermsPanel(dlg);
   } catch (err) { toast('❌ ' + err.message); }
 }
 
-async function delGroupRow(id) {
+async function delGroupRow(id, btn) {
+  const dlg = btn.closest('dialog');
   try {
     const r = await fetch('/api/perms/group/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
     if (!r.ok) throw new Error('删除失败');
-    toast('组已删除');
-    openPermsPanel();
+    toast('组已删除（组内授权一并删除）');
+    await renderPermsPanel(dlg);
   } catch (err) { toast('❌ ' + err.message); }
 }
 
-async function addGrantRow() {
-  const username = document.getElementById('newGUser').value.trim();
-  const target = document.getElementById('newGTarget').value;
-  const perms = [...document.querySelectorAll('.newPerm:checked')].map((c) => c.value);
+async function addGrantRow(btn) {
+  const dlg = btn.closest('dialog');
+  const username = dlg.querySelector('#newGUser').value.trim();
+  const target = dlg.querySelector('#newGTarget').value;
+  const perms = [...dlg.querySelectorAll('.newPerm:checked')].map((c) => c.value);
   if (!username || !target || !perms.length) return toast('填用户名、选目标、勾权限');
   try {
     const r = await fetch('/api/perms/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, target, perms }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || '失败');
     toast('✅ 授权已保存：' + username);
-    openPermsPanel();
+    await renderPermsPanel(dlg);
   } catch (err) { toast('❌ ' + err.message); }
 }
 
-async function delGrantRow(username, target) {
+async function delGrantRow(username, target, btn) {
+  const dlg = btn.closest('dialog');
   try {
     const r = await fetch('/api/perms/grant/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, target }) });
     if (!r.ok) throw new Error('删除失败');
     toast('授权已删除');
-    openPermsPanel();
+    await renderPermsPanel(dlg);
   } catch (err) { toast('❌ ' + err.message); }
 }
 

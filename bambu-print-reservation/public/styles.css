@@ -38,6 +38,18 @@
   --t-slow: .3s;     /* 区块展开/抽屉/骨架屏：大动效（进度条宽度另用 .8s） */
   --ease-out: cubic-bezier(.2, .6, .2, 1);
   --ease-in-out: cubic-bezier(.4, 0, .2, 1);
+  /* v224 兼容别名：内联样式里沿用的旧令牌名（v184 令牌归一后遗留）→ 映射到现行令牌，防 var() 解析失败致透明/丢边框 */
+  --line2: var(--line);
+  --card: var(--card-bg);
+  --txt: var(--text);
+  --dim: var(--subtle);
+  --sub: var(--muted);
+  --amber: var(--warn);
+  --hot: var(--bad);
+  --cyan: var(--info);
+  --print: var(--accent);
+  --ink: var(--text);
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
 }
 :root[data-theme="dark"] {
   --bg: #101011;

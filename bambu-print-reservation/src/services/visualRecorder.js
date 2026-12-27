@@ -699,8 +699,11 @@ async function getArchiveSummary() {
 
 // ---------- 生命周期 ----------
 
-/** 打印事件标记（供索引）：dispatcher/jobEvent 侧调用——{ts,printer,event,detail} 行 */
+/** 打印事件标记（供索引）：dispatcher/jobEvent 侧调用——{ts,printer,event,detail} 行
+ *  v224（曼波 12-27 令「录像功能全面停止」）：VISUAL_ARCHIVE_ENABLED=0 时索引行也不再写
+ *  （start() 不启动循环 + recordEvent 早退双闸——素材保留不删） */
 function recordEvent(printerName, type, detail) {
+  if (process.env.VISUAL_ARCHIVE_ENABLED === '0') return;
   appendIndex({
     ts: Date.now(),
     printer: printerName || '',
