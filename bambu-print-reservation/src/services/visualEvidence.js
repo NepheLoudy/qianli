@@ -645,9 +645,13 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
             const compMismatch = f.pixelDiff == null || Number(f.pixelDiff) > 15;
             if (structural && compMismatch) {
               return {
-                ...intrinsic, ...diffV, lowBed: false, cautious: false,
+                ...intrinsic, ...diffV, lowBed: true, cautious: false,
                 veto: diffV.veto || 'diff-conflict',
-                note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——不采信本征判空，闸保持待人工/重验`,
+                // v231（曼波 12-29「向下动肯定是没问题的，因为是在远离喷嘴」）：带 lowBed:true
+                // 让验收链走既有 _recheckWithLift——按机型升板计划向远离喷嘴方向步进（X1C
+                // fallback = G1 Z+40 = 喷嘴远离床面，安全），每步重拍重判；板面出来就按
+                // 正常判定（空放行/有件拦），出不来仍 lowBed → bedUnseen 闸保持转人工。
+                note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——疑似板面不在画面，转升板复审后再判`,
               };
             }
           }

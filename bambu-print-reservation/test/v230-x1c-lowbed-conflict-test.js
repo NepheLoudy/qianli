@@ -44,6 +44,7 @@ const t = async (name, fn) => {
     assert.strictEqual(v.empty, false, '不得为 empty=true');
     assert.strictEqual(v.veto, 'diff-conflict', '带 diff-conflict 否决标记');
     assert.strictEqual(v.cautious, false, '不进 cautious 连判链');
+    assert.strictEqual(v.lowBed, true, '带 lowBed=true 触发 _recheckWithLift 升板复审（远离喷嘴方向）');
     assert.ok(/本征判空与基准差分冲突/.test(v.note), 'note 说明冲突');
   });
 
