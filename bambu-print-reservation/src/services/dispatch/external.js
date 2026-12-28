@@ -191,6 +191,8 @@ function installExternal(proto, helpers = {}) {
           this._logExternalJob(st.name, file, 'start', now);
           console.log(`[分发] 🔎 外部占用对账补登记：${st.name} 机端在打「${file}」（系统无在册单）——队列单自动排队`);
           plaza.append({ event: '机端直打', title: `${st.name} 检测到机端直打「${file}」（非系统派单）——系统纳入监控，队列单自动排队` });
+          // v233：对账补登记的机端直打同样挂前 3 分钟特种槽误用监听（start 事件漏报兜底）
+          try { if (typeof this._startDirectSpecialWatch === 'function') this._startDirectSpecialWatch(st); } catch { /* 不阻塞对账 */ }
         }
         continue;
       }

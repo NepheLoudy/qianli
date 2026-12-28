@@ -23,6 +23,7 @@ const {
   isHumanCancelFailReason,
   isMachineCancelRawStatus,
   isCalibrationPrint,
+  directSpecialSlotHit,
   HUMAN_STOP_TTL_MS,
   brandForFile,
   brandForFileWithMeta,
@@ -267,6 +268,8 @@ class Dispatcher {
     // （重启后首轮上传探测就是恢复验收），sdcard 恢复也会被 sweepStorageHold 主动解除
     this.storageHold = new Map();
     this._lastBaseSnaps = new Map(); // v130：printerId → 最近「板上件」基准照路径（completeTask 拍摄）
+    // v233：机端直打前 3 分钟特种槽误用监听（printerId → {timer, startedAt, windowMs, file}）
+    this._directSpecialWatches = new Map();
     this._baselineCandidate = null; // v171b：候选基准（判空摘闸登记→10min 复核过守卫才入库；随档）
     // v131 外部占用感知（曼波令 2026-11-22「机端再次打印系统没认到，放行新件会出大事」）：
     // 机端屏幕「再次打印」/Studio 直打不经系统 printing 池——此前 jobEvent 全分支对无系统
@@ -367,6 +370,88 @@ class Dispatcher {
       externalBusy: this.externalBusy.get(pid) || null,
       watchState: this._externalWatchState.get(pid) || null,
     };
+  }
+
+  // ===== v233 机端直打前 3 分钟特种槽误用监听（曼波令）=====
+  // 素材：机端直接发起的打印（Bambu Studio / 屏幕再次打印）不走系统映射，可能把「特种槽
+  // 隔离槽」的占位料当普通料用掉（特种槽只能走预约指定通道）。开打后开始准备阶段（前 3 分钟）
+  // 持续读原始报文 print.mapping → 映射槽位名 → 与 specialSlotsStore 比对；命中即熔断停机。
+  _startDirectSpecialWatch(printer) {
+    try {
+      const pid = Number(printer && printer.id);
+      if (!Number.isFinite(pid)) return;
+      if (!this._directSpecialWatches) this._directSpecialWatches = new Map();
+      const old = this._directSpecialWatches.get(pid);
+      if (old && old.timer) clearInterval(old.timer);
+      const st0 = printerManager.getPrinterState(pid) || {};
+      // 仅 AMS 机：机队状态有非外挂 AMS 槽位（P1/X1/H2D/A1 带 AMS；闪铸/无料站跳过）
+      const hasAms = Array.isArray(st0.ams) && st0.ams.some((t) => t && !t.external);
+      if (!hasAms) return;
+      const windowMs = Number(process.env.DIRECT_SPECIAL_WATCH_MS || 3 * 60 * 1000);
+      const pollMs = Math.max(1000, Number(process.env.DIRECT_SPECIAL_POLL_MS || 3000));
+      const startedAt = Date.now();
+      const file = String((this.externalBusy.get(pid) || {}).file || st0.subtaskName || '');
+      const tick = () => {
+        try {
+          if (Date.now() - startedAt > windowMs) { this._stopDirectSpecialWatch(pid, 'watch-window-ended'); return; }
+          const eb = this.externalBusy.get(pid);
+          if (!eb) { this._stopDirectSpecialWatch(pid, 'direct-ended'); return; }
+          if (eb.specialSlotFused) { this._stopDirectSpecialWatch(pid, 'fused'); return; }
+          const st = printerManager.getPrinterState(pid) || {};
+          const gc = String(st.gcodeState || '').toUpperCase();
+          if (['IDLE', 'FINISH', 'FAILED'].includes(gc)) { this._stopDirectSpecialWatch(pid, 'not-running'); return; }
+          const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || st;
+          const special = require('./specialSlotsStore').get(fleet.name || st.name);
+          if (!special.length) return; // 当前无特种槽隔离清单
+          const dbg = printerManager.getPrinterDebug(pid);
+          const rawPrint = (dbg && dbg.rawState && dbg.rawState.raw && dbg.rawState.raw.print) || null;
+          if (!rawPrint) return;
+          const res = directSpecialSlotHit(rawPrint, fleet, special);
+          if (res.hit) this._fuseDirectSpecial(pid, st, eb.file || file, res);
+        } catch (err) { console.warn('[分发] 机端直打特种槽监听异常:', err.message); }
+      };
+      const timer = setInterval(tick, pollMs);
+      if (timer.unref) timer.unref();
+      this._directSpecialWatches.set(pid, { timer, startedAt, windowMs, file });
+      tick(); // 开打瞬间先查一次（报文已有 mapping 就不等下一拍）
+    } catch (err) { console.warn('[分发] 启动机端直打特种槽监听失败:', err.message); }
+  }
+
+  _stopDirectSpecialWatch(pid, reason) {
+    try {
+      if (!this._directSpecialWatches) return;
+      const key = Number(pid);
+      const w = this._directSpecialWatches.get(key);
+      if (!w) return;
+      if (w.timer) { try { clearInterval(w.timer); } catch { /* 已清 */ } }
+      this._directSpecialWatches.delete(key);
+      if (reason && reason !== 'watch-window-ended') console.log(`[分发] 机端直打特种槽监听结束：printer=${key}（${reason}）`);
+    } catch { /* 清理失败不阻塞 */ }
+  }
+
+  /** 命中特种槽误用 → 熔断停机（不占机；残板/异常由既有 external 收尾链挂闸） */
+  _fuseDirectSpecial(pid, printer, file, res) {
+    try {
+      const key = Number(pid);
+      const eb = this.externalBusy.get(key) || {};
+      eb.specialSlotFused = true;
+      eb.specialSlotHits = (res && res.matched) || [];
+      this.externalBusy.set(key, eb);
+      this._stopDirectSpecialWatch(key, 'fused');
+      const pname = (printer && printer.name) || `printer=${key}`;
+      const hits = ((res && res.matched) || []).join('、') || ((res && res.slotNames) || []).join('、');
+      console.warn(`[分发] ⛔ 机端直打误用特种槽熔断：${pname}「${file || '未知文件'}」用到特种隔离槽 ${hits}——已下发停止（特种槽仅限预约指定通道）`);
+      try { this._logExternalJob(pname, file, `fuse:special-slot:${hits}`, Date.now()); } catch { /* 留档失败不阻塞 */ }
+      try { plaza.append({ event: '特种槽误用熔断', title: `⛔ ${pname} 机端直打「${file || '未知文件'}」误用特种槽 ${hits}——已自动停机熔断（特种槽只能走预约指定通道）` }); } catch { /* 播报失败不阻塞 */ }
+      try { notifyReviewersDm(`⛔ 机端直打熔断：${pname} 机端直打「${file || '未知文件'}」前 3 分钟监听发现用了特种隔离槽（${hits}）——系统已下发停机，请到现场确认机器状态与耗材。`); } catch { /* DM 失败不阻塞 */ }
+      const tryStop = (retries) => {
+        printerManager.stopPrintOnPrinter(key).catch((err) => {
+          console.error(`[分发] 机端直打特种槽熔断停机失败（${pname}）: ${err.message}${retries > 0 ? '——3s 后重试' : ''}`);
+          if (retries > 0) setTimeout(() => tryStop(retries - 1), 3000);
+        });
+      };
+      tryStop(1);
+    } catch (err) { console.warn('[分发] 机端直打特种槽熔断异常:', err.message); }
   }
 
   start() {
@@ -828,6 +913,8 @@ class Dispatcher {
             console.log(`[分发] 🔎 外部占用登记：${printer.name} 机端直打「${file}」（非系统派单）——队列单将自动排队`);
             plaza.append({ event: '机端直打', title: `${printer.name} 开始机端直打「${file}」（非系统派单）——系统纳入监控，队列单将自动排队` });
           }
+          // v233：机端直打开打 → 前 3 分钟监听特种槽误用（AMS 机；校准件已排除在外）
+          if (!isCalibrationPrint(file)) this._startDirectSpecialWatch(printer);
         }
       } else if (event === 'idle') {
         // 打印中断电/断联恢复场景（2026-09-27）：PRINTING→IDLE 直接回空闲，

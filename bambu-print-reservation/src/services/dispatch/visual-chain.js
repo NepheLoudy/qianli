@@ -883,6 +883,7 @@ function installVisualChain(proto, helpers = {}) {
       console.log(`[视觉] ${printerName} 定高拍摄（v217b）：无条件抬满 ${planPre.desc}——基准/验收同高可比`);
       let liftedMm = 0;
       let best = null;
+      const candidates = []; // v233：定高多帧择优候选
       for (let i = 0; i < planPre.steps; i++) {
         try {
           await printerManager.moveAxisOnPrinter(printerId, 'Z', planPre.movePerStep);
@@ -893,7 +894,28 @@ function installVisualChain(proto, helpers = {}) {
           break;
         }
         const snapN = await this._snapWithLight(printerId, printerName, i === planPre.steps - 1 ? tag : `${tag}-lifted${liftedMm}`);
-        if (snapN.ok) best = snapN;
+        if (snapN.ok) { best = snapN; candidates.push(snapN); }
+      }
+      // v233（2026-12-29 曼波「两个机子又卡视觉识别，为什么还没做好」——H2D 直接打印/不
+      // 同高度件打完后静止 Z 不同 → 定高 −120 落点相对 12-26 基准整体漂移，差分 36%+细网格
+      // 在空板上误报有件否决死循环）：不再盲取最后一帧——3 步各拍一帧，用**基准差分最小**
+      // 的帧当判定帧（让「相对基准」选 Z，等于把拍摄高度闭环拉回基准构图；基线缺失/差分
+      // 异常回退原最后帧口径，零改动）。板上有件时各帧与基准差都大，最小差帧仍选最对齐构
+      // 图，判定侧照常拦有件。
+      if (candidates.length && ve.hasBaseline(printerName)) {
+        let minCost = Infinity;
+        let picked = null;
+        for (const c of candidates) {
+          try {
+            const cmp = await ve.compareWithBaseline(printerName, c.path);
+            const d = Number(cmp.diffPct);
+            if (Number.isFinite(d) && d < minCost) { minCost = d; picked = c; }
+          } catch { /* 单帧差分失败忽略 */ }
+        }
+        if (picked && candidates.length > 1) {
+          best = picked;
+          console.log(`[视觉] ${printerName} 定高多帧择优：${candidates.length} 帧中取基准差分最小帧（diff=${minCost}%）→ ${String(picked.path || '').split(/[\\\\/]/).pop()}`);
+        }
       }
       if (liftedMm !== 0) {
         await this._returnLiftZ(printerId, printerName, liftedMm, planPre, printerPre);

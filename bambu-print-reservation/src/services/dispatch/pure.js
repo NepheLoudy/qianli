@@ -917,12 +917,54 @@ function isCalibrationPrint(file) {
   return /^auto_cali_for_user_param/i.test(String(file || '').trim());
 }
 
+/**
+ * v233 机端直打特种槽误用监听（曼波令「对有 ams 的机器遇到机器端直接发的打印任务，在打印
+ * 前 3 分钟要监听一下是否误用了特种槽耗材，遇到就熔断」）：
+ * 机端原始报文 `print.mapping`（部分固件 `ams_mapping`）列出本任务用料槽位 id（0..3=AMS 槽，
+ * 254/255=外挂虚拟位；实测 H2D/X1C 直接打印映射 [0]/[2] 与所用 AMS 槽一致）→ 映射成机队
+ * 槽位名（AMS 0 / 外挂料盘·左…）后与特种槽隔离清单比对。纯函数便于单测。
+ * @param {object} rawPrint 机端原始 print 域
+ * @param {object} fleetPrinter 机队状态（含 ams 槽位清单）
+ * @param {string[]} specialSlots 该机特种槽隔离清单（槽位名）
+ * @returns {{hit:boolean, ids:number[], slotNames:string[], matched:string[]}}
+ */
+function directSpecialSlotHit(rawPrint, fleetPrinter, specialSlots) {
+  const special = Array.isArray(specialSlots) ? specialSlots.map((s) => String(s)) : [];
+  if (!special.length) return { hit: false, ids: [], slotNames: [], matched: [] };
+  const p = (rawPrint && typeof rawPrint === 'object') ? rawPrint : {};
+  const arr = Array.isArray(p.mapping) ? p.mapping
+    : Array.isArray(p.ams_mapping) ? p.ams_mapping
+    : Array.isArray(p.ams_mapping2) ? p.ams_mapping2 : [];
+  const trays = (fleetPrinter && Array.isArray(fleetPrinter.ams)) ? fleetPrinter.ams : [];
+  const ids = [];
+  const slotNames = [];
+  for (const raw of arr) {
+    let id = null;
+    if (raw && typeof raw === 'object') {
+      const n = Number(raw.trayId ?? raw.tray_id ?? raw.id ?? raw.slot);
+      id = Number.isFinite(n) ? n : null;
+    } else {
+      const n = Number(raw);
+      id = Number.isFinite(n) ? n : null;
+    }
+    if (id === null) continue;
+    ids.push(id);
+    const t = trays.find((x) => x && !x.external && Number(x.trayId) === id)
+      || trays.find((x) => x && x.external && Number(x.amsId) === id);
+    const name = t && t.slot ? String(t.slot) : (id >= 0 && id < 100 ? `AMS ${id}` : null);
+    if (name && !slotNames.includes(name)) slotNames.push(name);
+  }
+  const matched = slotNames.filter((n) => special.includes(n));
+  return { hit: matched.length > 0, ids, slotNames, matched };
+}
+
 module.exports = {
   parseHmsTs,
   freshHmsCount,
   isHumanCancelFailReason,
   isMachineCancelRawStatus,
   isCalibrationPrint,
+  directSpecialSlotHit,
   HUMAN_STOP_TTL_MS,
   brandForFile,
   brandForFileWithMeta,
