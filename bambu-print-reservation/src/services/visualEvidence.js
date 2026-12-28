@@ -618,6 +618,40 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
         if (lowBed === true && intrinsic.empty === true) {
           return { ...intrinsic, empty: null, cautious: true, lowBed, note: `本征判定：板面干净但板位过低（ROI 占比过小）——升板复审后再判，本帧不直摘（${intrinsic.note}${agedTip}）` };
         }
+        // v230 P0（12-29 X1C 压件事故：R001 长件打完床降到相机视野下方 → 本征核心区扫到
+        // 空舱壁 E15=0「板面干净」+ locatePlateRegion 把大面积白色舱壁误当热床（roiFrac 0.44，
+        // lowBed=false）→ cautious 二连放行 → R003 压着板上的件开打）：
+        // **本征判空必须与基准差分互证**——本征说空而差分明确「有件/板面异常/否决」时，
+        // 不采信本征判空（本征不依赖基准≠构图不可比时也能信；板面不在画面时本征看到的
+        // 只是空背景）。差分冲突/否决 → veto='diff-conflict' 闸保持；差分灰区 → 转灰区。
+        // 只对本征「判空」方向互证（判有件保持原样 fail-closed）。
+        if (intrinsic.empty === true && hasBaseline(printerName)) {
+          let diffV = null;
+          try { diffV = await analyzeBedPlateV2(printerName, jpegPath, { ...(opts || {}), skipIntrinsic: true }); } catch { diffV = null; }
+          if (diffV && diffV.veto) {
+            return {
+              ...intrinsic, ...diffV, lowBed: false, cautious: false,
+              veto: diffV.veto,
+              note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——不采信本征判空，闸保持待人工/重验`,
+            };
+          }
+          // 差分「占用」结论是否强到足以推翻本征判空：必须是**正结构信号 + 构图大变**
+          // （v230 回放定标：X1C 床降出画面帧 边缘+2.08/亮+17.7/像素36% 命中；
+          //  A5P 旧基准色域+14.9/边缘-1.98 的光照软化型伪占用 不命中——避免误伤老基准机器）
+          if (diffV && diffV.empty === false) {
+            const f = diffV.features || {};
+            const structural = Number(f.dEdge) >= 1.5 || Number(f.dBright) >= 8
+              || Number(f.dDark) >= 8 || Math.abs(Number(f.dChroma) || 0) >= 25;
+            const compMismatch = f.pixelDiff == null || Number(f.pixelDiff) > 15;
+            if (structural && compMismatch) {
+              return {
+                ...intrinsic, ...diffV, lowBed: false, cautious: false,
+                veto: diffV.veto || 'diff-conflict',
+                note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——不采信本征判空，闸保持待人工/重验`,
+              };
+            }
+          }
+        }
         return { ...intrinsic, ...(lowBed != null ? { lowBed } : {}), note: intrinsic.note + agedTip };
       }
     } catch { /* 本征链异常不阻塞——落回既有链 */ }

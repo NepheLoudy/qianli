@@ -737,7 +737,9 @@ function installAcceptance(proto, helpers = {}) {
         st.lastAcceptFor = null;
         st.acceptRetryBlockUntil = Date.now() + Number(process.env.VISUAL_VETO_RETRY_MS || 5 * 60 * 1000);
         st.vetoCount = (st.vetoCount || 0) + 1;
-        const vetoWhy = verdict.veto === 'fine-object' ? '细网格检出疑似物体' : '板位与档案不一致、构图不可比';
+        const vetoWhy = verdict.veto === 'fine-object' ? '细网格检出疑似物体'
+          : verdict.veto === 'diff-conflict' ? '本征判空与基准差分冲突（疑似构图/板面不在画面）'
+          : '板位与档案不一致、构图不可比';
         console.warn(`[视觉验收] ${printerName} 判空被否决（${verdict.veto}，第 ${st.vetoCount} 轮）——闸保持，不参与连判：${String(verdict.note || '').slice(0, 160)}`);
         try {
           if (reservationStore.get(recordId)) {
