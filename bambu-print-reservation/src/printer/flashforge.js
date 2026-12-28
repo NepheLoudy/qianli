@@ -83,6 +83,17 @@ function normalizeDeclaredType(value) {
   return DECLARED_TYPE_SENTINELS.has(s.toLowerCase()) ? '' : s;
 }
 
+// v227（2026-12-28 曼波「相机模块我觉得是你代码问题，从手册里看下」→ 核对 Creator 5 手册）：
+// 社区协议手册（Parallel-7/flashforge-api-docs → Creator-5-Series wiki + endpoints_creator5）明确写：
+// **streamCtrl_cmd 在整个 Creator 5 系列是 no-op —— 8080 的 MJPEG 流常开、API 无法开关**
+// （cameraStreamUrl 恒在；实测 close 回 Success 后 22s 8080 仍在出帧）。本仓 v194 的 MJPEG 代理
+// 是按 5M 系（A5P 需显式 streamCtrl open）经验写的：每个会话冷启发 open、teardown 发 close——
+// 对 C5 系列这些指令不该发（手册说 no-op；若新固件 1.9.9 上 close 被兑现反而就是把流关死）。
+// 5M 系（A5P）保留 open/close 语义；Creator 5 系列直连 8080 取流、不发 streamCtrl。
+function isCreator5Model(model) {
+  return /^creator\s*5/i.test(String(model || ''));
+}
+
 // Creator 5 料站调色板（2026-10-17 官方协议档案实锤，Creator 5 Filament Palette）：
 // msConfig_cmd 的 mt 必须逐字命中 21 料名、rgb 必须带 # 且精确匹配 24 色（大小写敏感，
 // 不匹配会静默存成 #FFFFFF）——写入前本地校验，避免静默白化。AD5M（A5P）无料站概念。
@@ -853,3 +864,4 @@ module.exports.GCODE_STATE_MAP = GCODE_STATE_TEXT;
 module.exports.FILAMENT_MATERIALS = FILAMENT_MATERIALS;
 module.exports.FILAMENT_COLORS = FILAMENT_COLORS;
 module.exports.normalizeMatlChoice = normalizeMatlChoice;
+module.exports.isCreator5Model = isCreator5Model;

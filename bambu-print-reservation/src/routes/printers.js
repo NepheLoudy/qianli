@@ -864,12 +864,16 @@ function subscribeMjpeg(p, res) {
   let hub = mjpegHubs.get(p.id);
   if (!hub) {
     const client = printerManager.getClient(p.id);
+    // v227（手册核对，曼波 12-28「相机模块我觉得是你代码问题，从手册里看下」）：Creator 5 系列
+    // 手册明确 streamCtrl_cmd 全系 no-op、8080 MJPEG 流常开 API 关不掉——该系列不发开/关流
+    // 指令，直连 8080 取流；5M 系（A5P 需显式 open）保留原语义。
+    const skipStreamCtrl = FlashforgeClient.isCreator5Model(p.model);
     hub = createMjpegHub({
       pid: p.id,
       name: p.name,
       connect: (h) => httpUpstreamConnect(p.cameraUrl, MJPEG_IDLE_TIMEOUT_MS, h),
-      startStream: client && typeof client.startCameraStream === 'function' ? () => client.startCameraStream() : null,
-      stopStream: client && typeof client.stopCameraStream === 'function' ? () => client.stopCameraStream() : null,
+      startStream: !skipStreamCtrl && client && typeof client.startCameraStream === 'function' ? () => client.startCameraStream() : null,
+      stopStream: !skipStreamCtrl && client && typeof client.stopCameraStream === 'function' ? () => client.stopCameraStream() : null,
     });
     mjpegHubs.set(p.id, hub);
     hub.open().catch(() => { /* open 内部已自捕获——兜底防未处理拒绝 */ });

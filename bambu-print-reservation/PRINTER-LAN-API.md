@@ -216,7 +216,7 @@
   - 8899 不开；`/product` 只有温控/风扇/灯能力位；
   - **自愈**：~3h 后无人操作自行回 ready（IDLE），恢复后上传正常。**不需要人工点屏幕**（曼波口径实锤；区别于 A5P：A5P 的完成弹窗真挡路且只能人点「确认」，勿点「再次打印」）。
   - **运维口径**：遇到 C5P「轮询正常 + 上传 busy/RST + status=completed」——直接等自愈（本仓恢复链 `sweepGivenUpDialogRecovery` 等 FINISH→IDLE 自动续单），**不要远程折腾命令**（本清单已穷尽，全是假 ACK）；服务停机对照 / A5P 对照可用来排除我方因素。
-- **相机流**：与 5M 系同构——需 `streamCtrl_cmd open` 开流（12-22 实证 C5P 同样会犯「8080 TCP 通但 HTTP 零响应=流没开」，open 秒愈）；8080 单客户端限制与 A5P 相同。
+- **相机流**：**手册（Parallel-7/flashforge-api-docs → Creator-5-Series wiki + endpoints_creator5_1.9.2）明确：`streamCtrl_cmd` 在整个 Creator 5 系列是 no-op，8080 的 MJPEG 流常开、API 无法开关，`cameraStreamUrl` 恒在（1.9.2–1.9.8 固件核实；社区实测 close 回 Success 后 22s 8080 仍在出帧）**。旧口径「与 5M 系同构需 streamCtrl open」不成立（12-22 的「open 秒愈」按此重新审视）。v227 起本仓 MJPEG 代理对 Creator 5 系列**不发 `streamCtrl open/close`**，直连 8080 取流（5M 系 A5P 仍保留 open/close 语义）；8080 单客户端限制与 A5P 相同。⚠ 我们 C5P 固件是 1.9.9（手册只核到 1.9.8/2.0.0），若 1.9.9 上 streamCtrl 被兑现，此前 hub 每次会话 teardown 发的 `close` 就可能把流关死——这是 12-23 起 C5P 相机连续失联的重点嫌疑，v227 已停发。
 
 ### 2.3 拓竹 vs 闪铸：架构差异对照
 

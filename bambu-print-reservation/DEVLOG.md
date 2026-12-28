@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v226**（2026-12-28，相机通道健康度 + 取件闸回线自愈——C5P 相机 8080 半死反复发作：拍照失败升级为显式 cameraHealth dead 状态（状态页「📷 相机无响应 · 需现场断电重启」徽标）、验收失败分支 dead 退避 30min+单据轨迹/DM 说清断电重启、printerConnect 回线触发一次复验自愈）。此前 v225（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
+当前最新：**v227**（2026-12-28，Creator 5 系列相机流对齐手册——手册明确 streamCtrl_cmd 全系 no-op、8080 MJPEG 流常开 API 关不掉；v194 起 MJPEG 代理按 5M 系经验对 C5P 每会话发 open/close（teardown 发 close 若在 1.9.9 被兑现即把流关死）→ v227 对 Creator 5 系列停发 streamCtrl、直连 8080）。此前 v226（2026-12-28，相机通道健康度 + 取件闸回线自愈——C5P 相机 8080 半死反复发作：拍照失败升级为显式 cameraHealth dead 状态（状态页「📷 相机无响应 · 需现场断电重启」徽标）、验收失败分支 dead 退避 30min+单据轨迹/DM 说清断电重启、printerConnect 回线触发一次复验自愈）。此前 v225（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -3028,3 +3028,16 @@ v222 把「无装载（tray_now=255）」当成「未知、两路都放开」，
 **4A wifi-guard 防复发调味**（同步改 4A 路由器 `/usr/bin/wifi-guard.sh`，已备份 `.bak-v226`）：`MIN_INTERVAL` 600→240s——5min cron 下原锁 600s 让一次 bounce 后下一轮（+5min=300s）必被锁跳过，实际节奏 10~15min；改 240s 后每轮 cron 都能救（C5P 现场断电重启后「关联+DHCP 但 ARP INCOMPLETE」等了 ~10min 才被第二次 bounce 救回，改后 ≤5min）。
 
 **测试**：v226-camera-health-test 8 项（阈值/自愈翻转/多机隔离/连续语义/四组静态锚）。全量闸 106 文件 EXIT=0。
+
+## v227 Creator 5 系列相机流对齐手册（2026-12-28，曼波「我是彻底断电，相机模块我觉得是你代码问题，从手册里看下」）
+
+**手册核对（Parallel-7/flashforge-api-docs，GitLab 迁移版 wiki + `endpoints_creator5_1.9.2.yaml`）**：
+- Creator 5/5 Pro 的 **8080 MJPEG 流「常开」、API 无法开关**；`streamCtrl_cmd` **在整个 Creator 5 系列是 no-op**（回 `{code:0,"Success"}` 但流不断；社区实测 close 后 22s 8080 仍在出帧）；`cameraStreamUrl` 恒在。5M 系（A5P）才是「需 `streamCtrl_cmd open` 才出流」——**旧口径「C5P 与 5M 同构需 open」不成立**。
+- **代码问题**：v194 的 MJPEG 代理按 5M 系经验写——每个会话冷启发 `streamCtrl_cmd open`、teardown（保活到期/重连放弃）发 `streamCtrl_cmd close`。对 Creator 5 系列这些指令本不该发：手册说是 no-op，但 **C5P 固件是 1.9.9（手册只核到 1.9.8/2.0.0）——若 1.9.9 上 streamCtrl 被兑现，我们每次 teardown 的 close 就可能把相机流关死**（12-23 起相机连续失联的重点嫌疑）。
+
+**修**：
+- `flashforge.js`：新增导出 `isCreator5Model(model)`（`/^creator\s*5/i`）。
+- `routes/printers.js` `subscribeMjpeg`：`skipStreamCtrl = FlashforgeClient.isCreator5Model(p.model)`——Creator 5 系列 `startStream`/`stopStream` 均置 null（不发 streamCtrl，直连 8080 取流）；5M 系（A5P）保留 open/close 语义。
+- `PRINTER-LAN-API.md` C5P 相机流节按手册勘正。
+
+**测试**：v227-creator5-camera-no-streamctrl-test（isCreator5Model 机型判定边界 / 静态锚：路由按机型跳过 streamCtrl、5M 路保留 / 文档勘正锚）。全量闸 107 文件 EXIT=0。部署后需请曼波再断电重启 C5P 验证（流常开则 hub 直连即出帧；006 取件闸将被回线自动验收摘掉）。
