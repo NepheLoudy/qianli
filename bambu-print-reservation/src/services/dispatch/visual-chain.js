@@ -566,6 +566,44 @@ function installVisualChain(proto, helpers = {}) {
     }
   };
 
+  /**
+   * v229（2026-12-28 H2D 全量校准后定高构图漂移实案，曼波「板面是不是太高了，为什么系统
+   * 没有处理 z 轴」）：全量校准（auto_cali_for_user_param.gcode）结束后机器 Z 停在非标准
+   * 高度——定高拍摄是从当前静止位起的相对位移（G1 Z−40×N），起点一变整帧构图就漂
+   * （12-28 H2D 校准后板面 19 列/171 块 vs 基准 11 列/99 块 → 空板本征假阳性「有件」→
+   * 取件闸摘不掉/卡单）。Bambu 状态报文无 Z 坐标字段可读（没法闭环比对绝对高度），
+   * 唯一确定性归一化=G28 归零：校准结束（板面必为空——校准本身要求空板）且机静止、
+   * 无在册任务接手时自动 G28，让后续定高拍摄从归位起点走，与空板基准同构。
+   * 注意：只在「校准件收尾」这一个安全窗口归零——普通验收时板上有件/高件，绝不能 G28
+   * （探针归零可能撞件）；普通拍摄仍走既有定高协议。
+   */
+  proto._restoreZAfterCalibration = async function (printer) {
+    const pid = Number(printer && printer.id);
+    const name = (printer && printer.name) || `printer=${pid}`;
+    if (!Number.isFinite(pid)) return;
+    if (String((printer && printer.brand) || '') !== 'bambu') return;
+    const delayMs = Number(process.env.VISUAL_POST_CALI_HOME_DELAY_MS || 4000);
+    await new Promise((r) => setTimeout(r, delayMs));
+    try {
+      const st = printerManager.getPrinterState(pid) || {};
+      const gc = String(st.gcodeState || '').toUpperCase();
+      if (!['IDLE', 'FINISH', 'FAILED'].includes(gc)) {
+        console.log(`[视觉] ${name} 校准后自动归零跳过：当前态 ${gc || '?'} 非静止（可能有新任务接手）`);
+        return;
+      }
+      if (this.printing && this.printing.has(pid)) return;
+      if (this.externalBusy && this.externalBusy.has(pid)) return;
+      await printerManager.homeOnPrinter(pid);
+      if (typeof this._zResidualSet === 'function') this._zResidualSet(pid, 0); // 归零即清 Z 残留账
+      console.log(`[视觉] ${name} 系统校准完成——已自动归零（G28）复位 Z 起点，定高拍摄构图与空板基准同构`);
+      try {
+        plaza.append({ event: '校准归零', title: `🔧 ${name} 全量校准完成——已自动归零复位 Z（G28），视觉定高拍摄恢复与基准同高` });
+      } catch { /* plaza 失败不阻塞 */ }
+    } catch (err) {
+      console.warn(`[视觉] ${name} 校准后自动归零失败（不阻塞；下次定高拍摄前可人工归零）：${err.message}`);
+    }
+  };
+
   proto._guardBaselineCapture = async function (printerName, snapPath, preVerdict = null, opts = {}) {
     const forced = Boolean(opts && opts.forced);
     const firstBaseline = Boolean(opts && opts.firstBaseline);

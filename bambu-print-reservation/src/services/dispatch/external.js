@@ -14,6 +14,7 @@ const path = require('path');
 const printerManager = require('../../printer/manager');
 const plaza = require('../plaza');
 const reservationStore = require('../reservationStore');
+const { isCalibrationPrint } = require('./pure'); // v228：系统校准件（auto_cali…）不计机端直打
 
 function installExternal(proto, helpers = {}) {
   const { notifyReviewersDm, notifyUserDm } = helpers;
@@ -51,6 +52,13 @@ function installExternal(proto, helpers = {}) {
 
   proto._settleExternal = function (printer, external, how) {
     this.externalBusy.delete(printer.id);
+    // v228（曼波 12-28「系统把所有件都认成了机端直打的…区分和识别对应都有问题」）：
+    // 系统校准件（全量校准触发的 auto_cali_for_user_param.gcode）收尾——不按机端直打：
+    // 不挂 external 取件闸、不写直打历史、不播报，原取件闸保持不动。
+    if (external && isCalibrationPrint(external.file)) {
+      console.log(`[分发] 🔧 系统校准打印收尾（${external.file}）：${printer.name}——不计机端直打、不挂取件闸`);
+      return;
+    }
     // v144 直打记录链（曼波令「再次打印直接跳过系统，没有记录」）：holdId 带文件短名
     // （页面/日志可读）+ 收尾落 JSONL（plaza 在 PLAZA_ENABLED!=1 时静默，直打历史此前
     // 完全无持久化痕迹——v131 前的直打更是零感知）
@@ -123,6 +131,8 @@ function installExternal(proto, helpers = {}) {
   proto._healExternalBusy = function (st, pid, status, now) {
     const busy = this.externalBusy.get(pid);
     if (!busy || (busy.event !== 'start' && busy.event !== 'reconciled')) return false;
+    // v228：系统校准件登记（legacy）直接清掉，不按直打收尾挂闸
+    if (isCalibrationPrint(busy.file)) { this.externalBusy.delete(pid); return true; }
     if (!['空闲', '已完成'].includes(status) || st.stateStale) return false;
     if (now - busy.at <= 60 * 1000) return false;
     this._settleExternal({ id: pid, name: st.name, brand: st.brand }, busy, '中断收尾（finish/idle 双事件丢失，对账自愈）');
@@ -134,6 +144,16 @@ function installExternal(proto, helpers = {}) {
     for (const st of printerManager.getApiStates()) {
       const pid = Number(st.id);
       const status = String(st.status || '');
+      // v228：系统校准件（auto_cali_for_user_param）不计机端直打——清理 legacy 残留：
+      // ①external-auto_cali 取件闸（校准件无取件义务；旧版按机端直打给挂了）自动摘掉
+      // ②externalBusy 里登记成校准文件的条目清掉
+      const caliHold = this.receiptHold.get(pid);
+      if (caliHold && /^external-auto_cali/i.test(String(caliHold))) {
+        const outC = this.releaseHold(pid);
+        console.log(`[分发] 🔧 系统校准件残留闸清理：${st.name}（${outC.recordId}）——校准件不是机端直打，不挂取件闸`);
+      }
+      const caliBusy = this.externalBusy.get(pid);
+      if (caliBusy && isCalibrationPrint(caliBusy.file)) this.externalBusy.delete(pid);
       // v178 P1（审查工位A P1-5）：非自动机型（闪铸全系=人工机型）原整段跳过——
       // external 闸滞留升级（v173）与直打登记自愈全不覆盖，闪铸直打件（A5P「再次打印」
       // 实案高频源）挂闸后静默等收尾。非自动机保留「触达/自愈」性质语义（升级叫人+
@@ -164,6 +184,7 @@ function installExternal(proto, helpers = {}) {
       }
       if (this.printing.has(pid) || this.receiptHold.has(pid)) continue;
       if (status === '打印中') {
+        if (isCalibrationPrint(st.subtaskName)) continue; // v228：系统校准打印对账不登记机端直打
         if (!this.externalBusy.has(pid)) {
           const file = String(st.subtaskName || '').trim() || '未知文件';
           this.externalBusy.set(pid, { at: now, file, event: 'reconciled' });

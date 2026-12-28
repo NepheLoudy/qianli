@@ -22,6 +22,7 @@ const {
   freshHmsCount,
   isHumanCancelFailReason,
   isMachineCancelRawStatus,
+  isCalibrationPrint,
   HUMAN_STOP_TTL_MS,
   brandForFile,
   brandForFileWithMeta,
@@ -506,6 +507,11 @@ class Dispatcher {
         } else if (external) {
           // v131：机端直打完成——板上件没走系统流程，置取件闸防队列单直打撞板
           this._settleExternal(printer, external, '完成');
+        } else if (isCalibrationPrint(printer.subtaskName)) {
+          // v229：系统校准打印结束——自动 G28 归零复位 Z 起点（校准会把 Z 停在非标准高度 →
+          // 定高拍摄构图漂偏 → 空板假阳性卡闸）；校准要求空板，此窗口归零无撞件风险
+          this._restoreZAfterCalibration(printer).catch((err) =>
+            console.warn('[视觉] 校准后自动归零异常:', err.message));
         }
       } else if (event === 'paused') {
         // v125 机端自动暂停群播（曼波令实案 R20261120-001：HMS 警告触发 PAUSE，通知链
@@ -785,7 +791,12 @@ class Dispatcher {
           console.log(`[分发] 任务 ${task.applicationNo || task.recordId} 预估时长 ${task.expectedMinutes} 分钟（巡检阈值随之动态化）`);
         } else if (!task && !external) {
           const file = String(printer.subtaskName || rawStatus || '').trim() || '未知文件';
-          if (this.receiptHold.has(printer.id)) {
+          // v228（曼波 12-28「系统把所有件都认成了机端直打的…区分和识别对应都有问题」）：
+          // Bambu 全量校准触发固件自打 auto_cali_for_user_param.gcode——是系统校准行为，
+          // 不是机端直打：不登记 externalBusy、不写直打历史、不挂取件闸（原闸保持不动）。
+          if (isCalibrationPrint(file)) {
+            console.log(`[分发] 🔧 系统校准打印（${file}）：${printer.name}——不计机端直打、不挂取件闸`);
+          } else if (this.receiptHold.has(printer.id)) {
             // v131b（核查 #5，曼波裁决「先警示」）：持闸机上又起机端直打——板上原有件
             // 未取，直打撞板风险高。不拦（拦不住机端行为），plaza 高声警示。
             // v160 F6（全量审查 C 线 R2 P1 实锤：持闸机直打此前不登记——finish/failed/idle

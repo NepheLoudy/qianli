@@ -907,11 +907,22 @@ function locateLocalCopy({ fileName, fileSize, uploadDir }) {
   };
 }
 
+// v228（2026-12-28 曼波「我发现系统把所有件都认成了机端直打的…这个区分和识别对应都有问题」）：
+// Bambu 全量校准（我们的 /calibrate full 指令触发固件自动校准）会由固件自行打印校准件
+// `auto_cali_for_user_param.gcode` —— 它没走预约单、但**不是机端直打**（是系统/固件校准行为）。
+// 此前它被当机端直打：登记 externalBusy、写 external-jobs 历史、完成置 external- 取件闸，
+// 闸挂上后下一单提交/审批的状态机提示「上一单是机端直打件」/卡片显示「机端直打件」——
+// 区分与对应全错。凡此文件名一律按**系统校准件**处理：不登记直打、不挂闸、不算上一单。
+function isCalibrationPrint(file) {
+  return /^auto_cali_for_user_param/i.test(String(file || '').trim());
+}
+
 module.exports = {
   parseHmsTs,
   freshHmsCount,
   isHumanCancelFailReason,
   isMachineCancelRawStatus,
+  isCalibrationPrint,
   HUMAN_STOP_TTL_MS,
   brandForFile,
   brandForFileWithMeta,

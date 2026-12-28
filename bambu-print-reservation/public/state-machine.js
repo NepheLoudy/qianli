@@ -242,10 +242,18 @@
           '该机若未配置空板基准，自动验收不可用——需「确认取件」放行或管理员采集基准', posLine,
         ], base);
       }
-      case 'heldExternal':
+      case 'heldExternal': {
+        const ridE = String(p.receiptHold.recordId);
+        // v228：系统校准件（auto_cali…）不是机端直打——legacy 残留闸文案单独说清
+        if (/^external-auto_cali/i.test(ridE)) {
+          return out('queue', 'wait', `${name} 上一单是系统校准打印件（全量校准），残留取件闸挂着——本单排队`, [
+            '校准件不是机端直打；本单下发时触发视觉验收：板面干净即自动放行；有件需先取走', posLine,
+          ], base);
+        }
         return out('queue', 'wait', `${name} 上一单是机端直打件，残留取件闸挂着——本单排队`, [
           '本单下发时触发视觉验收：板面干净即自动放行；有件需先取走', posLine,
         ], base);
+      }
       case 'heldManual':
         return out('warn', 'wait', `${name} 被管理员人工置闸——本单会一直等到清闸`, [
           '人工闸=管理员明确压闸（运维意图），不经视觉自动放行：需管理员在审批台清闸后本单才开打', posLine,

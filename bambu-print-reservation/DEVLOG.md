@@ -2,7 +2,7 @@
 
 版本隔离单位：一次 `npm run push`（= 一次部署）。本项目 push.js 为纯 SFTP 直传、无 git 步骤，**版本锚点取顶层 monorepo 中触碰本路径的归档提交**——两次归档之间的个别部署可能无版本记录。v1~v14 于 2026-09-04 回溯编号，此后每次 push 在文末追加新版本（规则见顶层 [AGENTS.md](../AGENTS.md)）。
 
-当前最新：**v227**（2026-12-28，Creator 5 系列相机流对齐手册——手册明确 streamCtrl_cmd 全系 no-op、8080 MJPEG 流常开 API 关不掉；v194 起 MJPEG 代理按 5M 系经验对 C5P 每会话发 open/close（teardown 发 close 若在 1.9.9 被兑现即把流关死）→ v227 对 Creator 5 系列停发 streamCtrl、直连 8080）。此前 v226（2026-12-28，相机通道健康度 + 取件闸回线自愈——C5P 相机 8080 半死反复发作：拍照失败升级为显式 cameraHealth dead 状态（状态页「📷 相机无响应 · 需现场断电重启」徽标）、验收失败分支 dead 退避 30min+单据轨迹/DM 说清断电重启、printerConnect 回线触发一次复验自愈）。此前 v225（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
+当前最新：**v229**（2026-12-28，全量校准后自动 G28 归零 + 同批 v228 系统校准件不计机端直打——H2D 全量校准把 Z 停在非标准高度，定高拍摄相对位移（G1 Z−40×3）起点漂移 → 构图漂偏（板面 19 列/171 块 vs 基准 11 列/99 块）→ 空板本征假阳性「有件」卡取件闸；v229 校准件收尾（空板安全窗口）自动 G28 复位 Z 起点 + 清 Z 残留账；v228 系统校准打印 `auto_cali_for_user_param.gcode` 不再按机端直打处理（start 不登记/不播报、settle 直接收尾不挂闸、heal/sweep 清 legacy 校准登记与 `external-auto_cali` 残留闸、state-machine 对残留校准闸单独文案））。此前 v227此前 v227（2026-12-28，Creator 5 系列相机流对齐手册——手册明确 streamCtrl_cmd 全系 no-op、8080 MJPEG 流常开 API 关不掉；v194 起 MJPEG 代理按 5M 系经验对 C5P 每会话发 open/close（teardown 发 close 若在 1.9.9 被兑现即把流关死）→ v227 对 Creator 5 系列停发 streamCtrl、直连 8080）。此前 v226（2026-12-28，相机通道健康度 + 取件闸回线自愈——C5P 相机 8080 半死反复发作：拍照失败升级为显式 cameraHealth dead 状态（状态页「📷 相机无响应 · 需现场断电重启」徽标）、验收失败分支 dead 退避 30min+单据轨迹/DM 说清断电重启、printerConnect 回线触发一次复验自愈）。此前 v225（2026-12-27，全量校准前置判据修复——v196 预检读不存在的 `st.raw.ams.trays` 致 AMS 满料也 409「AMS 槽位为空」死锁，改读归一化 `st.ams` 判 `amsHasFilament`）。此前 v224（2026-12-27，录像功能全面停止（素材保留不删）+ 权限管理界面重写（单弹窗就地重绘+令牌别名+用户名名册））。此前 v223（2026-12-27，H2D 喷头-料路对应修正——外挂位命名跟机载归属走、vir_slot 残留登记位 255（幽灵「右外挂」）不进清单/池、按切片声明喷头定料路右喷嘴件只走 AMS）。此前 v222c（2026-12-27，单喷嘴机料路二态二选一——外挂料在挤出机=外挂态只看外挂，其余（含无装载）=AMS 态只看 AMS；判据=机器自己报的 tray_now，外挂登记条目不算；修外挂槽「登记 id 当槽号」把无装载读成外挂在用；X1C v182 起非 CF 单系统性误拒结案；v222b 断料登记与播报按本单料路判方向）。此前 v221（2026-12-26，视觉 Z 一致性闭环——判定帧高度游移三根因：lowBed 逐机阈值失效 / 归位残留不记账 / 基准与定高拍摄不同 Z；否决防线修复：细网格/板位闸否决带 veto 不再被灰区连判与像素 fallback 架空；另修录像索引死链、开打清外挂登记收窄、维护模式落档）。此前 v220（账号权限架构隔离）、v216~v218b（视觉四版）、v211~v215（审查修复批）。更早 v193（前端渲染三处——演示站实看抓到的生产 bug：CSS 令牌名漏进标题文案「每var(--t-micro) 刷新」、单喷头机渲染「喷头NaN」、工况失败文案把 HTTP 状态当失败原因）。v192（录像通道盲区：v188 呼吸间隔只覆盖 RTSP，闪铸 MJPEG 全程无间隔 → 12-19 晚 C5P 脱网，**4A 铁证 ARP INCOMPLETE + hostapd 已 deauth = 唯一需现场重启的机**；同批 A5P 因挂取件闸被 v190 让位反而恢复；另修 v191 自查回归：熔断读 `printer.halfDead` 分发链恒 undefined → 真半死机永不熔断）、v191（闪铸双 P0：料型哨兵值 `"None"` 归一 + 上传 RST 不再误判「机器半死·建议断电重启」）、v190（持闸期录像让位）、v189（闪铸料型感知补链）、v188（H2D 断网根因=v181 常驻录像压垮 FN-LINK）。
 
 ## 阶段五 · 审批事件字段对齐与分发健壮化（2026-09-05）
 
@@ -3041,3 +3041,30 @@ v222 把「无装载（tray_now=255）」当成「未知、两路都放开」，
 - `PRINTER-LAN-API.md` C5P 相机流节按手册勘正。
 
 **测试**：v227-creator5-camera-no-streamctrl-test（isCreator5Model 机型判定边界 / 静态锚：路由按机型跳过 streamCtrl、5M 路保留 / 文档勘正锚）。全量闸 107 文件 EXIT=0。部署后需请曼波再断电重启 C5P 验证（流常开则 hub 直连即出帧；006 取件闸将被回线自动验收摘掉）。
+
+## v228 系统校准件不再误判机端直打（2026-12-28，曼波「我指的是之前每打一单就给我提示上一单是机端直打件，现在这个区分和识别对应都有问题」）
+
+**病根**：全量校准按钮会触发打印机打 `auto_cali_for_user_param.gcode`（校准件）——旧逻辑只按「机上在打且系统无在册单」判机端直打：
+- ①`jobEvent start`：登记 `externalBusy` + 播报/留痕「机端直打」；
+- ②`jobEvent finish`：走 `_settleExternal` 挂 `external-auto_cali_for_user_param-…` 取件闸（覆盖该机原有单据闸，如 H2D R005）、写直打历史、播「机端直打收尾请取件」；
+- ③之后每单排队 state-machine 读 `external-` 闸即提示「上一单是机端直打件，残留取件闸挂着」——而那是系统自己按的校准按钮打的校准件，不是人机端直打。
+
+**修**：
+- `dispatch/pure.js`：新增导出 `isCalibrationPrint(file)`——`/^auto_cali_for_user_param/i`（去空白、大小写不敏感、兼容 `.gcode/.3mf` 后缀）。
+- `dispatcher.js` `jobEvent start`：`isCalibrationPrint(file)` → 只记日志「系统校准打印——不计机端直打、不挂取件闸」，不登记 `externalBusy`、不播报；其它文件保持原持闸/直打分支。
+- `dispatch/external.js`：引入 `isCalibrationPrint`；
+  - `_settleExternal`：校准件收尾直接清 `externalBusy` 返回——不挂闸、不写 `_logExternalJob`、不播报、不拍残板基准照，原单据闸保持；
+  - `_healExternalBusy`：legacy 校准登记直接清（不按中断收尾挂闸）；
+  - `_sweepExternal`：每轮清 legacy —— ①`external-auto_cali…` 残留取件闸自动 `releaseHold` 摘掉（校准件无取件义务）；②`externalBusy` 里校准文件登记清掉；③`打印中` 对账补登记跳过校准件。
+- `public/state-machine.js` `heldExternal`：`external-auto_cali` 残留闸单独文案「上一单是系统校准打印件（全量校准）」，普通 `external-` 仍称机端直打。
+- `DEVLOG.md` 本条目。
+
+**测试**：v228-calibration-print-not-external-test 7 项（isCalibrationPrint 边界 / `_settleExternal` 校准件不挂闸不记历史 / 普通直打路径不变 / `_healExternalBusy` 校准登记清理 / 静态锚：start 特判、sweep legacy 清理+跳过补登记、state-machine 专属文案）。
+
+## v229 全量校准结束后自动 G28 归零（2026-12-28，曼波「我发现板面是不是太高了，为什么系统没有处理 z 轴」/「视觉模块坏的」，与 v228 同批部署）
+
+**现象**：12-28 凌晨 H2D 全量校准（`auto_cali_for_user_param.gcode`）后，定高拍摄帧构图漂偏：板面 19 列/171 块 vs 基准 11 列/99 块；pixelDiff 43~45%；空板本征判定命中「亮块/暗行」→ 假阳性「板面有件」→ 取件闸摘不掉、确认取件被判 cautious 卡单（15:32Z R20261228-002 实案）。
+**病根**：`_snapBestView` 定高拍摄是**相对位移**（G1 Z−40×3）从当前静止 Z 起算；全量校准把 Z 停在非标准高度，起点一偏整帧构图就偏。Bambu 状态报文无 Z 坐标字段可读（v221 已核），无法闭环比对绝对高度；`pixelDiff`/板位闸只在判空方向 veto，判有件方向拦不住假阳性。
+**修**：`dispatch/visual-chain.js` 新增 `_restoreZAfterCalibration`——系统校准件收尾（`dispatcher.js` finish 分支 `isCalibrationPrint` 特判）后延迟（`VISUAL_POST_CALI_HOME_DELAY_MS` 默认 4s），若机仍静止（IDLE/FINISH/FAILED）、无在册任务、无直打登记 → 发 G28 归零 + 清 Z 残留账 + plaza 留痕「校准归零」。校准本身要求空板，此窗口归零无撞件风险；普通验收不在板上带件时 G28（避免撞高件），仍走既有定高协议。若校准后立即有新任务接手（状态非静止/在册任务）则跳过归零（打印起始固件自会归零）。
+**同批 v228 见上条**（系统校准件不再误判机端直打，两批代码同一次 push 部署）。
+**测试**：v229-post-calibration-home-test 4 项（静态锚：finish 分支特判/归零方法门与 G28 清账/非拓竹直接返回/无效入参安全）。全量闸 EXIT=0（与 v228 同批跑，新增两测文件全绿）。
