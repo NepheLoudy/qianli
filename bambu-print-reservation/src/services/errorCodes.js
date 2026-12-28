@@ -23,6 +23,11 @@ const DEC_CODES = {
   // 83918929 = 0x05008051（R20261207-006/-009 H2D 实案，2026-12-08 曼波确认=打印板设置问题）：
   // 板型错配自拒——开打帧 bed_type 由切片 curr_bed_type 映射，切片器里板型选错才会到这
   83918929: { phase: 'before', desc: '打印板类型与切片文件不符（0x05008051——切片用的板型与机器实装板对不上，机端板检测自拒）', action: 'no-retry' },
+  // 83918988 = 0x0500808C（2026-12-29 H2D R20261229-006 实案：开打后 2 分钟内 progress=0 暂停，
+  // 被早期失败熔断误判文件级失败自动取消 → 用户看到单子莫名消失）。0500-808C = Build plate
+  // offset / 板位对齐检测异常——H2D 的 AI 对齐检测假阳性，板放正也可能刹停；屏幕点「忽略并
+  // 继续」即可恢复。recoverablePause=true：暂停期间不得自动熔断取消。
+  83918988: { phase: 'during', desc: '打印板偏移/对齐检测异常（0x0500808C——H2D AI 板位对齐检测，板放正也会假阳性刹停）', action: '到打印机屏幕点「忽略并继续」/「继续」即可恢复打印；若板确实没摆正先摆正再继续', recoverablePause: true },
   70001: { phase: 'during', desc: '打印异常中止（具体原因看机器屏幕）', action: 'retry' },
 };
 
@@ -63,6 +68,11 @@ const HMS_HEX = {
   // 与 client.js BED_TYPE_TOKENS 注释里 textured_plate 硬编码教训码 [0500-8051] 同源。
   // 开打帧 bed_type 由切片 curr_bed_type 映射（v46 曼波真单批），提交侧校验走打印板联动
   '0500-8051': { phase: 'before', desc: '打印板类型与切片文件不符（机端板检测自拒——切片用的板型与机器实装板对不上）', action: '在切片器里把打印板类型改成与机器实装板一致后重新切片重传' },
+  // 0500-808C（报文十进制 83918988，2026-12-29 H2D 高强度_PETG_2h10m 实案，曼波「可以」）：
+  // 打印板偏移/对齐检测异常——H2D AI 板位对齐检测假阳性（板放正也会刹停；社区同码
+  // BambuStudio issue #9945），屏幕点「忽略并继续」即恢复。recoverablePause 标记供
+  // dispatcher.paused 分支跳过早期失败熔断（不得自动取消系统单）。
+  '0500-808C': { phase: 'during', desc: '打印板偏移/对齐检测异常（H2D AI 板位对齐检测假阳性——板放正也可能刹停）', action: '到打印机屏幕点「忽略并继续」/「继续」即可恢复打印；若板确实没摆正先摆正再继续', recoverablePause: true },
   '0C00-8009': { phase: 'before', desc: '找不到热板定位标记（没放官方板/板放偏）', action: '摆正带标记热板后重发' },
   '0300-8019': { phase: 'before', desc: '没放热板', action: '放板重发' },
   '12FF-4001': { phase: 'before', desc: '禁用了 AMS 但 AMS 里还挂着料（应从料架走料）', action: '卸 AMS 料改挂料架后重发' },
@@ -202,8 +212,8 @@ function describeFlashforge(code) {
 
 /** 拓竹 HMS 查询：attr/code 为机端报文十进制原值 → 「段-码」hex 键 */
 function describeHms(attr, code) {
-  const attrHex = (Number(attr) || 0).toString(16).padStart(4, '0').slice(-4);
-  const codeHex = (Number(code) || 0).toString(16).padStart(4, '0').slice(-4);
+  const attrHex = (Number(attr) || 0).toString(16).padStart(4, '0').slice(-4).toUpperCase();
+  const codeHex = (Number(code) || 0).toString(16).padStart(4, '0').slice(-4).toUpperCase();
   return HMS_HEX[`${attrHex}-${codeHex}`] || null;
 }
 

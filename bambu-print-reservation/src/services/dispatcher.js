@@ -640,7 +640,19 @@ class Dispatcher {
           const EARLY_FAIL_MS = Number(process.env.EARLY_FAIL_ABORT_MS || 5 * 60 * 1000);
           const startedAt = task.startedAt ? Number(task.startedAt) : null;
           const withinEarly = startedAt && (Date.now() - startedAt) < EARLY_FAIL_MS;
-          if (progress === 0 && withinEarly) {
+          // v232（2026-12-29 H2D R20261229-006 实案，曼波「可以」）：可恢复暂停码（如 0500-808C
+          // 打印板偏移/对齐检测假阳性——H2D AI 对齐检测板放正也会刹停，屏幕点「忽略并继续」即
+          // 恢复）→ 机端 pause progress=0 是「等人点继续」不是文件级失败：**不得走早期失败熔断
+          // 自动取消系统单**（原逻辑一律取消 → 用户看到单子莫名消失、机器空着）。保持 PAUSE
+          // 等现场继续/恢复即可（暂停群播与 DM 已按码表给人话原因+动作）。
+          const recoverablePause = Boolean(
+            (hmsDesc && hmsDesc.recoverablePause === true)
+            || Number(hmsVal) === 83918988
+            || /^0500-?808c$/i.test(String(hmsCode || '').trim()),
+          );
+          if (recoverablePause) {
+            console.log(`[分发] ⏸ ${printer.name} 可恢复暂停（${reasonLine}）——不触发早期失败熔断，单 ${task.applicationNo || task.recordId} 保持 PAUSE 等屏幕点继续/忽略即可恢复`);
+          } else if (progress === 0 && withinEarly) {
             console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
             storeSafe(() => reservationStore.appendHistory(task.recordId,
               `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`, { type: 'early-fail' }), 'early-fail-abort');
