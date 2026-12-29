@@ -1,2 +1,3 @@
-' qianli 运维台隐藏拉起 (open-console.bat 用): 复用 autostart.bat port-guard 幂等逻辑
+' qianli dashboard hidden launcher (kept for compatibility; open-console.bat calls autostart.bat directly)
+' Keep pure ASCII to avoid CP936/UTF-8 parsing issues under WSH.
 CreateObject("WScript.Shell").Run """D:\dev\qianli\dashboard\autostart.bat""", 0, False
