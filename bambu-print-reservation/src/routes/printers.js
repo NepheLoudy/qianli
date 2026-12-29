@@ -681,14 +681,14 @@ const mjpegHubs = new Map(); // printerId → 共享会话（v194）
  */
 function createMjpegHub(opts) {
   const {
-    pid, name, connect, startStream, stopStream,
+    pid, name, connect, startStream, stopStream, persistent = false,
     keepAliveMs = MJPEG_KEEPALIVE_MS, warmupMs = MJPEG_WARMUP_MS,
     reconnectBaseMs = MJPEG_RECONNECT_BASE_MS, reconnectMaxMs = MJPEG_RECONNECT_MAX_MS,
     reconnectMaxAttempts = MJPEG_RECONNECT_MAX_ATTEMPTS,
   } = opts;
   const tag = `[画面] ${name}`;
   const hub = {
-    pid, name, subscribers: new Set(), upstream: null, contentType: null,
+    pid, name, persistent, subscribers: new Set(), upstream: null, contentType: null,
     keepAliveTimer: null, reconnectTimer: null, reconnectAttempt: 0,
     opened: false, dead: false,
   };
@@ -701,6 +701,11 @@ function createMjpegHub(opts) {
   };
   /** 订阅者清零 → 起保活倒计时（已有表在走则不动——续表语义由订阅方先 cancelKeepalive） */
   const maybeStartKeepalive = () => {
+    // v235（2026-12-29 曼波「继续修相机链路」）：persistent 会话（Creator 5 系）无订阅者也
+    // 不拆上游——C5P 相机 8080 单客户端，任何「断开/销毁上游」都可能把固件相机流挂死（历史
+    // 反复「只活一会儿就死」的嫌疑）；保持一条上游常连，快照/观看共用扇出，断开只影响订阅者
+    // 不碰相机。上游断线重连仍走退避，超次才 teardown（下次订阅冷启）。
+    if (persistent) return;
     if (hub.dead || hub.subscribers.size > 0 || hub.keepAliveTimer) return;
     hub.keepAliveTimer = setTimeout(() => teardown('保活窗口已过，无订阅者'), keepAliveMs);
     if (hub.keepAliveTimer.unref) hub.keepAliveTimer.unref(); // 服务停机不被空会话吊住
@@ -771,6 +776,9 @@ function createMjpegHub(opts) {
           if (!conn.alive || hub.upstream !== conn) return;
           if (ct) hub.contentType = ct; // 缓存给后挂订阅者补头
           hub.reconnectAttempt = 0; // 连上即清零——下次断开从头退避
+          // v235：上游流接通即刷新相机健康（清掉「📷 相机无响应·需现场断电重启」死标——
+          // 相机恢复不需要等下一次视觉快照才发现）
+          try { require('../services/cameraHealth').reportOk(name); } catch { /* 健康账失败不阻塞 */ }
         },
         onData: (chunk) => {
           if (!conn.alive || hub.upstream !== conn) return;
@@ -874,6 +882,8 @@ function subscribeMjpeg(p, res) {
       connect: (h) => httpUpstreamConnect(p.cameraUrl, MJPEG_IDLE_TIMEOUT_MS, h),
       startStream: !skipStreamCtrl && client && typeof client.startCameraStream === 'function' ? () => client.startCameraStream() : null,
       stopStream: !skipStreamCtrl && client && typeof client.stopCameraStream === 'function' ? () => client.stopCameraStream() : null,
+      // v235：Creator 5 系（常开流、单客户端）用持久上游——无订阅者也不拆连接（防断开把固件相机流挂死）
+      persistent: skipStreamCtrl,
     });
     mjpegHubs.set(p.id, hub);
     hub.open().catch(() => { /* open 内部已自捕获——兜底防未处理拒绝 */ });

@@ -305,6 +305,21 @@ function fakeRes({ capacity = Infinity } = {}) {
     assert.ok(!rtspArgs.includes('-headers'), '无头输入不得混入 -headers');
   });
 
+  await check('v235 persistent 会话（Creator 5）：无订阅者过了保活窗口也不拆上游/不关流（防断开挂死相机）', async () => {
+    const { hub, connLog, stream } = makeHub({ persistent: true, keepAliveMs: 20 });
+    await hub.open();
+    const a = fakeRes();
+    hub.subscribe(a);
+    connLog[0].open('multipart/x-mixed-replace; boundary=frame');
+    connLog[0].push(Buffer.from('f1'));
+    assert.strictEqual(a.chunks.length, 1);
+    a.emitClose(); // 快照/观看断开
+    await sleep(80); // 超过 keepAliveMs
+    assert.ok(!connLog[0].destroyed, 'persistent 上游不得被保活 teardown 销毁');
+    assert.strictEqual(stream.closes, 0, '不得调用 stopStream');
+    assert.strictEqual(connLog.length, 1, '不因无订阅者重建/销毁上游');
+  });
+
   // ---------- 静态锚（接线与回归防线） ----------
   await check('静态锚：调用链透传 id + 路由共享会话接线 + 绝不 pause 上游 + 旧计数表清干净', () => {
     const chain = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/visual-chain.js'), 'utf8');
