@@ -1038,14 +1038,33 @@ function installAcceptance(proto, helpers = {}) {
     // v170 重语义：TTL 自动放行退役，本方法只剩「滞留升级叫人」。方法名保留（v165 摘闸
     // 迁移批+receipt-pool-test 静态锚都引用此名；改名要连测试锚一起翻，语义注释已钉死）。
     const escalateMs = (config.dispatch.receiptTtlHours || 0) * 3600 * 1000;
-    if (!escalateMs || escalateMs <= 0) return;
     const now = Date.now();
     for (const [pid, rid] of [...this.receiptHold.entries()]) {
-      if (String(rid).startsWith('manual-')) continue; // 人工置闸不受约束
+      if (String(rid).startsWith('manual-')) continue; // 人工置闸不受约束（含临时放行兜底同样不碰）
+      const holdAt = this.receiptHoldAt.get(pid) || now; // 无计时源（异常兜底）→ 从现在起算
+      const ageHours = (now - holdAt) / 3600000;
+      // v237（2026-12-29 曼波「如果还是用不了先临时上个自动放行保证工期吧」）：临时自动放行
+      // 兜底通道——env HOLD_AUTO_RELEASE_MS_<机名归一>（如 HOLD_AUTO_RELEASE_MS_C5P=300000）
+      // 设置正数后：该机任意非 manual- 取件闸（含 external- 残板闸）挂置超阈值即自动摘闸
+      // 放行（相机不可用期间保工期；相机恢复后删掉该 env 即回到纯视觉确认）。每次放行 plaza+
+      // 单据历史留痕；manual- 运维闸永不受此兜底影响。
+      const stNow = printerManager.getApiStates().find((x) => String(x.id) === String(pid)) || {};
+      const pKey = String(stNow.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const autoMs = Number(process.env['HOLD_AUTO_RELEASE_MS_' + pKey] || 0);
+      if (pKey && Number.isFinite(autoMs) && autoMs > 0 && (now - holdAt) >= autoMs) {
+        const outAuto = this.releaseHold(pid);
+        const minsTxt = (ageHours * 60 >= 1) ? `${(ageHours * 60).toFixed(0)} 分钟` : `${Math.round((now - holdAt) / 1000)} 秒`;
+        console.warn(`[分发] ⏩ 临时自动放行（${stNow.name}）：闸 ${rid} 挂置 ${minsTxt} ≥ ${Math.round(autoMs / 60000)} 分钟——按 HOLD_AUTO_RELEASE_MS_${pKey} 兜底摘闸，队列继续`);
+        try { plaza.append({ event: '临时自动放行', title: `⏩ ${stNow.name} 取件闸 ${rid} 挂置 ${minsTxt}——临时自动放行兜底（${autoMs}ms），队列继续` }); } catch { /* 广场失败不阻塞 */ }
+        if (!String(rid).startsWith('external-')) {
+          storeSafe(() => reservationStore.appendHistory(rid,
+            `⏩ 临时自动放行：取件闸挂置 ${minsTxt} 超临时阈值（HOLD_AUTO_RELEASE_MS_${pKey}=${Math.round(autoMs / 1000)}s）——系统摘闸放行（相机不可用期间保工期兜底），请现场自行确认板面`, { type: 'receipt-ack', data: { via: 'temp-auto-release' } }), 'temp-auto-release');
+        }
+        continue;
+      }
       if (String(rid).startsWith('external-')) continue; // external 闸有独立升级链（v160 R4 对账）
-      const at = this.receiptHoldAt.get(pid) || now; // 无计时源（异常兜底）→ 从现在起算
-      const ageHours = (now - at) / 3600000;
-      if (now - at < escalateMs) continue;
+      if (!escalateMs || escalateMs <= 0) continue; // 滞留升级本身退役/关闭时只剩临时放行通道
+      if (now - holdAt < escalateMs) continue;
       if (!this._holdEscalate) this._holdEscalate = new Map();
       const key = String(pid);
       const last = this._holdEscalate.get(key) || 0;
