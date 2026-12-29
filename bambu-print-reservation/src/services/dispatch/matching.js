@@ -202,6 +202,9 @@ function installMatching(proto, helpers = {}) {
       this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
       task.startedAt = task.startedAt || Date.now();
       this.printing.set(hit.id, task);
+      // v236：回执丢失自愈认领即系统预约单——清掉下发窗口被误登记的机端直打 externalBusy
+      this.externalBusy.delete(hit.id);
+      if (typeof this._stopDirectSpecialWatch === 'function') this._stopDirectSpecialWatch(hit.id, 'lost-ack-adopted');
       printerManager.updateState(hit.id, { activeTask: task });
       storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.PRINTING, `回执丢失补记：已在 ${hit.name} 打印`, { type: 'queue' }), 'lost-ack'); // v168 类型化（裁决②）：补记=回队列/在打语义，复用 queue 族
       healed = true;

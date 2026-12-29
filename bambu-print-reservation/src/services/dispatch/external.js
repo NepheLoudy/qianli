@@ -25,17 +25,24 @@ function installExternal(proto, helpers = {}) {
    */
   /**
    * v146 失败/取消收尾挂闸（曼波裁决「失败/取消也走视觉模块」）：板上常有残件/半成品，
-   * 挂 external- 闸让机器对自动匹配不可见，清板后走发单触发验收板空自动放行。
-   * 与 completeTask 置闸的成功路径对称——成功/失败/取消三态闭环。
+   * 挂闸让机器对自动匹配不可见，清板后走发单触发验收板空自动放行。
+   * v236（2026-12-29 曼波「还在把上一单误认为机端直打，文件来源识别和区分管理还没做好」）：
+   * 系统预约单（task.recordId 在册）的取消/失败残板闸**用 recordId 本身当闸键**——旧实现
+   * 一律 `external-…` 让状态机/前端把它当「机端直打件」提示上一单是机端直打；现在闸键=
+   * 单号：状态机走「上一单 Rxxx 还在等取件」，前端按预约单语义处理，不再污染机端直打
+   * 身份（external- 前缀只留给真正无系统单的机端直打 `_settleExternal`）。直打历史 JSONL
+   * 也不再写入系统单残板闸（那是预约单，不是机端直打）。
    */
   proto._gateResidueAfterStop = function (printer, task, reason) {
+    const recordId = task && task.recordId ? String(task.recordId) : '';
     const fileShort = String(task.fileName || '').replace(/\.gcode(\.3mf)?$/i, '').slice(0, 24).replace(/[^\w一-龥.-]/g, '') || 'job';
-    const holdId = `external-${fileShort}-${Date.now().toString(36)}`;
+    const holdId = recordId || `external-${fileShort}-${Date.now().toString(36)}`;
     // v165 gates 收敛：散装挂闸→原子 _gateSet（visualPending 孤儿清内建）
     this._gateSet(printer.id, holdId);
-    this._logExternalJob(printer.name, task.fileName, `gate:${reason}`, task.startedAt);
-    console.log(`[分发] 🔎 ${printer.name} ${reason}收尾——板面可能残留半成品，取件闸挂上（清板后发单验收板空自动放行）`);
-    plaza.append({ event: '残板闸', title: `${printer.name} ${reason}——板面可能残留半成品已自动挂闸，请清板；清板后发单即自动验收放行` });
+    if (!recordId) this._logExternalJob(printer.name, task.fileName, `gate:${reason}`, task.startedAt);
+    const idTag = recordId ? `（${recordId}）` : '';
+    console.log(`[分发] 🔎 ${printer.name} ${reason}收尾${idTag}——板面可能残留半成品，取件闸挂上（清板后发单验收板空自动放行）`);
+    plaza.append({ event: '残板闸', title: `${printer.name} ${reason}${idTag}——板面可能残留半成品已自动挂闸，请清板；清板后发单即自动验收放行` });
     // 板上残件基准照（视觉判定数据源；失败残件也值得留档）
     setImmediate(() => {
       this._snapWithLight(printer.id, printer.name, 'base-complete').then((r) => {

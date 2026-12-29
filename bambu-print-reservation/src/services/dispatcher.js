@@ -1563,6 +1563,12 @@ class Dispatcher {
       // 无 AMS 机型（P1S/A1mini 仅外挂槽，2026-10-18 P1S 首单排障）：use_ams 置 false——
       // 否则固件按 AMS 供料解析找不到槽位；有 AMS（非外挂槽）的机型维持全局配置
       const hasAms = (printer.ams || []).some((t) => !t.external);
+      // v236（2026-12-29 曼波「还在把上一单误认为机端直打，文件来源识别和区分管理还没做好」）：
+      // 先入 printing 再下发 project_file——下发回执 await 窗口内机器可能已进 RUNNING（X1C
+      // 回执超时 40s 实案 R20261229-012）：此前 printing 未写，jobEvent start 判「无系统单」
+      // 把系统预约单登记成机端直打（plaza 机端直打 + externalBusy 残留）；下发失败回滚时
+      // 再摘掉（真开打由 reconcileLostAck 补记）——来源身份从下发瞬间起就是系统单。
+      this.printing.set(printer.id, task);
       await printerManager.startProjectOnPrinter(
         printer.id,
         uploadName,
@@ -1596,6 +1602,8 @@ class Dispatcher {
         return;
       }
       this.printing.set(printer.id, task);
+      this.externalBusy.delete(printer.id); // v236：系统单确认开打——清掉任何残留外部占用登记（身份=系统预约单）
+      if (typeof this._stopDirectSpecialWatch === 'function') this._stopDirectSpecialWatch(printer.id, 'system-task-started');
       // 重试计数口径（2026-10-16 热修4）：**成功分发不清零**——此前每次开打成功即清零，
       // 「开打→快速失败→重排」循环永远停在计数 1、够不到上限 3，配合残留放行（方案B）
       // 成无限热循环（R003 实测 9 分钟 4 发）。清零只发生在「干净的起点」：人工恢复
@@ -1613,6 +1621,12 @@ class Dispatcher {
         console.log(`[分发] 任务 ${task.recordId} 已在分发窗口内被撤销——失败终局，不回滚不重排`);
         this.printing.delete(printer.id);
         return;
+      }
+      // v236：下发失败回滚——摘掉 v236 预登记的 printing（若机器实际已受理开打，稍后
+      // reconcileLostAck 会按机端 subtaskName 匹配把本单补记回 printing；不摘会队列/在打双份）
+      if (this.printing.get(printer.id) === task) {
+        this.printing.delete(printer.id);
+        try { printerManager.updateState(printer.id, { activeTask: null }); } catch { /* 忽略 */ }
       }
       // v161b（曼波令「不要人工，这种耗材不匹配问题直接拒收」）：材料不匹配（v161 CF
       // 互斥闸/autoMapEntry 无同料槽）=确定性拒收——按取消收尾（落已取消+DM 申请人
