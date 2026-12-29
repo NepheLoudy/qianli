@@ -74,9 +74,8 @@ t('H2D 生产默认：负方向 40mm×3（−40/步，共 120mm 覆盖实测入�
   assert.ok(p.desc.includes('负方向'), '日志描述标明负方向');
 });
 
-t('其余机型历史默认不变：正方向 40mm×2（X1C/P1S 既有行为）', () => {
+t('其余机型历史默认不变：正方向 40mm×2（P1S/A1mini 既有行为；X1C 已改负方向见下）', () => {
   for (const printer of [
-    { name: 'X1C', model: 'X1 Carbon' },
     { name: 'P1S', model: 'P1S' },
     { name: 'A1mini', model: 'A1 mini' },
   ]) {
@@ -85,6 +84,14 @@ t('其余机型历史默认不变：正方向 40mm×2（X1C/P1S 既有行为）'
     assert.strictEqual(p.movePerStep, 40, `${printer.name} 每步 G1 Z+40`);
     assert.strictEqual(p.steps, 2, `${printer.name} 2 步`);
   }
+});
+
+t('X1C 生产默认：负方向 40mm×2（12-29 实测：Z−40 一步入画）且非定高（calibrated=false first-shot）', () => {
+  const p = resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' });
+  assert.strictEqual(p.dir, 1, 'dir=1 负方向');
+  assert.strictEqual(p.movePerStep, -40, '每步 G1 Z-40');
+  assert.strictEqual(p.steps, 2, '2 步');
+  assert.strictEqual(p.calibrated, false, '仍走 lowBed 触发式升板，不启用定高拍摄');
 });
 
 t('机名归一命中 H2D 内置标定（改名带空格/中文仍按大写剔非字母数字口径）', () => {
@@ -106,7 +113,7 @@ t('env 逐机覆盖生效（生产回退通道）：H2D 可翻回正方向、步
     const p = resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' });
     assert.strictEqual(p.stepMm, 30, 'VISUAL_LIFT_MM_<机名> 生效');
     assert.strictEqual(p.steps, 3, 'VISUAL_LIFT_STEPS_<机名> 生效');
-    assert.strictEqual(p.movePerStep, 30, '正方向保持');
+    assert.strictEqual(p.movePerStep, -30, '方向保持负（X1C 标定 dir=1）步长由 env 改 30');
   } finally {
     delete process.env.VISUAL_LIFT_MM_X1C;
     delete process.env.VISUAL_LIFT_STEPS_X1C;
@@ -140,7 +147,8 @@ t('源码锚：_snapBestView 与 _recheckWithLift 都走 resolveLiftPlan，零�
   assert.ok(!vc.includes('for (const step of'), '旧步长循环形态不得残留');
   assert.ok(vc.includes("require('./lift-config')"), '配置经 lift-config 单一真源引入');
   // H2D 标定值只许出现在 lift-config.js（业务代码不散常量）
-  assert.ok(lc.includes('{ match: /H2D/i, dir: 1, mm: 40, steps: 3 }'), 'H2D 内置标定在配置真源');
+  assert.ok(lc.includes('{ match: /H2D/i, dir: 1, mm: 40, steps: 3, fixedHeight: true }'), 'H2D 内置标定在配置真源');
+  assert.ok(lc.includes('{ match: /X1C/i, dir: 1, mm: 40, steps: 2, fixedHeight: false }'), 'X1C 负方向标定在配置真源（v233b）');
   assert.ok(!vc.includes('steps: 3'), 'visual-chain 不得再出现步数常量');
 });
 
@@ -204,7 +212,7 @@ t('H2D 全程 lowBed：负方向 3 步（−40×3）后按步回滚（+40×3）�
   assert.strictEqual(re.snapPath, null, '全程无可见帧 → snapPath=null（板面不可见契约）');
 });
 
-t('X1C 第一步即可见：正方向 +40 一步后回滚 −40（默认机型行为不变）', async () => {
+t('X1C 第一步即可见：负方向 −40 一步后回滚 +40（v233b 方向修正）', async () => {
   const { fake, moves } = makeLiftFixture({
     printerState: { id: 2, name: 'X1C', model: 'X1 Carbon', brand: 'bambu', gcodeState: 'IDLE' },
     // preVerdict 已带首拍判定（跳过首拍）——verdictSeq[0] 即第 1 步升板帧的判定：可见，提前收口
@@ -213,10 +221,10 @@ t('X1C 第一步即可见：正方向 +40 一步后回滚 −40（默认机型�
     ],
   });
   const re = await fake._recheckWithLift('X1C', 2, 't', { lowBed: true, note: '首拍 lowBed' }, false);
-  assert.deepStrictEqual(moves.map((m) => m.distance), [40, -40], '升板 +40 一步，归位 −40 对称');
+  assert.deepStrictEqual(moves.map((m) => m.distance), [-40, 40], '升板 −40 一步，归位 +40 对称');
   assert.strictEqual(moves.reduce((s, m) => s + m.distance, 0), 0, '总位移归零');
   assert.strictEqual(re.lifted, true, 'lifted=true');
-  assert.strictEqual(re.liftedMm, 40, '正方向累计 +40');
+  assert.strictEqual(re.liftedMm, -40, '负方向累计 -40');
   assert.ok(re.snapPath, '可见帧路径返回（判定与帧同源契约）');
 });
 

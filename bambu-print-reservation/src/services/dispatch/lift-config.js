@@ -28,10 +28,16 @@
 
 const FALLBACK = { dir: -1, mm: 40, steps: 2 }; // 历史行为：正方向 40mm×2（X1C/P1S 12-02 前实锤口径）
 
-/** v195 机型内置标定表（生产实测值——改这里 + 补单测，不往业务代码里散正则） */
+/** v195 机型内置标定表（生产实测值——改这里 + 补单测，不往业务代码里散正则）
+ *  fixedHeight=true → 启用 v217b 定高拍摄（无条件抬满 steps 步，帧与基准同高可比）；
+ *  false → 仅标定「lowBed 升板方向/步数」，仍走 lowBed 触发式升板（非定高拍摄）。 */
 const MODEL_DEFAULTS = [
-  // H2D：负方向升板（12-21 实测标定：−120 热床入画 / +160 画面不变）
-  { match: /H2D/i, dir: 1, mm: 40, steps: 3 },
+  // H2D：负方向升板（12-21 实测标定：−120 热床入画 / +160 画面不变）+ 定高拍摄
+  { match: /H2D/i, dir: 1, mm: 40, steps: 3, fixedHeight: true },
+  // X1C：v233b 12-29 实测修正——床沉出画面（取消/完件后床低位）时正方向 G1 Z+40×2 反而
+  // 更看不见，改负方向 G1 Z−40 一步即把热床拉回画面（曼波「向下动没问题」语义=远离喷嘴
+  // 的另一侧；X1C 与 H2D 同属床下沉式）。仍走 lowBed 触发式升板，不定高（基准 first-shot）。
+  { match: /X1C/i, dir: 1, mm: 40, steps: 2, fixedHeight: false },
 ];
 
 /** 机名归一（同 VISUAL_ACCEPT_SKIP_<机名> 口径）：大写剔非字母数字 */
@@ -53,7 +59,7 @@ function resolveLiftPlan(printer = {}) {
   // v195 内置标定按机型（model）或机名命中（生产机名就叫 H2D；改名后 model 兜底）
   const hit = MODEL_DEFAULTS.find((d) => d.match.test(modelKey) || d.match.test(nameKey));
   let calibrated = false;
-  if (hit) { base = { dir: hit.dir, mm: hit.mm, steps: hit.steps }; calibrated = true; }
+  if (hit) { base = { dir: hit.dir, mm: hit.mm, steps: hit.steps }; calibrated = hit.fixedHeight === true; }
   // env 覆盖（机名键，生产 .env 未授权改——但覆盖通道必须留）
   const dirEnv = Number(process.env['VISUAL_LIFT_DIR_' + nameKey]);
   if (Number.isFinite(dirEnv) && dirEnv !== 0) base.dir = dirEnv > 0 ? 1 : -1;
