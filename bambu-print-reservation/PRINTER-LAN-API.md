@@ -216,7 +216,14 @@
   - 8899 不开；`/product` 只有温控/风扇/灯能力位；
   - **自愈**：~3h 后无人操作自行回 ready（IDLE），恢复后上传正常。**不需要人工点屏幕**（曼波口径实锤；区别于 A5P：A5P 的完成弹窗真挡路且只能人点「确认」，勿点「再次打印」）。
   - **运维口径**：遇到 C5P「轮询正常 + 上传 busy/RST + status=completed」——直接等自愈（本仓恢复链 `sweepGivenUpDialogRecovery` 等 FINISH→IDLE 自动续单），**不要远程折腾命令**（本清单已穷尽，全是假 ACK）；服务停机对照 / A5P 对照可用来排除我方因素。
-- **相机流**：**手册（Parallel-7/flashforge-api-docs → Creator-5-Series wiki + endpoints_creator5_1.9.2）明确：`streamCtrl_cmd` 在整个 Creator 5 系列是 no-op，8080 的 MJPEG 流常开、API 无法开关，`cameraStreamUrl` 恒在（1.9.2–1.9.8 固件核实；社区实测 close 回 Success 后 22s 8080 仍在出帧）**。旧口径「与 5M 系同构需 streamCtrl open」不成立（12-22 的「open 秒愈」按此重新审视）。v227 起本仓 MJPEG 代理对 Creator 5 系列**不发 `streamCtrl open/close`**，直连 8080 取流（5M 系 A5P 仍保留 open/close 语义）；8080 单客户端限制与 A5P 相同。⚠ 我们 C5P 固件是 1.9.9（手册只核到 1.9.8/2.0.0），若 1.9.9 上 streamCtrl 被兑现，此前 hub 每次会话 teardown 发的 `close` 就可能把流关死——这是 12-23 起 C5P 相机连续失联的重点嫌疑，v227 已停发。
+- **相机流**：**手册（Parallel-7/flashforge-api-docs → Creator-5-Series wiki + endpoints_creator5_1.9.2）口径是 1.9.2–1.9.8 核实：`streamCtrl_cmd` no-op、8080 MJPEG 流常开 API 无法开关**。⚠ **1.9.9 实测推翻此口径（12-31 机内取证，v239）**：
+  - **`streamCtrl_cmd close` 在 1.9.9 被兑现**——把 `/usr/data/firmwareRes/config/general.json` 的 `videoOpen` 写成 `false` **持久化**（`cameraOpen` 是硬件层开关恒 true，与 `videoOpen` 独立——「屏幕右上角角标亮但取流死」即此二态）；此后每次开机固件读配置不起流，断电重启无效；
+  - **`streamCtrl_cmd open` 在 videoOpen=false 后是空回执**（各种 action 连 bogus_cmd 都回 Success——与「未知命令静默 ACK」叠加，回包无法区分命令是否存在）；
+  - 12-23 13:12 NAS 录像/快照同刻断 = 旧版 v194 hub teardown 发 close 的时点，秒级吻合；
+  - v227 起本仓对 Creator 5 系列**停发 streamCtrl open/close**（堵源头）；修复走 pwned root（USB `runFirmwareExe.sh` 套件 `D:devqianlic5p-usb-root-kit`，加 uid=0 `pwned`/`letmein`）改 `videoOpen: true`。⚠ **改 general.json 必须「sed 后立刻 kill -9 firmwareExe 再手动拉起」或整机断电重启——正常退出会回写内存旧值**；
+  - 修复后 8080 恢复监听，但**摄像头采集层仍死**：固件读帧 select() timeout、机内 mjpg_streamer 对 video0/video1 均 `Unable to set format: 1196444237`（MJPG 四尘码）——USB 复位（unbind/bind 1-1.2，UVC 05a3:9230 重枚举成功）也无效 = **设备枚举正常但不产出帧，官方 E0021 形态，剩物理动作：排线重插 / 换模块**；
+  - 机内诊断配方：`pwned@<ip>`（dropbear 22）→ `ps`/`netstat -ltn`/`ls /proc/<fwexe-pid>/fd`（8080 监听与 video0 持有者）→ 固件 stdout 日志 grep select() timeout；ffmpeg 系老 NaN 二进制 `Illegal instruction` 不可用；
+  - **树状教训**：社区手册 no-op 口径按 1.9.2–1.9.8 核实，本机 1.9.9 行为漂移——「手册说 no-op ≠ 本机 no-op」，streamCtrl 在不同固件线是「close 持久关流」的实现。
 
 ### 2.3 拓竹 vs 闪铸：架构差异对照
 
