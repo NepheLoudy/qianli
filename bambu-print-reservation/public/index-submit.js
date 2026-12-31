@@ -851,11 +851,19 @@ function renderColorSwatches() {
   const allowed = new Set(((SLICED_PROBE && SLICED_PROBE.allowedPrinters) || []).map(p => p.name));
   const seen = new Set();
   const opts = [];
+  const blockedHexes = new Set(); // 被剔除槽的色——若已选命中则清掉重选
   for (const p of (window.__printers || [])) {
     if (!allowed.has(p.name) || !Array.isArray(p.ams)) continue;
+    const specialSlots = Array.isArray(p.specialSlots) ? p.specialSlots : [];
     for (const t of p.ams) {
       const hex = String(t.colorHex || '').replace('#', '').slice(0, 6).toUpperCase();
       if (!hex || !t.type || !/^[0-9A-F]{6}$/.test(hex)) continue;
+      // 特种隔离槽不进色板（匹配层 candidateTrays 同口径）：特种槽不参与按色匹配，
+      // 色板混入=申请人点了特种色、分发却按色距落到普通槽（或匹配失败）；幽灵外挂位
+      //（登记残留/盘未实装/无挤出机指向）同剔——与候选池三道过滤对齐
+      const isSpecial = specialSlots.includes(t.slot);
+      const ghostExt = t.external && (t.externalPresent === false || t.extAttached === null);
+      if (isSpecial || ghostExt) { blockedHexes.add(hex); continue; }
       const key = hex + '|' + String(t.type).toUpperCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -868,15 +876,22 @@ function renderColorSwatches() {
     $('colorHint').textContent = '机端料位暂不可得——可手输色名或 #RRGGBB，或留空按文件内嵌色分发';
     return;
   }
+  // 已选色恰是被剔除槽（特种隔离/幽灵外挂）的色 → 清掉重选（色板锁定态下只能来自旧色板）
+  const cur = String(input.value || '').replace('#', '').toUpperCase();
+  let blockedNote = '';
+  if (/^[0-9A-F]{6}$/.test(cur) && blockedHexes.has(cur)) {
+    input.value = '';
+    blockedNote = '⚠️ 已选颜色所在槽已变特种隔离/不可用——请重新点选颜色';
+  }
   input.readOnly = true;
   box.style.display = 'block';
   const multi = slicedFilaments().length > 1;
-  const cur = String(input.value || '').replace('#', '').toUpperCase();
   box.innerHTML = `<div class="hint">点选打印颜色（机队 ${esc([...allowed].join('、'))} 当前装料${multi ? '；多用料件对第一条用料生效，其余随切片文件' : ''}——色差超阈值自动降级为最近色并在单据轨迹注明）：</div>`
     + `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">`
     + opts.map(o => `<span title="${esc(o.type)}｜${esc(o.printer)}" onclick="pickSlicedColor('${o.hex}')" style="cursor:pointer;width:32px;height:22px;border-radius:5px;display:inline-block;background:#${o.hex};border:2px solid ${cur === o.hex ? 'var(--accent)' : 'rgba(255,255,255,.15)'}"></span>`).join('')
     + `</div><div class="hint" id="slicedColorName"></div>`;
-  updateSlicedColorName();
+  if (blockedNote) $('slicedColorName').textContent = blockedNote;
+  else updateSlicedColorName();
 }
 
 function pickSlicedColor(hex) {

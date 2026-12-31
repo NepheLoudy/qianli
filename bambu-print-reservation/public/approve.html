@@ -1448,11 +1448,15 @@ function renderApTrays() {
     sel.disabled = true;
     if (!p) return;
     sel.disabled = false;
+    const sp = Array.isArray(p.specialSlots) ? p.specialSlots : []; // v124 隔离清单（提单/观察台同源）
     for (const t of (p.ams || [])) {
       if (!t.type) continue;
       const opt = document.createElement('option');
       opt.value = JSON.stringify({ slot: t.slot });
-      opt.textContent = `${t.slot} · ${t.type}${t.colorHex ? ' · #' + t.colorHex : ''}${t.remain != null && t.remain > 0 ? ' · 余 ' + Math.round(t.remain) + '%' : ''}`;
+      // v238：特种隔离槽显式标注（手动指定=合法豁免路径保留——明确要用这卷特种料时指到
+      // 隔离槽跳过料型核对；但不标注则普通单会被误指到特种废料上）
+      const isSpecial = sp.includes(t.slot);
+      opt.textContent = `${t.slot} · ${t.type}${t.colorHex ? ' · #' + t.colorHex : ''}${t.remain != null && t.remain > 0 ? ' · 余 ' + Math.round(t.remain) + '%' : ''}${isSpecial ? ' · 🧪特种隔离（明确要用这卷特种料才选）' : ''}`;
       sel.appendChild(opt);
     }
   };
