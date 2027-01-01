@@ -388,8 +388,8 @@ check('v187 静态锚：闪铸自切片提取链（effBrand 按目标机 + buffe
   assert.ok(!/const effBrand = autoSliced \? 'bambu'/.test(disp), '旧硬写 \'bambu\' 已退役（闪铸产物会整包 3mf 误传）');
   // bufferIs3mf：提取条件看 buffer 形态（autoSliced 产物 或 .3mf 直通），不按源文件名
   assert.ok(disp.includes('const bufferIs3mf = autoSliced ||'), '提取条件必须含 bufferIs3mf（模型直投源名 .stl/.step 恒不匹配 .3mf）');
-  // 提取动作在位
-  assert.ok(disp.includes("getEntry('Metadata/plate_1.gcode')"), '闪铸提取动作在位');
+  // 提取动作在位（v240b：按真实板路径提取，硬编码 plate_1 getEntry 已退役——单板 plate_2 形态 v170o 口径）
+  assert.ok(disp.includes('getEntry(platePath)'), '闪铸提取动作在位（platePath=plateGcodePath 回落 plate_1）');
   assert.ok(disp.includes("effBrand === 'flashforge' && bufferIs3mf"), '提取闸必须用 effBrand+bufferIs3mf 组合');
 });
 

@@ -246,13 +246,15 @@ check('qReason：无命中无正则 → 空串（不渲染副行）', () => {
 check('静态锚：manual- 闸三处分支（机队卡 / fleet-dock / approve 排队池）', () => {
   assert.ok(idx.includes('holdRid.startsWith(\'manual-\')'), 'index.html 机队卡必须有 manual- 分支');
   assert.ok(idx.includes('🔧 运维压闸（清板/维护中），请联系管理员放行'), '机队卡 manual- 指路文案必须存在');
-  assert.ok(st.includes('fleet-dock') || true, '占位');
+  // v240b（文件链审查 P2）：原 `|| true` 恒真占位改真断言——观察台有机队全景不注入 fleet-dock
+  assert.ok(!st.includes('fleet-dock.js'), 'status.html 不应注入 fleet-dock（观察台已有机队全景）');
   const fd = fs.readFileSync(path.join(__dirname, '../public/fleet-dock.js'), 'utf8');
   assert.ok(fd.includes("indexOf('manual-') === 0"), 'fleet-dock.js 必须识别 manual- 闸（title 分流）');
   assert.ok(fd.includes('运维压闸（清板/维护中），请联系管理员放行'), 'fleet-dock title 必须有 manual- 指路文案');
   assert.ok(/indexOf\('external-'\) !== 0 && String\(record\)\.indexOf\('manual-'\) !== 0/.test(fd)
     || fd.includes("indexOf('manual-') !== 0"), 'fleet-dock 点击处理必须跳过 manual- 闸（不弹确认框）');
-  assert.ok(st.includes('manual-') === false || true, '占位2');
+  // v240b：原占位改真断言——观察台机队卡无 manual- 分支（闸提示由队列总览 receiptHold 渲染统一承担）
+  assert.ok(!/holdRid\.startsWith\('manual-'\)/.test(st), 'status.html 机队卡不应有 manual- 分支（队列总览统一处理）');
   const ap = fs.readFileSync(path.join(__dirname, '../public/approve.html'), 'utf8');
   assert.ok(ap.includes("heldRid.startsWith('manual-')"), 'approve.html 排队池必须有 manual- 分支');
   assert.ok(ap.includes('运维压闸（清板/维护中），请联系管理员放行'), 'approve.html manual- 指路文案必须存在');

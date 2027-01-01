@@ -34,7 +34,9 @@ process.env.BOT_WEBHOOK_URL = '';
     const card = bot.buildReservationAlertCard(mkReservation('正常名', 'x[点我](http://evil.com).3mf'));
     const line = card.elements.find((e) => e.content && e.content.includes('文件'));
     assert.ok(!/\[点我\]/.test(line.content), `链接结构未剥：${line.content}`);
-    assert.ok(!/http:\/\//.test(line.content.replace('http://evil', '')) || true);
+    // v240b（文件链审查 P2）：原 `|| true` 恒真占位（且正则 \/ 写错）改真断言——实现语义=剥 Markdown
+    // 链接结构 []()（URL 文本残留允许，36 行已验 [点我] 结构消失）；本行验证任意结构形态都被剥
+    assert.ok(!/\[[^\]]*\]\([^)]*\)/.test(line.content), `Markdown 链接结构未剥：${line.content}`);
     assert.ok(!/\[/.test(line.content), `方括号未剥：${line.content}`);
   });
 

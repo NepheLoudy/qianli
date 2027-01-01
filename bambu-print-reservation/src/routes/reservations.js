@@ -673,6 +673,9 @@ router.get('/:id/thumbnail', requireUser('reviewer'), async (req, res) => {
     const zip = new AdmZipMod(fs.readFileSync(rec.filePath));
     const entry = zip.getEntry('Metadata/plate_1.png') || zip.getEntry('Metadata/plate_1_small.png');
     if (!entry) return res.status(404).json({ error: '3mf 内无 plate 缩略图' });
+    // v240b（文件链审查 P2）：png 条目 8MB 护栏（对齐 sliceArtifacts/slice-preview 口径）——zip 按 header.size
+    // 才看得见真实大小，超大声明条目全量解压=单请求内存尖峰
+    if (Number(entry.header && entry.header.size) > 8 * 1024 * 1024) return res.status(400).json({ error: '缩略图条目异常（>8MB 上限）' });
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'private, max-age=600');
     res.send(entry.getData());

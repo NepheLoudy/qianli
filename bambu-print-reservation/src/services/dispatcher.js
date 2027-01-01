@@ -1502,8 +1502,18 @@ class Dispatcher {
       let uploadName = remoteName;
       if (effBrand === 'flashforge' && bufferIs3mf) {
         try {
-          const g = new (require('adm-zip'))(buffer).getEntry('Metadata/plate_1.gcode');
-          if (!g) throw new Error('未找到 Metadata/plate_1.gcode');
+          const platePath = (fileMeta && fileMeta.plateGcodePath) || 'Metadata/plate_1.gcode'; // v240b：单板 plate_2 形态按真实板路径（v170o 口径），回落 plate_1
+          const g = new (require('adm-zip'))(buffer).getEntry(platePath);
+          if (!g) throw new Error('未找到 ' + platePath);
+          // v240b（文件链审查 P1）：解压护栏——提交口只卡压缩体积，zip 按 header.size 才看得见真实大小；
+          // 同类 128MB 护栏在 shared.readGcodeFromRecord/sliceArtifacts/slicerExtract 齐备，唯独这条自动链漏网，
+          // 几十 GB 声明的条目会全量解压进内存打爆进程（分发引擎+网页全挂）
+          const GCODE_ENTRY_LIMIT = 128 * 1024 * 1024;
+          if (Number(g.header && g.header.size) > GCODE_ENTRY_LIMIT) {
+            const e = new Error(`切片产物内嵌 gcode 条目异常（声明 ${Math.round(Number(g.header.size) / 1024 / 1024)}MB > 128MB 上限）——疑似损坏/伪造切片件，已拦截`);
+            e.noRetry = true;
+            throw e;
+          }
           buffer = g.getData();
           uploadName = remoteName.replace(/\.3mf$/i, '.gcode');
           console.log(`[分发] ${task.recordId} 闪铸直通：提取内嵌 gcode ${Math.round(buffer.length / 1024)}KB → ${uploadName}`);
@@ -1618,8 +1628,16 @@ class Dispatcher {
       // v221：供料映射随任务留存——收尾/事件链据此判断本单是否走了外挂盘（开打成功
       // 只有「走了外挂」才证明外挂可用；AMS 喂料成功不得清外挂盘的不可用登记）
       task.amsMapping2 = Array.isArray(amsFrame.amsMapping2) ? amsFrame.amsMapping2.map((e) => ({ ...e })) : [];
-      // 盘内多件已一次成型：开打成功后关闭续件（失败路径保持原 remaining，重试仍按原份数切片）
-      if (autoSliced) task.remaining = 0;
+      // v240b（文件链审查 P1）：盘内份数被 autoSlice MAX_COPIES=50 钳制（clampCopies），而提交口/store 允许
+      // 1..99——此前「盘内一次成型」假设让 51+ 份的单开打即 remaining=0：实际只打 50 件且单据直落「已完成」，
+      // 少打无任何痕迹。正解=按真实盘内 copies 推导续打：剩余 = 请求份数 − 盘内件数（>0 走 completeTask 续打
+      // 分支逐件补打；=0 维持原「一次成型关闭续件」语义）。失败路径不动（重试仍按原份数切片）。
+      if (autoSliced) {
+        const inPlate = Number(autoSliced.copies) > 0 ? Number(autoSliced.copies) : 0;
+        const wanted = Math.max(1, Math.floor(Number(task.quantity) || 1));
+        task.remaining = Math.max(0, wanted - inPlate);
+        if (task.remaining > 0) console.log(`[分发] ${task.recordId} 份数 ${wanted} > 盘内 ${inPlate} 件（切片器上限）——剩余 ${task.remaining} 件走续打`);
+      }
       // v160 F5（全量审查 C 线 R1 P0 实锤：下发 await 窗口内取消——checkCancelled 通过后
       // startProjectOnPrinter 秒级执行期间用户取消，dequeue 对 inFlight 只置 cancelled 标志
       // 不发 stop，机器照常开打已取消单，DB 已 CANCELLED 而完成收尾被状态机拒绝）：
