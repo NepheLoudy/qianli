@@ -234,3 +234,7 @@ npm test    # 全量自动发现 test/*-test.js（当前 82 套，与 push.js �
 - **安全审查修复**（四路只读审查工位结算）：①`/:id` 机级权限闸前置 `requireUser()`（原挂法 req.user 恒空 → 受控机对所有人 404）；②畸形路径 id（`/1.5/pause`）一律 404——此前 `parseInt('1.5')=1` 绕过机级权限真打到机器（01-01 生产实锤）；③`accessCode`/`serial` 不再随 `/api/printers`·`/available`·`/:id` DTO 下发（`getApiStates` 解构剥除 + `toPublicDto` 出口剥离；内部凭证路径改读原始对象）；④WS 画面中继补 observe 权限；⑤permStore/specialSlotsStore 原子写+损坏隔离（权限档损坏=非 admin fail-closed）；⑥paramModel 默认路径迁数据区（不再每次部署被 push 清掉）；⑦`/api/health` 匿名不回 stores 明细；⑧备份面补 dispatch-state/perm-groups/special-slots/param-model/quiet-backlog 五类。
 - **分发链审查修复**：v236 预登记窗口内落盘的重启恢复以 printing 为准不回队（防同任务双份/双打）；回执丢失认领补齐「开打成功才写」字段（自动切片件关续件+供料映射重建）与文件名精确匹配（防直打短名认领无关单）；维护模式下对账照跑；取件码/页面回执按绑定 printerId 摘闸、仅真摘闸才清机；dequeue 同摘 `recover-` 恢复闸；巡检续件分支清 activeTask；**本系统 API 下发的暂停不再被当「机端自动暂停」群播/DM/早期失败熔断**（selfPauseAt 60s 窗口标记）。
 - **测试纪律**：新增 `test/v240-management-ui-test.js`（12 项）/`test/v240-security-fix-test.js`（12 项，HTTP 级迷你 app 验闸挂序与损坏语义）/`test/v240-dispatch-fix-test.js`（9 项）；visual-replay 回放矩阵加「已知 FAIL 白名单+白名单外新 FAIL 即红」棘轮；v201 窗口通道零用例即失败；external-print 恒真占位断言改真断言；flashforge/local-reservation 两测试机队清零（防 require 即连生产机）。
+
+## 特种槽机端料名=占位符（v124 特种隔离的配套口径，2027-01-01 补记）
+
+特种耗材太冷门，AMS 预设料型列表里没有对应品牌/种类，装载人只能**随手选个占位**（如「PETG」「GFG60」）——机端申报的料名**不代表真实材料**。隔离清单（`printer-special-slots.json`，观察台/审批台 🧪 标注的槽位）里的槽一律如此。01-01 实例：H2D AMS 0 在特种清单内、机端报「PETG」而实际装的是特种料——凡对特种槽做材料判定、风险提示、单据料型一致性核对，**不得采信其机端申报料名**，以隔离清单为准。
