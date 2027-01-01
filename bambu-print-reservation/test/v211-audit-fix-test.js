@@ -133,8 +133,11 @@ function check(name, fn) {
 
   await check('直打守护：paused 路径本来就是机器级（无单也播报）——回归锚防退化', () => {
     const disp = fs.readFileSync(path.join(__dirname, '../src/services/dispatcher.js'), 'utf8');
-    const at = disp.indexOf("机端自动暂停：");
+    // v240：paused 分支外层包了自源暂停短路（selfPause → 手动暂停不播报），「机端自动暂停：」首现
+    // 在 v240 注释/自源块——锚改定播报调用的模板串本体（唯一），断言其后的单据行条件化仍在
+    const at = disp.indexOf("`机端自动暂停：${reasonLine}");
     const seg = disp.slice(at, at + 400);
+    assert.ok(at > 0, '机端自动暂停播报调用在位');
     assert.ok(seg.includes("task ? `单据："), '单据行条件化（无单也发播报）');
   });
 

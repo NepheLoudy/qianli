@@ -38,7 +38,34 @@ router.get('/queue', requireUser(), (req, res) => {
   });
 });
 
-// 原样保留的历史双注册（原 index.js 同文件先后注册两份完全相同的
+// v240 分发流水线（曼波 01-01「管理系统 ui 继续设计和迭代 ui 并创造新功能落地」）：
+// 数据看板「🧭 分发流水线」卡片的数据口——「卡在哪、卡了多久、谁被谁挡住」此前要翻
+// 队列页/审批台/机队卡三处拼。分桶规则全在纯函数 pure.pipelineStages（单测直测），
+// 本端点只负责把三份快照按它要的形状拼起来；字面路径，留在 :id 段之前（组纪律）。
+router.get('/pipeline', requireUser(), (req, res) => {
+  try {
+    const { pipelineStages } = require('../services/dispatch/pure');
+    const printerManager = require('../printer/manager');
+    // 机队只透出分桶要用的四个字段——不带 host/accessCode/serial（凭证不出服务端）
+    const fleet = printerManager.getApiStates().map((p) => ({
+      id: p.id, name: p.name, stateStale: !!p.stateStale, holdAutoReleaseMs: p.holdAutoReleaseMs ?? null,
+    }));
+    const body = pipelineStages({
+      now: Date.now(),
+      fleet,
+      queue: dispatcher.getQueueSnapshot(),
+      printing: dispatcher.getPrintingSnapshot(),
+      holds: dispatcher.listReceiptHold(),
+      holdAt: dispatcher.receiptHoldAt,
+      visualPending: [...dispatcher.visualPending.keys()],
+      storageHold: dispatcher.listStorageHold(),
+      givenUp: dispatcher.listGivenUp(),
+    });
+    res.json(Object.assign({ at: Date.now() }, body));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 // app.get('/api/dispatch/queue')——Express 先注册先匹配，第二份恒为死注册，不构成
 // 行为差异；D 线拆分照原序搬运，去留待专门批次裁定，此处不得静默合并）
 router.get('/queue', requireUser(), (req, res) => {

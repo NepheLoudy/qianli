@@ -250,8 +250,8 @@ async function main() {
     assert.strictEqual(row.holdAt, holdAt0, '持闸单 holdAt=receiptHoldAt');
     assert.deepStrictEqual(
       Object.keys(row),
-      ['position', 'applicationNo', 'fileName', 'materialType', 'color', 'isUrgent', 'applicant', 'recordId', 'assignedPrinter', 'remaining', 'estMinutes', 'holdAt'],
-      '只加 holdAt 字段不改既有字段'
+      ['position', 'applicationNo', 'fileName', 'materialType', 'color', 'isUrgent', 'applicant', 'recordId', 'assignedPrinter', 'remaining', 'estMinutes', 'holdAt', 'enqueuedAt'],
+      '只加字段不改既有字段（holdAt=E-4；enqueuedAt=v240 分发流水线「等了多久」数据源）'
     );
     // 清理
     dispatcher._gateClear('7');

@@ -259,13 +259,17 @@ t('下次拍摄前补归位：链路恢复 → 账清零起点恢复；仍失败
 
 // ============================================================
 console.log('— ⑤ 基准 provenance + 源码锚 —');
-t('liftPlanKey：定高机 cal:<dir>/<步长>/<步数>，非定高机 first-shot；stale 判定', () => {
+t('liftPlanKey：定高机 cal:<dir>/<步长>/<步数>（H2D/X1C 均定高，v240）；stale 判定', () => {
   assert.strictEqual(visualEvidence.liftPlanKey(resolveLiftPlan({ name: 'H2D', model: 'H2D' })), 'cal:1/40/3');
-  assert.strictEqual(visualEvidence.liftPlanKey(resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' })), 'first-shot');
+  assert.strictEqual(visualEvidence.liftPlanKey(resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' })), 'cal:1/40/1', 'v240：X1C 改定高（−40 一步）');
+  // v240 回放 01-01 实案：生产 X1C 老基准的 provenance 是 first-shot（12-29 校准后高位首拍）
+  // → 新定高计划下判「协议不一致」→ _rebaselineIfAged 在板空窗口自动重采（升板位基准）
+  visualEvidence.writeBaselineProvenance('X1C', { plan: 'first-shot', planDesc: '原位首拍（非定高机）', calibrated: false, frame: 'rebaseline-x.jpg', source: 'test' });
+  assert.strictEqual(visualEvidence.baselineProvenanceStale('X1C', resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' })), true, '旧 first-shot 基准 ≠ 新定高协议=不一致→触发重采');
   assert.strictEqual(visualEvidence.baselineProvenanceStale('H2D', resolveLiftPlan({ name: 'H2D' })), true, '无 provenance=协议不一致');
   visualEvidence.writeBaselineProvenance('H2D', { plan: 'cal:1/40/3', planDesc: 'x', calibrated: true, frame: 'f.jpg', source: 'test' });
   assert.strictEqual(visualEvidence.baselineProvenanceStale('H2D', resolveLiftPlan({ name: 'H2D' })), false, '协议一致=可比');
-  assert.strictEqual(visualEvidence.baselineProvenanceStale('H2D', resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' })), true, '非定高计划（首拍原位）≠ 定高协议=不一致');
+  assert.strictEqual(visualEvidence.baselineProvenanceStale('H2D', resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' })), true, 'H2D 基准(cal:1/40/3) ≠ X1C 计划(cal:1/40/1)=不一致');
 });
 t('源码锚：录像索引死链修复 / 维护模式落档 / 外挂登记收窄 / 任务变迁清 Z 账', () => {
   const d = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dispatcher.js'), 'utf8');

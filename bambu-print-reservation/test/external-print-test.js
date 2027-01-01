@@ -206,11 +206,16 @@ async function main() {
       assert.ok(lightCalls.length >= 2, `灯控调用 ${lightCalls.length} 次`);
       assert.strictEqual(lightCalls[0].on, true, '先开灯');
       assert.strictEqual(lightCalls[lightCalls.length - 1].on, false, '后关灯');
-      // busy 保护：拍照期间 sweep 不碰灯
+      // busy 保护：拍照期间 sweep 不碰灯（v240：原断言 `... && false` 恒真=占位——改为真断言）。断言紧跟巡检
+      // **同步**做（灯控在 sweep 内同步发起，桩同步记录）——不隔 await，前面用例遗留的异步灯控不会混进计数
       dispatcher._visualLightBusy.add(9);
+      dispatcher._manualLightOn.set(9, Date.now() - 40 * 60 * 1000); // 即使人工灯已超时，busy 期间也不得动灯
+      const callsBefore = lightCalls.length;
       dispatcher.sweepChamberLights(Date.now());
-      assert.ok(!lightCalls.some((c) => c.on === false && c === lightCalls[lightCalls.length - 1] && false), '占位');
+      assert.strictEqual(lightCalls.length, callsBefore, `busy 期间灯巡检不得调用灯控（被调 ${lightCalls.length - callsBefore} 次）`);
+      assert.ok(dispatcher._manualLightOn.has(9), 'busy 期间人工灯记录不被巡检消费');
       dispatcher._visualLightBusy.delete(9);
+      dispatcher._manualLightOn.delete(9);
       // 人工开灯 30min → 自动关
       manager.getApiStates = () => [{ id: 9, name: 'H2D-EXT', model: 'H2D', brand: 'bambu', autoDispatch: true, status: '空闲', lights: { chamber: 2 } }];
       const t0 = Date.now() - 31 * 60 * 1000;

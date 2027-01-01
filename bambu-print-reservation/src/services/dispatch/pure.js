@@ -958,6 +958,109 @@ function directSpecialSlotHit(rawPrint, fleetPrinter, specialSlots) {
   return { hit: matched.length > 0, ids, slotNames, matched };
 }
 
+/**
+ * v240 分发流水线分桶（曼波 01-01「管理系统 ui 继续设计和迭代 ui 并创造新功能落地」；纯函数，
+ * GET /api/dispatch/pipeline 与单测共用——输入全部是快照形状，不依赖 dispatcher 实例）。
+ *   queue[]        = getQueueSnapshot() 元素：assignedPrinter=机名、holdAt=被取件闸挡住的挂闸时刻、enqueuedAt
+ *   printing[]     = getPrintingSnapshot() 元素（printer=机名）
+ *   holds[]        = listReceiptHold() 元素（printerId、recordId）；holdAt=Map(printerId→挂闸时刻 ms)
+ *   visualPending[]= 等（人工/视觉）确认的 recordId 数组
+ *   fleet[]        = getApiStates() 元素（id/name/stateStale/holdAutoReleaseMs）
+ *   storageHold[]/givenUp[] = 存储滞留 / 放弃池清单（只计数）
+ * 阻塞归因优先级（一单只落一个原因，取最靠前的那道闸）：被取件闸挡（holdAt）> 指定机离线 >
+ *   指定机在打 > 等视觉确认 > 排队中。未指定机的单只可能落「等视觉确认/排队中」。
+ * 时间口径：waitedMin/autoReleaseInMin 缺时间戳一律 null（不得用 0 顶替——0 会被读成「刚开始等」）。
+ */
+function pipelineStages(input = {}) {
+  const now = Number(input.now) > 0 ? Number(input.now) : Date.now();
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  const queue = arr(input.queue);
+  const printing = arr(input.printing);
+  const holds = arr(input.holds);
+  const visualPending = arr(input.visualPending).map(String);
+  const fleet = arr(input.fleet);
+  const holdAtMap = input.holdAt instanceof Map ? input.holdAt : new Map();
+  const mins = (ms) => (Number.isFinite(ms) && ms > 0 ? Math.max(0, Math.round((now - ms) / 60000)) : null);
+
+  const printingByPrinter = new Map();
+  for (const p of printing) {
+    const name = String((p && p.printer) || '');
+    if (name && !printingByPrinter.has(name)) printingByPrinter.set(name, p);
+  }
+  const holdByPrinterId = new Map();
+  for (const h of holds) if (h && h.printerId != null) holdByPrinterId.set(String(h.printerId), h);
+  const fleetByName = new Map();
+  for (const f of fleet) if (f && f.name != null) fleetByName.set(String(f.name), f);
+
+  const stuck = [];
+  let waitingHold = 0;
+  for (const q of queue) {
+    const rec = q || {};
+    const recordId = rec.recordId != null ? String(rec.recordId) : '';
+    const assigned = rec.assignedPrinter ? String(rec.assignedPrinter) : null;
+    const fp = assigned ? fleetByName.get(assigned) : null;
+    let blocking = '排队中';
+    if (rec.holdAt) {
+      const hold = fp ? holdByPrinterId.get(String(fp.id)) : null;
+      blocking = `取件闸(${hold && hold.recordId != null ? hold.recordId : '上一单'})`;
+      waitingHold++;
+    } else if (assigned) {
+      if (!fp || fp.stateStale) blocking = '机离线';
+      else if (printingByPrinter.has(assigned)) blocking = `机在打(${assigned})`;
+      else if (visualPending.includes(recordId)) blocking = '等视觉确认';
+    } else if (visualPending.includes(recordId)) {
+      blocking = '等视觉确认';
+    }
+    stuck.push({
+      applicationNo: rec.applicationNo != null ? rec.applicationNo : null,
+      recordId: rec.recordId != null ? rec.recordId : null,
+      fileName: rec.fileName != null ? rec.fileName : null,
+      applicant: rec.applicant != null ? rec.applicant : null,
+      assignedPrinter: assigned,
+      isUrgent: !!rec.isUrgent,
+      holdAt: Number.isFinite(rec.holdAt) && rec.holdAt > 0 ? rec.holdAt : null,
+      waitedMin: mins(rec.enqueuedAt),
+      blocking,
+    });
+  }
+  // 等时长降序；无时间戳的排最后（彼此保持原顺序）
+  stuck.sort((a, b) => (a.waitedMin == null ? (b.waitedMin == null ? 0 : 1) : (b.waitedMin == null ? -1 : b.waitedMin - a.waitedMin)));
+
+  const holdRows = holds.map((h) => {
+    const pid = h && h.printerId != null ? String(h.printerId) : '';
+    const fp = fleet.find((f) => f && String(f.id) === pid) || null;
+    const sinceMs = Number.isFinite(holdAtMap.get(h && h.printerId)) ? holdAtMap.get(h && h.printerId) : null;
+    const autoMs = fp && Number.isFinite(fp.holdAutoReleaseMs) && fp.holdAutoReleaseMs > 0 ? fp.holdAutoReleaseMs : null;
+    let autoReleaseInMin = null;
+    if (autoMs && sinceMs) autoReleaseInMin = Math.max(0, Math.ceil((autoMs - (now - sinceMs)) / 60000));
+    return {
+      printerId: h && h.printerId != null ? h.printerId : null,
+      printer: fp ? fp.name : null,
+      recordId: h && h.recordId != null ? h.recordId : null,
+      since: sinceMs,
+      heldMin: mins(sinceMs),
+      autoReleaseMs: autoMs,
+      autoReleaseInMin,
+    };
+  });
+
+  return {
+    stages: {
+      queued: queue.length,
+      waitingHold,
+      waitingVisual: visualPending.length,
+      printing: printing.length,
+      receiptHold: holds.length,
+      givenUp: arr(input.givenUp).length,
+      storageHold: arr(input.storageHold).length,
+      offlinePrinters: fleet.filter((f) => f && f.stateStale).length,
+    },
+    printing,
+    holds: holdRows,
+    stuckTop: stuck.slice(0, 5),
+  };
+}
+
 module.exports = {
   parseHmsTs,
   freshHmsCount,
@@ -998,4 +1101,5 @@ module.exports = {
   loadTaskFile,
   fileMagicOk, // v194：文件头 magic 校验（内容级定位判据③，单测覆盖）
   locateLocalCopy, // v194：内容级校验定位本地副本（放弃池恢复兜底）
+  pipelineStages, // v240：分发流水线分桶（GET /api/dispatch/pipeline）
 };

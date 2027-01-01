@@ -1335,12 +1335,47 @@ async function decodeGray(jpegPath) {
   } catch { return null; }
 }
 
+// v240（2027-01-01 曼波「管理系统 ui 继续设计和迭代」）：最近一次板面判定留痕（进程内存态，服务重启即清）。
+// 01-01 X1C 被细网格误拦 7.5h 的根因（基准拍摄协议 vs 验收协议不一致）此前只能 SSH 翻日志看帧才知道；
+// 观察台「🔬 视觉诊断」面板经 getLastVerdict 直接读：判定时间/结论/帧/否决说明或错误。
+// 只包导出口 analyzeBedPlate（判定链与路由都走它），内部直调 analyzeBedPlateV2 的既有路径不受影响。
+const LAST_VERDICT = new Map(); // printerName → { at, frame, empty?, note?, error? }
+function withLastVerdict(fn) {
+  return async function (printerName, jpegPath, ...rest) {
+    const frame = String(jpegPath || '');
+    try {
+      const verdict = await fn.call(this, printerName, jpegPath, ...rest);
+      LAST_VERDICT.set(String(printerName), { at: Date.now(), frame, empty: verdict ? verdict.empty : null, note: String((verdict && verdict.note) || ''), detail: pickVerdictDetail(verdict) });
+      return verdict;
+    } catch (err) {
+      LAST_VERDICT.set(String(printerName), { at: Date.now(), frame, error: String((err && err.message) || err) });
+      throw err;
+    }
+  };
+}
+/** 判定结果里适合面板直读的原始字段（只取标量，不带块矩阵/大对象） */
+function pickVerdictDetail(verdict) {
+  const out = {};
+  if (!verdict || typeof verdict !== 'object') return out;
+  for (const k of ['cautious', 'lowBed', 'veto', 'reason', 'verdict', 'by', 'diffPct', 'pixelDiff', 'planDesc', 'softVerdict']) {
+    const v = verdict[k];
+    if (v !== undefined && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null)) out[k] = v;
+  }
+  return out;
+}
+function getLastVerdict(printerName) {
+  const v = LAST_VERDICT.get(String(printerName));
+  return v ? Object.assign({ sinceMin: Math.max(0, Math.round((Date.now() - v.at) / 60000)) }, v) : null;
+}
+
 module.exports = {
-  compareWithBaseline, analyzeBedPlate: analyzeBedPlateV2, extractFeatures, baselineFeatures,
+  compareWithBaseline, analyzeBedPlate: withLastVerdict(analyzeBedPlateV2), extractFeatures, baselineFeatures,
   saveBaseline, readBaseline, hasBaseline, baselinePath, BASELINE_SUFFIX,
   bedPosGate, locatePlateRegion, windowOccupiedEvidence, fineObjectScan,
   // v221：基准拍摄协议（provenance）
   baselineProvenancePath, readBaselineProvenance, writeBaselineProvenance, liftPlanKey, baselineProvenanceStale,
+  // v240：最近一次判定留痕（观察台视觉诊断面板读口）
+  getLastVerdict,
   /** v200：取某帧的板位几何（板位档案采集/标定用） */
   async bedGeometry(jpegPath, opts = null) {
     try {

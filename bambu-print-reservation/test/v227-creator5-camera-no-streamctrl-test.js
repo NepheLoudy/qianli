@@ -60,7 +60,9 @@ t('静态锚：flashforge.js 定义并导出 isCreator5Model + 手册口径注�
 
 t('静态锚：PRINTER-LAN-API 手册勘正（旧「与 5M 同构需 open」口径退役）', () => {
   const md = fs.readFileSync(path.join(__dirname, '../PRINTER-LAN-API.md'), 'utf8');
-  assert.ok(md.includes('v227 起本仓 MJPEG 代理对 Creator 5 系列'), '勘正条文在位');
+  // v240 锚随 v239 文档重写更新：条文改为「停发 streamCtrl open/close」（去掉加粗符取稳定子串，避免再被排版改动打漂）
+  assert.ok(md.includes('停发 streamCtrl open/close'), '勘正条文在位（v227 起 Creator 5 系列停发 streamCtrl）');
+  assert.ok(md.includes('1.9.9 实测推翻此口径'), 'v239 勘误在位：1.9.9 上 close 被兑现（不再写「全系 no-op」）');
   assert.ok(!md.includes('与 5M 系同构——需 `streamCtrl_cmd open` 开流'), '旧的「同构需 open」断言已删');
 });
 

@@ -65,9 +65,10 @@ const CALIB = {
     ['X1C', 'x1c-backglow-empty.jpg', null, false, 'X1C 背光空板（应不拦）'],
   ];
   console.log('\n— 窗口通道逐帧判定 —');
+  let missingCases = 0; // v240：夹具全缺时此前 0/0 静默通过——现在零用例即失败
   for (const [m, file, altBase, shouldHit, label] of cases) {
     const fp = path.join(REPLAY, m, file);
-    if (!fs.existsSync(fp)) { console.log(`  缺帧 ${m}/${file}`); continue; }
+    if (!fs.existsSync(fp)) { console.log(`  缺帧 ${m}/${file}`); missingCases++; continue; }
     // 替代基准（事故形态需要老基准）
     const defaultBase = path.join(REPLAY, m, 'standard-empty.jpg');
     const tmp = path.join(REPLAY, m, '.bak');
@@ -99,6 +100,11 @@ const CALIB = {
   ok('judgeWindowOccupied 超阈值命中',
     vw.judgeWindowOccupied({ dDark: 5.0, dEdge: 0.5, dChroma: 0.9 }, { occDark: 3 }).hit === true);
 
+  // v240 审查修复（架构工位 P1 恒绿用例）：夹具全缺时此前 0/0 静默通过——现在零用例即失败
+  if (cases.length - missingCases <= 0) {
+    console.log('  ✗ 窗口通道零用例执行（夹具帧全缺）');
+    fail++;
+  }
   restore(); // 还原夹具档案（不污染后续回放矩阵）
   console.log(`\n— v201 逐机板位窗口通道：${pass} 通过 / ${fail} 失败 —`);
   process.exit(fail ? 1 : 0);

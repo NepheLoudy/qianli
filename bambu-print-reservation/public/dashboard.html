@@ -34,6 +34,8 @@
   .weekCol .wkDone { position: absolute; inset: auto 0 0 0; background: color-mix(in srgb, var(--ok) 40%, transparent); }
   .weekCol .wkCap { font-size: 10px; color: var(--subtle); white-space: nowrap; }
   .weekCol .wkNum { font-size: 11px; color: var(--muted); }
+  /* v240 分发流水线：阶段 chips（观察台队列总览同款 qk-badge） */
+  .qk-badge { font-size: 11.5px; border: 1px solid; padding: 1px 8px; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -66,6 +68,13 @@
     <p class="section-label">Activity</p>
     <h2>🔥 近 12 周提单热力 <span class="sub">——每格一天 · hover 当日摘要 · 点击展开当日单据</span></h2>
     <div class="viz-card viz-grid" id="heatmapCard"></div>
+  </div>
+
+  <!-- v240：分发流水线（阶段计数 + 在打/闸清单 + 滞留 Top 5）——数据口 GET /api/dispatch/pipeline -->
+  <div class="card">
+    <p class="section-label">Pipeline</p>
+    <h2>🧭 分发流水线 <span class="sub">——卡在哪 · 卡了多久 · 被谁挡住（每 60s 刷新；v240 落地）</span></h2>
+    <div id="pipelineCard"><div class="detail">加载中…</div></div>
   </div>
 
   <div class="grid2">

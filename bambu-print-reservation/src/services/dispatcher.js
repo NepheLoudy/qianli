@@ -233,7 +233,10 @@ function sendFailureReport(printerName, reason, detail, throttleKey) {
       ].filter(Boolean).join('\n'),
     );
     require('../feishu/bot').sendMessage(card, config.bot.alertWebhookUrl)
-      .then(() => console.log(`[报错群播] 已发 3D 打印群：${printerName} ${String(reason || '').slice(0, 60)}`))
+      // v240：sendMessage 未配置 webhook 时返回 null（跳过发送）——此前照打「已发」，测试/无钩子环境日志撒谎
+      .then((sent) => console.log(sent === null
+        ? `[报错群播] 未配置 webhook，跳过：${printerName} ${String(reason || '').slice(0, 60)}`
+        : `[报错群播] 已发 3D 打印群：${printerName} ${String(reason || '').slice(0, 60)}`))
       .catch((err) => console.error('[报错群播] 发送失败:', err.message));
   } catch (err) {
     console.error('[报错群播] 组装失败:', err.message);
@@ -599,165 +602,175 @@ class Dispatcher {
             console.warn('[视觉] 校准后自动归零异常:', err.message));
         }
       } else if (event === 'paused') {
-        // v125 机端自动暂停群播（曼波令实案 R20261120-001：HMS 警告触发 PAUSE，通知链
-        // 全哑——「暂停」不是 failed 事件）。机端报错自动停机=运维信号 → 3D 打印群报告
-        // （sendFailureReport 自带 30 分钟同机同因节流）。任务保持在打印池（暂停可恢复），
-        // 人到机器旁处理即可，恢复继续打不打断队列。
-        // v155i（曼波实案 2026-11-29 H2D 断料暂停 HMS 131073）：报错码接 errorCodes 人话
-        // 翻译 + 可执行动作——「耗材用尽→人工续料后点恢复」直接进群播，不再只报裸码。
-        const hmsTail = Array.isArray(printer.hms) && printer.hms.length
-          ? printer.hms[printer.hms.length - 1] : null;
-        const hmsCode = hmsTail ? String(hmsTail.code || hmsTail.attr || '') : '';
-        const progress = Number(printer.progress) || 0;
-        const hmsVal = Number(hmsTail && (hmsTail.code || hmsTail.attr)) || 0;
-        const ec = require('./errorCodes');
-        // v178 P1（审查工位D P1-1）：HMS 条目是 attr(段)+code 双字段——原只拼单值走
-        // describeHmsDecimal，段被丢弃时 describeHms 查不到（0300-8015 断料形态 →
-        // 0000-8015 miss → fallback 强拼 0200-8015 也 miss → null 播裸码「HMS 未知」，
-        // C5P 暂停群播时序缝隙实案同源）。双字段形态直接 describeHms(attr, code) 精确
-        // 命中；单字段才走十进制拆键
-        let hmsDesc = null;
-        let hmsKeyText = '';
-        if (hmsVal > 0) {
-          const hAttr = Number(hmsTail && hmsTail.attr) || 0;
-          const hCode = Number(hmsTail && hmsTail.code) || 0;
-          // v183 全码优先：attr 高 32 位真含模块号时拼 16 位四段全码查 FULL_HMS
-          // （0C00-0100-0001-0004=LiDAR 镜头脏类——半截码查不到真正语义）；
-          // 键文案用全码字符串；attr 高 16 位为 0（半截形态）返回 null 走旧逻辑
-          hmsDesc = ec.describeHmsFull(hAttr, hCode);
-          if (hmsDesc) hmsKeyText = ec.hmsFullCode(hAttr, hCode) || '';
-          if (!hmsDesc && hAttr > 0 && hCode > 0) {
-            hmsDesc = ec.describeHms(hAttr, hCode);
-            if (hmsDesc) hmsKeyText = `${(hAttr & 0xffff).toString(16).padStart(4, '0')}-${(hCode & 0xffff).toString(16).padStart(4, '0')}`;
-          }
-          if (!hmsDesc) hmsDesc = ec.describeHmsDecimal(hmsVal);
-        }
-        // v155q（曼波令「c5p 的报错识别和播报机制也没有做」）：闪铸暂停走 errorCode 通道
-        // （报文 E0163 字母数字串，/detail 原始字段）——此前只读拓竹 HMS/failReason，
-        // 闪铸暂停永远「HMS 未知」。C5P 断料暂停 E0163 实锤（status:pause + errorCode）。
-        const ffCode = String(printer.errorCode || '').trim();
-        const ffDesc = ffCode ? ec.describeFlashforge(ffCode) : null;
-        // v222b：断料码族 + 本单料路（计算上移到播报之前）——07FF 断料码是「挤出机侧没料」，
-        // 外挂与 AMS 两路共用；AMS 态下（机器报无装载，candidateTrays 二态归 AMS）下发的
-        // AMS 单也会以同一码暂停——料管已换到外挂但料还没填进去的半途态、或 AMS 槽真没料。
-        // 播报文案与「外挂盘不可用」登记都必须带「本单走哪条道」：否则码表文案
-        // 「外挂料盘耗材用尽」会把人引去查外挂盘，登记还会把通着的那路拉黑 2h（错上加错）。
-        // v211（审查 A 域 P0 实锤：判据形状错配整链死路）：HMS 条目是 {attr,code} 双字段，
-        // rawCode 若拿十进制/镜像值拼不出四段全码，isSpoolSpentCode 永不命中——用 hmsFullCode
-        // 从 attr/code 拼真全码优先喂判据。判定失败按「非断料码/通道未知」降级，不阻塞暂停播报。
-        let rawCode = '';
-        let spoolCode = false;
-        let feed = 'unknown';
-        try {
-          const fullCodeText = (hmsTail && Number(hmsTail.attr) > 0 && Number(hmsTail.code) > 0)
-            ? (ec.hmsFullCode(Number(hmsTail.attr), Number(hmsTail.code)) || '')
-            : '';
-          rawCode = fullCodeText || hmsCode || printer.failReason || printer.printError || '';
-          spoolCode = require('./spoolUnavailable').isSpoolSpentCode(rawCode);
-          feed = taskFeedChannel(task && task.amsMapping2);
-        } catch (err) {
-          console.warn('[分发] 断料码/本单料路判定失败（按未知处理，不阻塞暂停播报）:', err.message);
-        }
-        let reasonLine;
-        let actionLine;
-        if (hmsDesc) {
-          // v178 P1：键显示用真实 attr/code 双字段（原 hmsVal 拼值在双字段形态下是错键）
-          const keyText = hmsKeyText || `${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')}`;
-          reasonLine = `${hmsDesc.desc}（HMS ${keyText} / ${hmsCode}）`;
-          actionLine = `——${hmsDesc.action}`;
-          // v222b：本单走 AMS 的断料——断的不可能是外挂盘，码表文案与动作按实际料路改写
-          const pauseNote = amsSpentPauseNote(spoolCode, feed);
-          if (pauseNote) {
-            reasonLine += pauseNote.reasonSuffix;
-            actionLine = pauseNote.action;
-          }
-        } else if (ffDesc) {
-          reasonLine = `${ffDesc.desc}（闪铸码 ${ffCode}）`;
-          actionLine = `——${ffDesc.action}`;
-        } else {
-          reasonLine = `HMS ${hmsCode || printer.failReason || printer.printError || (ffCode ? `闪铸码 ${ffCode}（待真机核对语义）` : '未知')}`;
-          actionLine = '——打印已挂起等人工处理，恢复后继续';
-        }
-        sendFailureReport(
-          printer.name,
-          `机端自动暂停：${reasonLine}${progress ? `（进度 ${progress}%）` : ''}${actionLine}`,
-          task ? `单据：${task.applicationNo || task.recordId}（${(task.fileName || '').slice(0, 50)}）` : '',
-          'paused',
-        );
-        // v204（12-23 曼波「双态隔离」裁决）：机端报「外挂料盘耗材用尽/未检测到」
-        // （HMS 07FE/07FF-2000-0002-0001/0002）= **供料通道失效的实锤**——登记着料但机器送不出
-        // （盘没插进机器 / 料传感器摆臂卡滞）。此时把该机外挂盘登记为不可用（TTL 内自动
-        // 分发不再选它）——治 X1C R20261222-009 实案：AMS 三槽是普通 PETG、外挂登记 PETG-CF，
-        // 单喷嘴互斥规则把池收窄到只剩外挂 CF → CF 单被确定性映射到送不出料的外挂盘 →
-        // 开打 275 秒 PAUSE progress=0 → v159c 熔断当「文件级失败」取消（单白跑+料白耗）。
-        // 关键：熔断的语义是「文件级失败」，而本例真因是**供料通道失效**——本条登记
-        // 让下一单不再踩同一个坑（改走 AMS 或转人工），并把真因写进日志。
-        // v222b：登记方向先看本单走哪条料路——07FF 断料码外挂与 AMS 两路共用（判据
-        // fullCodeText/rawCode 与 feed 已上移到播报之前）。本单映射全走 AMS 时断的不可能是
-        // 外挂 → 不登记外挂（否则把通着的那路拉黑 2h，错上加错）；机端直打/无在册任务通道
-        // 未知，维持原登记语义。AMS 侧对称登记（本单走 AMS 断料 → 该槽/通道暂不可用）语义待裁决。
-        if (spoolCode) {
-          try {
-            if (feed === 'ams') {
-              console.warn(`[外挂盘] ${printer.name} 断料码 ${rawCode}，但本单映射走 AMS——不登记外挂盘（断的不是外挂；单 ${task.applicationNo || task.recordId}）`);
-            } else {
-              require('./spoolUnavailable').mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
+          // v240（01-01 生产实锤：我方 API 发的 pause 被 jobEvent 播成「机端自动暂停：HMS 未知」进群、DM 积压）：
+          // 本系统自己下发的暂停（观察台/主界面按钮、脚本 API）不是机端故障——manager.pausePrintOnPrinter 记
+          // selfPauseAt，这里 60s 窗口内命中的 paused 事件只留痕（日志+单据历史），不群播/不 DM「自动暂停」/
+          // 不登记外挂盘/不走早期失败熔断（开打 5 分钟内 progress=0 的手动暂停此前会被熔断取消！）
+          const selfPause = (() => { try { return printerManager.consumeSelfPause(printer.id); } catch { return null; } })();
+          if (selfPause) {
+            console.log(`[分发] ${printer.name} 手动暂停（${selfPause.by}，via ${selfPause.via}）——不按机端自动暂停处理`);
+            if (task) storeSafe(() => reservationStore.appendHistory(task.recordId, `⏸ 手动暂停（${selfPause.by}）——界面/API 操作，恢复后继续`), 'paused-manual');
+          } else {
+          // v125 机端自动暂停群播（曼波令实案 R20261120-001：HMS 警告触发 PAUSE，通知链
+          // 全哑——「暂停」不是 failed 事件）。机端报错自动停机=运维信号 → 3D 打印群报告
+          // （sendFailureReport 自带 30 分钟同机同因节流）。任务保持在打印池（暂停可恢复），
+          // 人到机器旁处理即可，恢复继续打不打断队列。
+          // v155i（曼波实案 2026-11-29 H2D 断料暂停 HMS 131073）：报错码接 errorCodes 人话
+          // 翻译 + 可执行动作——「耗材用尽→人工续料后点恢复」直接进群播，不再只报裸码。
+          const hmsTail = Array.isArray(printer.hms) && printer.hms.length
+            ? printer.hms[printer.hms.length - 1] : null;
+          const hmsCode = hmsTail ? String(hmsTail.code || hmsTail.attr || '') : '';
+          const progress = Number(printer.progress) || 0;
+          const hmsVal = Number(hmsTail && (hmsTail.code || hmsTail.attr)) || 0;
+          const ec = require('./errorCodes');
+          // v178 P1（审查工位D P1-1）：HMS 条目是 attr(段)+code 双字段——原只拼单值走
+          // describeHmsDecimal，段被丢弃时 describeHms 查不到（0300-8015 断料形态 →
+          // 0000-8015 miss → fallback 强拼 0200-8015 也 miss → null 播裸码「HMS 未知」，
+          // C5P 暂停群播时序缝隙实案同源）。双字段形态直接 describeHms(attr, code) 精确
+          // 命中；单字段才走十进制拆键
+          let hmsDesc = null;
+          let hmsKeyText = '';
+          if (hmsVal > 0) {
+            const hAttr = Number(hmsTail && hmsTail.attr) || 0;
+            const hCode = Number(hmsTail && hmsTail.code) || 0;
+            // v183 全码优先：attr 高 32 位真含模块号时拼 16 位四段全码查 FULL_HMS
+            // （0C00-0100-0001-0004=LiDAR 镜头脏类——半截码查不到真正语义）；
+            // 键文案用全码字符串；attr 高 16 位为 0（半截形态）返回 null 走旧逻辑
+            hmsDesc = ec.describeHmsFull(hAttr, hCode);
+            if (hmsDesc) hmsKeyText = ec.hmsFullCode(hAttr, hCode) || '';
+            if (!hmsDesc && hAttr > 0 && hCode > 0) {
+              hmsDesc = ec.describeHms(hAttr, hCode);
+              if (hmsDesc) hmsKeyText = `${(hAttr & 0xffff).toString(16).padStart(4, '0')}-${(hCode & 0xffff).toString(16).padStart(4, '0')}`;
             }
-          } catch (err) {
-            console.warn('[分发] 外挂盘不可用登记失败:', err.message);
+            if (!hmsDesc) hmsDesc = ec.describeHmsDecimal(hmsVal);
           }
-        }
-        if (task) {
-          storeSafe(() => reservationStore.appendHistory(task.recordId,
-            `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');
-          // v160 F2（全量审查 D 线 P0 实案：A5P 断料暂停夜间零 DM，申请人可能永远不知道）：
-          // 暂停即 DM 申请人（含人话原因+可执行动作）——静默期自动积压晨发；30min 同单节流
-          storeSafe(() => {
-            require('./reservation').notifyApplicantDm(task.recordId,
-              `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)}）在 ${printer.name} 上自动暂停：${reasonLine}${actionLine}${progress ? `（当前进度 ${progress}%）` : ''}`);
-          }, 'paused-dm');
-          // v159c 熔断（曼波令「文件到机子断了的报错程序应该主动熔断取消掉打印并通知其报错
-          // 而不是让我手动取消」——R20261202-008 实案：14:04:15 开打 → 14:05:52 HMS 196649
-          // （0300-0029 运动控制段）暂停 progress=0 → 只播报等人工，曼波被迫手动取消）：
-          // **start 后 EARLY_FAIL_MS 内 progress=0 的暂停 = 文件级失败**（切片设置/文件问题，
-          // 机器根本没打起来）→ 主动熔断：取消任务+通知申请人，不占机器不等人。
-          // progress>0 的暂停（断料/堵料等打印中问题）仍走「等人工处理」语义，不熔断。
-          const EARLY_FAIL_MS = Number(process.env.EARLY_FAIL_ABORT_MS || 5 * 60 * 1000);
-          const startedAt = task.startedAt ? Number(task.startedAt) : null;
-          const withinEarly = startedAt && (Date.now() - startedAt) < EARLY_FAIL_MS;
-          // v232（2026-12-29 H2D R20261229-006 实案，曼波「可以」）：可恢复暂停码（如 0500-808C
-          // 打印板偏移/对齐检测假阳性——H2D AI 对齐检测板放正也会刹停，屏幕点「忽略并继续」即
-          // 恢复）→ 机端 pause progress=0 是「等人点继续」不是文件级失败：**不得走早期失败熔断
-          // 自动取消系统单**（原逻辑一律取消 → 用户看到单子莫名消失、机器空着）。保持 PAUSE
-          // 等现场继续/恢复即可（暂停群播与 DM 已按码表给人话原因+动作）。
-          const recoverablePause = Boolean(
-            (hmsDesc && hmsDesc.recoverablePause === true)
-            || Number(hmsVal) === 83918988
-            || /^0500-?808c$/i.test(String(hmsCode || '').trim()),
+          // v155q（曼波令「c5p 的报错识别和播报机制也没有做」）：闪铸暂停走 errorCode 通道
+          // （报文 E0163 字母数字串，/detail 原始字段）——此前只读拓竹 HMS/failReason，
+          // 闪铸暂停永远「HMS 未知」。C5P 断料暂停 E0163 实锤（status:pause + errorCode）。
+          const ffCode = String(printer.errorCode || '').trim();
+          const ffDesc = ffCode ? ec.describeFlashforge(ffCode) : null;
+          // v222b：断料码族 + 本单料路（计算上移到播报之前）——07FF 断料码是「挤出机侧没料」，
+          // 外挂与 AMS 两路共用；AMS 态下（机器报无装载，candidateTrays 二态归 AMS）下发的
+          // AMS 单也会以同一码暂停——料管已换到外挂但料还没填进去的半途态、或 AMS 槽真没料。
+          // 播报文案与「外挂盘不可用」登记都必须带「本单走哪条道」：否则码表文案
+          // 「外挂料盘耗材用尽」会把人引去查外挂盘，登记还会把通着的那路拉黑 2h（错上加错）。
+          // v211（审查 A 域 P0 实锤：判据形状错配整链死路）：HMS 条目是 {attr,code} 双字段，
+          // rawCode 若拿十进制/镜像值拼不出四段全码，isSpoolSpentCode 永不命中——用 hmsFullCode
+          // 从 attr/code 拼真全码优先喂判据。判定失败按「非断料码/通道未知」降级，不阻塞暂停播报。
+          let rawCode = '';
+          let spoolCode = false;
+          let feed = 'unknown';
+          try {
+            const fullCodeText = (hmsTail && Number(hmsTail.attr) > 0 && Number(hmsTail.code) > 0)
+              ? (ec.hmsFullCode(Number(hmsTail.attr), Number(hmsTail.code)) || '')
+              : '';
+            rawCode = fullCodeText || hmsCode || printer.failReason || printer.printError || '';
+            spoolCode = require('./spoolUnavailable').isSpoolSpentCode(rawCode);
+            feed = taskFeedChannel(task && task.amsMapping2);
+          } catch (err) {
+            console.warn('[分发] 断料码/本单料路判定失败（按未知处理，不阻塞暂停播报）:', err.message);
+          }
+          let reasonLine;
+          let actionLine;
+          if (hmsDesc) {
+            // v178 P1：键显示用真实 attr/code 双字段（原 hmsVal 拼值在双字段形态下是错键）
+            const keyText = hmsKeyText || `${(hmsVal >>> 16).toString(16).padStart(4, '0')}-${(hmsVal & 0xffff).toString(16).padStart(4, '0')}`;
+            reasonLine = `${hmsDesc.desc}（HMS ${keyText} / ${hmsCode}）`;
+            actionLine = `——${hmsDesc.action}`;
+            // v222b：本单走 AMS 的断料——断的不可能是外挂盘，码表文案与动作按实际料路改写
+            const pauseNote = amsSpentPauseNote(spoolCode, feed);
+            if (pauseNote) {
+              reasonLine += pauseNote.reasonSuffix;
+              actionLine = pauseNote.action;
+            }
+          } else if (ffDesc) {
+            reasonLine = `${ffDesc.desc}（闪铸码 ${ffCode}）`;
+            actionLine = `——${ffDesc.action}`;
+          } else {
+            reasonLine = `HMS ${hmsCode || printer.failReason || printer.printError || (ffCode ? `闪铸码 ${ffCode}（待真机核对语义）` : '未知')}`;
+            actionLine = '——打印已挂起等人工处理，恢复后继续';
+          }
+          sendFailureReport(
+            printer.name,
+            `机端自动暂停：${reasonLine}${progress ? `（进度 ${progress}%）` : ''}${actionLine}`,
+            task ? `单据：${task.applicationNo || task.recordId}（${(task.fileName || '').slice(0, 50)}）` : '',
+            'paused',
           );
-          if (recoverablePause) {
-            console.log(`[分发] ⏸ ${printer.name} 可恢复暂停（${reasonLine}）——不触发早期失败熔断，单 ${task.applicationNo || task.recordId} 保持 PAUSE 等屏幕点继续/忽略即可恢复`);
-          } else if (progress === 0 && withinEarly) {
-            console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
+          // v204（12-23 曼波「双态隔离」裁决）：机端报「外挂料盘耗材用尽/未检测到」
+          // （HMS 07FE/07FF-2000-0002-0001/0002）= **供料通道失效的实锤**——登记着料但机器送不出
+          // （盘没插进机器 / 料传感器摆臂卡滞）。此时把该机外挂盘登记为不可用（TTL 内自动
+          // 分发不再选它）——治 X1C R20261222-009 实案：AMS 三槽是普通 PETG、外挂登记 PETG-CF，
+          // 单喷嘴互斥规则把池收窄到只剩外挂 CF → CF 单被确定性映射到送不出料的外挂盘 →
+          // 开打 275 秒 PAUSE progress=0 → v159c 熔断当「文件级失败」取消（单白跑+料白耗）。
+          // 关键：熔断的语义是「文件级失败」，而本例真因是**供料通道失效**——本条登记
+          // 让下一单不再踩同一个坑（改走 AMS 或转人工），并把真因写进日志。
+          // v222b：登记方向先看本单走哪条料路——07FF 断料码外挂与 AMS 两路共用（判据
+          // fullCodeText/rawCode 与 feed 已上移到播报之前）。本单映射全走 AMS 时断的不可能是
+          // 外挂 → 不登记外挂（否则把通着的那路拉黑 2h，错上加错）；机端直打/无在册任务通道
+          // 未知，维持原登记语义。AMS 侧对称登记（本单走 AMS 断料 → 该槽/通道暂不可用）语义待裁决。
+          if (spoolCode) {
+            try {
+              if (feed === 'ams') {
+                console.warn(`[外挂盘] ${printer.name} 断料码 ${rawCode}，但本单映射走 AMS——不登记外挂盘（断的不是外挂；单 ${task.applicationNo || task.recordId}）`);
+              } else {
+                require('./spoolUnavailable').mark(printer.name, hmsDesc ? hmsDesc.desc : '外挂料盘耗材用尽/未检测到', String(rawCode));
+              }
+            } catch (err) {
+              console.warn('[分发] 外挂盘不可用登记失败:', err.message);
+            }
+          }
+          if (task) {
             storeSafe(() => reservationStore.appendHistory(task.recordId,
-              `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`, { type: 'early-fail' }), 'early-fail-abort');
-            // v211（审查 A 域 P1-4 实锤：熔断只做账面取消、机端残留 PAUSE 无人处理）——
-            // 此前 humanTerminateTask 只清账面（printing/闸/DB），机端任务原样挂 PAUSE：
-            // DM 却说「机器已释放」（假话）；申请人以为没事，操作员恢复队列 → 已取消单
-            // 在真机上续打到完白耗整盘料；且挂上的残件 external- 闸在下一轮对账因
-            // 「暂停∈工作态」被当过时闸摘掉护航。修=先 stopWithRetry 主动停机（取消
-            // 语义，取消窗口路径同款）再走账面收尾——「机器已释放」从此是真话。
-            task.humanStopRequested = true; // 取消语义：后续 FAILED 事件按人工终止收尾（不重排）
-            this.stopWithRetry(printer.id, task, printer, 1);
-            // v159c 语义：曼波令「主动熔断取消」——取消（不重排不占机），非 failTask 重排
-            // （文件级失败重排只会再失败再占机 3 轮）；走 humanTerminateTask 同款收尾
-            // （挂残件闸/置已取消），文案定制为「系统熔断」防误读「人工取消」。
-            this.humanTerminateTask(task, printer, {
-              noteText: `⚡ 系统早期失败熔断：开打后 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——文件级失败自动取消`,
-              dmText: `⚡ 你的打印单被系统主动取消（早期失败熔断）：开打后即报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），机器已释放。请修正切片设置后重新提交；若认为误判请联系管理员`,
-              gateReason: `早期失败熔断：${reasonLine.slice(0, 30)}`,
-            }).catch((err) =>
-              console.error('[分发] 早期失败熔断收尾失败:', err.message));
+              `机端自动暂停：${reasonLine}${actionLine}`), 'paused-report');
+            // v160 F2（全量审查 D 线 P0 实案：A5P 断料暂停夜间零 DM，申请人可能永远不知道）：
+            // 暂停即 DM 申请人（含人话原因+可执行动作）——静默期自动积压晨发；30min 同单节流
+            storeSafe(() => {
+              require('./reservation').notifyApplicantDm(task.recordId,
+                `⏸ 你的打印单（${(task.fileName || '').slice(0, 30)}）在 ${printer.name} 上自动暂停：${reasonLine}${actionLine}${progress ? `（当前进度 ${progress}%）` : ''}`);
+            }, 'paused-dm');
+            // v159c 熔断（曼波令「文件到机子断了的报错程序应该主动熔断取消掉打印并通知其报错
+            // 而不是让我手动取消」——R20261202-008 实案：14:04:15 开打 → 14:05:52 HMS 196649
+            // （0300-0029 运动控制段）暂停 progress=0 → 只播报等人工，曼波被迫手动取消）：
+            // **start 后 EARLY_FAIL_MS 内 progress=0 的暂停 = 文件级失败**（切片设置/文件问题，
+            // 机器根本没打起来）→ 主动熔断：取消任务+通知申请人，不占机器不等人。
+            // progress>0 的暂停（断料/堵料等打印中问题）仍走「等人工处理」语义，不熔断。
+            const EARLY_FAIL_MS = Number(process.env.EARLY_FAIL_ABORT_MS || 5 * 60 * 1000);
+            const startedAt = task.startedAt ? Number(task.startedAt) : null;
+            const withinEarly = startedAt && (Date.now() - startedAt) < EARLY_FAIL_MS;
+            // v232（2026-12-29 H2D R20261229-006 实案，曼波「可以」）：可恢复暂停码（如 0500-808C
+            // 打印板偏移/对齐检测假阳性——H2D AI 对齐检测板放正也会刹停，屏幕点「忽略并继续」即
+            // 恢复）→ 机端 pause progress=0 是「等人点继续」不是文件级失败：**不得走早期失败熔断
+            // 自动取消系统单**（原逻辑一律取消 → 用户看到单子莫名消失、机器空着）。保持 PAUSE
+            // 等现场继续/恢复即可（暂停群播与 DM 已按码表给人话原因+动作）。
+            const recoverablePause = Boolean(
+              (hmsDesc && hmsDesc.recoverablePause === true)
+              || Number(hmsVal) === 83918988
+              || /^0500-?808c$/i.test(String(hmsCode || '').trim()),
+            );
+            if (recoverablePause) {
+              console.log(`[分发] ⏸ ${printer.name} 可恢复暂停（${reasonLine}）——不触发早期失败熔断，单 ${task.applicationNo || task.recordId} 保持 PAUSE 等屏幕点继续/忽略即可恢复`);
+            } else if (progress === 0 && withinEarly) {
+              console.warn(`[分发] ⚡ 早期失败熔断：${printer.name} start 后 ${Math.round((Date.now() - startedAt) / 1000)}s 暂停 progress=0（${reasonLine}）——文件级失败，主动取消不占机`);
+              storeSafe(() => reservationStore.appendHistory(task.recordId,
+                `⚡ 早期失败熔断：开打 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），系统主动取消`, { type: 'early-fail' }), 'early-fail-abort');
+              // v211（审查 A 域 P1-4 实锤：熔断只做账面取消、机端残留 PAUSE 无人处理）——
+              // 此前 humanTerminateTask 只清账面（printing/闸/DB），机端任务原样挂 PAUSE：
+              // DM 却说「机器已释放」（假话）；申请人以为没事，操作员恢复队列 → 已取消单
+              // 在真机上续打到完白耗整盘料；且挂上的残件 external- 闸在下一轮对账因
+              // 「暂停∈工作态」被当过时闸摘掉护航。修=先 stopWithRetry 主动停机（取消
+              // 语义，取消窗口路径同款）再走账面收尾——「机器已释放」从此是真话。
+              task.humanStopRequested = true; // 取消语义：后续 FAILED 事件按人工终止收尾（不重排）
+              this.stopWithRetry(printer.id, task, printer, 1);
+              // v159c 语义：曼波令「主动熔断取消」——取消（不重排不占机），非 failTask 重排
+              // （文件级失败重排只会再失败再占机 3 轮）；走 humanTerminateTask 同款收尾
+              // （挂残件闸/置已取消），文案定制为「系统熔断」防误读「人工取消」。
+              this.humanTerminateTask(task, printer, {
+                noteText: `⚡ 系统早期失败熔断：开打后 ${Math.round((Date.now() - startedAt) / 60000)} 分钟内 progress=0 报错（${reasonLine}）——文件级失败自动取消`,
+                dmText: `⚡ 你的打印单被系统主动取消（早期失败熔断）：开打后即报错（${reasonLine}）——判定为文件级失败（切片设置/文件问题），机器已释放。请修正切片设置后重新提交；若认为误判请联系管理员`,
+                gateReason: `早期失败熔断：${reasonLine.slice(0, 30)}`,
+              }).catch((err) =>
+                console.error('[分发] 早期失败熔断收尾失败:', err.message));
+            }
           }
         }
       } else if (event === 'resumed') {
@@ -1103,14 +1116,30 @@ class Dispatcher {
       // printing」中间态——known 保留会永久拦截重入队（已审批单永不分发）。重回队列
       // 完整重发一次（若打印机已实际开打，重发会覆盖——比静默丢单可感知得多）
       const interrupted = Array.isArray(data.inFlight) ? data.inFlight : [];
+      // v240 审查修复（分发工位 P1）：v236 预登记把 printing.set 提到 startProjectOnPrinter 之前，
+      // 而 inFlight 要等 dispatch() 的 finally 才摘——这最长 40s 的窗口内落盘（pm2 重启/崩溃）会让
+      // 同一任务同时进 printing 与 inFlight。此前无条件回队 → 机端没开打时被幽灵判失败再入队=队列双份；
+      // 机端已开打时 reconcileLostAck 救不了，队列副本还会被匹配到另一台机=同一文件双打。
+      // 口径：以 printing 为准——已在 printing 的任务不回队；队列里若混进 printing 中的单据同样剔除。
+      const printingIds = new Set([...this.printing.values()].map((p) => p && p.recordId).filter(Boolean));
+      const dupInQueue = [];
+      for (let i = this.queue.length - 1; i >= 0; i--) { // 原地剔除（不换数组对象——外部可能持引用）
+        if (this.queue[i] && printingIds.has(this.queue[i].recordId)) { dupInQueue.push(this.queue[i]); this.queue.splice(i, 1); }
+      }
+      if (dupInQueue.length) {
+        console.warn(`[分发] 恢复时剔除与打印中重复的队列单据 ×${dupInQueue.length}：${dupInQueue.map((q) => q.applicationNo || q.recordId).join('，')}`);
+      }
+      let skippedPreRegistered = 0;
       for (const t of interrupted) {
         if (!t || !t.recordId) continue;
+        if (printingIds.has(t.recordId)) { skippedPreRegistered++; continue; } // 预登记窗口内落盘：已是 printing，不回队、不动 known
         this.known.delete(t.recordId);
         if (!this.queue.some((q) => q.recordId === t.recordId)) {
           this.queue.push(t);
           console.warn(`[分发] 恢复分发中断任务: ${t.applicationNo || t.recordId}（重新完整分发）`);
         }
       }
+      if (skippedPreRegistered) console.log(`[分发] 预登记窗口内落盘的任务 ×${skippedPreRegistered} 已在打印中——不回队（v240，防重启双份/双打）`);
       console.log(`[分发] 已恢复持久化状态: 队列 ${this.queue.length} / 打印中 ${this.printing.size} / 已知 ${this.known.size}（${STATE_FILE}）`);
     } catch (err) {
       // 损坏隔离（2026-10-08 同 reservationStore 口径）：坏文件改名留档，防下一次落盘覆盖
@@ -1222,7 +1251,9 @@ class Dispatcher {
     // 原实现不摘闸：闸无 TTL 且只等取件确认/手工 release，该机对自动匹配永久不可见，
     // 队列对该机停摆
     for (const [pid, rid] of this.receiptHold.entries()) {
-      if (rid === recordId) this._gateClear(pid); // v165：六闸原子摘（待核态/迟到回码统一清）
+      // v240 审查修复（分发工位 P2）：恢复闸键是 recover-<recordId>（sweepGivenUpDialogRecovery）——此前只精确
+      // 匹配 recordId，取消该单后恢复闸残留，该机对自动分发不可见直到人工清闸/v237 到点
+      if (rid === recordId || rid === `recover-${recordId}`) this._gateClear(pid); // v165：六闸原子摘（待核态/迟到回码统一清）
     }
     for (const [c, v] of this.pickupCodes) {
       if (v.recordId === recordId) this.pickupCodes.delete(c);

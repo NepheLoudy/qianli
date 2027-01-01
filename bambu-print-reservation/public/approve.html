@@ -277,7 +277,7 @@ function renderQueuePool(qd, records) {
     }
     else if (target && pr && pr.status === '打印中') {
       const eta = calibratedEta(target, pr.remainingMinutes);
-      wait = `🖨 ${target} 打印中（剩 ${pr.remainingMinutes} 分钟${eta ? `，按机校准 ~${eta} 分钟` : ''}）——打完+取件放行后自动开打`;
+      wait = `🖨 ${target} 打印中${Number(pr.remainingMinutes) > 0 ? `（剩 ${Math.round(Number(pr.remainingMinutes))} 分钟${eta ? `，按机校准 ~${eta} 分钟` : ''}）` : ''}——打完+取件放行后自动开打`; // v240：剩余分钟无值不拼「剩 null 分钟」
       cls = 'color:var(--warn)';
     }
     else if (target && pr && ['空闲', '已完成'].includes(pr.status)) { wait = `${target} 已就绪——下一轮匹配自动开打`; }
@@ -356,9 +356,11 @@ async function externalVisualRelease(printerId, printerName) {
       body: JSON.stringify({ printerId }),
     });
     const d = await r.json();
-    const slot = $(`ext-verdict-${printerId}`);
-    if (slot) slot.innerHTML = esc(d.error || (d.released ? '✅ 板面干净——已放行队列' : d.verdict ? `判定：${d.verdict.note}` : d.judged === false ? '判定未完成' : ''));
-    loadAll(); // 刷新闸/队列
+    const msg = esc(d.error || (d.released ? '✅ 板面干净——已放行队列' : d.verdict ? `判定：${d.verdict.note}` : d.judged === false ? '判定未完成' : ''));
+    await loadAll(); // v240：先刷新闸/队列再写结果——此前先写后刷，loadAll 重建待办区把判定文案清空（UI 工位 P1）
+    const slot = $(`ext-verdict-${printerId}`) || document.getElementById('extToast');
+    if (slot && msg) slot.innerHTML = msg;
+    else if (msg) alert(msg.replace(/<[^>]+>/g, '')); // 闸已摘、待办区整块消失时结果无处落——弹窗兜底
   } catch (err) { alert(`视觉放行失败：${err.message}`); }
 }
 
@@ -1097,6 +1099,17 @@ async function openPreview(id) {
     dlg.close();
     dlg.remove();
   };
+  // v240（UI 工位 P2）：ESC 关闭（dialog close 事件，不经 #pvClose）此前只 remove 不释放
+  // WebGL 上下文——同款泄漏：连续 ESC 十几次后网格预览永久失效。close 时补同款释放。
+  dlg.addEventListener('close', () => {
+    try {
+      const canvas = dlg.querySelector('#pvCanvas');
+      const gl = canvas && (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+      const lose = gl && gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch { /* 释放尽力而为 */ }
+    dlg.remove();
+  });
   if (mesh) {
     try {
       const canvas = dlg.querySelector('#pvCanvas');
@@ -1462,7 +1475,8 @@ function renderApTrays() {
   };
   for (const sel of traySels) fill(sel);
   const nozzles = p ? (p.nozzles || []) : [];
-  if (nozzleRow) nozzleRow.style.display = nozzles.length >= 2 ? 'block' : 'none';
+  // v240：门槛从「数组长度≥2」改成「确有左右语义」（v193 index-fleet 同口径；X1C 长度≥2 无 side 不算双喷头）
+  if (nozzleRow) nozzleRow.style.display = nozzles.some((nz) => nz && (nz.side === 'left' || nz.side === 'right')) ? 'block' : 'none';
   if (!p || !nozzleRow) return;
   const nSel = document.getElementById('apNozzle');
   // v223：方位 + 机载当前料源（nozzles[].source）——不再写死「左=外挂/右=AMS」
@@ -1512,7 +1526,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   renderIdentity();
-  if (isReviewer()) { enter(); loadOverview(); } // v91：总览首屏即拉（loadAll 维持原轮询时序，首拉仍由 enter 的轮询接管）
+  if (isReviewer()) { enter(); loadOverview(); loadAll(); } // v91 总览首屏即拉；v240：loadAll 也首发——startPolling 不首发，此前待办区要空等 15s
   else if (ME) renderIdentity();
 })();
 </script>

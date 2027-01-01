@@ -52,7 +52,8 @@ router.get('/available', requireUser(), (req, res) => {
     const printersAll = printerManager.getAvailablePrinters();
     const __visIds = permStore.visiblePrinterIds(req.user, printersAll.map((p) => p.id));
     const printers = __visIds === null ? printersAll : printersAll.filter((p) => __visIds.has(Number(p.id)));
-    res.json(printers);
+    // v240：getAvailablePrinters 是内部口径（原始对象含凭证）——出口剥 accessCode/serial
+    res.json(printers.map(printerManager.toPublicDto));
   } catch (err) {
     console.error('获取可用打印机失败:', err.message);
     res.status(500).json({ error: err.message });
@@ -87,6 +88,18 @@ router.get('/visual-archive/segments', requireUser('reviewer'), async (req, res)
   }
 });
 
+// ---------- :id 路由段（字面路径已全部声明完毕，以下才允许 :id） ----------
+// v220 打印机级权限闸（曼波令「账号权限架构隔离」）：/:id 及其全部子路径——
+// GET=observe（无 observe=404 不泄露存在性），写操作=settings（无=403）。
+// 非受控机（无授权涉及）维持现状放行；受控机走 resolvePrinterPerms 判定。
+// ⚠ 与「板高位漂移转人工」（v218b）的交互：未标定机+板位漂移 → 转人工（安全优先）。
+// v240 审查修复（架构工位 P0，01-01）：闸前补 requireUser()——req.user 只由 requireUser 赋值，
+// 原挂法先于各路由的 requireUser 执行 → req.user 恒 undefined → 受控机对所有人（含 admin/
+// api-token）一律 404 =「一设授权整机消失」（生产 perm-groups 已有 P1S 分组，一旦加 grant 即触发）。
+// 同批：special-slots 两条 :id 路由原注册在闸之前（受控机名可读、写操作不吃机级 settings），
+// 按「:id 路由全在闸后」口径下移。
+router.use('/:id', requireUser(), requirePrinterPermAuto());
+
 // v124 AMS 特种槽位隔离（曼波令）：观察台设置某机的隔离槽清单——自动分发永不碰，
 // 仅提单「特种耗材开关」手动指定可入。GET=机队坞/观察台渲染，POST=admin 全量覆盖
 router.get('/:id/special-slots', requireUser(), (req, res) => {
@@ -105,18 +118,16 @@ router.post('/:id/special-slots', requireUser('admin'), (req, res) => {
       || config.printers.find((p) => String(p.id) === String(req.params.id)));
     if (!pr) return res.status(404).json({ error: '打印机不存在' });
     const slots = (req.body || {}).slots;
+    // v240 审查修复（UI 工位 P1 D4）：畸形 body 不得落到 store.set 的「非数组=空清单=删键」——
+    // 一次错请求清空整机隔离（fail-open）。必须显式传字符串数组；空数组=明确清空（合法）。
+    if (!Array.isArray(slots) || slots.some((s) => typeof s !== 'string' || !s.trim())) {
+      return res.status(400).json({ error: 'slots 必须是槽位名字符串数组（清空请传 []）' });
+    }
     res.json(require('../services/specialSlotsStore').set(pr.name, slots));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
-
-// ---------- :id 路由段（字面路径已全部声明完毕，以下才允许 :id） ----------
-// v220 打印机级权限闸（曼波令「账号权限架构隔离」）：/:id 及其全部子路径——
-// GET=observe（无 observe=404 不泄露存在性），写操作=settings（无=403）。
-// 非受控机（无授权涉及）维持现状放行；受控机走 resolvePrinterPerms 判定。
-// ⚠ 与「板高位漂移转人工」（v218b）的交互：未标定机+板位漂移 → 转人工（安全优先）。
-router.use('/:id', requirePrinterPermAuto());
 
 // v186 状态机提示：指定机料位覆盖预检——文件用料逐条对该机实时料池（pure.materialCover，
 // 内走 candidateTrays 单一真源）匹配。只读；提单/审批台选中指定机时前端据此弹「分发时会按
@@ -200,7 +211,8 @@ router.get('/:id', requireUser(), (req, res) => {
     if (!printer) {
       return res.status(404).json({ error: '打印机不存在' });
     }
-    res.json(printer);
+    // v240：getPrinterState 是内部口径（原始对象含凭证）——出口剥 accessCode/serial
+    res.json(printerManager.toPublicDto(printer));
   } catch (err) {
     console.error('获取打印机状态失败:', err);
     res.status(500).json({ error: err.message });
@@ -231,7 +243,8 @@ function requireIdleForMachine(printerId, res) {
 router.post('/:id/pause', requireUser('reviewer'), async (req, res) => {
   try {
     const { id } = req.params;
-    await printerManager.pausePrintOnPrinter(parseInt(id));
+    // v240：记操作人——paused 事件据此识别「本系统下发的暂停」，不按机端自动暂停群播/熔断
+    await printerManager.pausePrintOnPrinter(parseInt(id), { by: (req.user && (req.user.displayName || req.user.username)) || 'API', via: 'status-page' });
     res.json({ success: true });
   } catch (err) {
     console.error('暂停打印失败:', err);
@@ -1069,6 +1082,52 @@ router.get('/:id/empty-baseline', requireUser(), (req, res) => {
     const file = ve.baselinePath(fleet.name);
     const exists = fs.existsSync(file);
     res.json({ printer: fleet.name, hasBaseline: exists, at: exists ? fs.statSync(file).mtime.toISOString() : null });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------- v240 视觉诊断面板数据口（曼波 01-01「管理系统 ui 继续设计和迭代 ui 并创造新功能落地」） ----------
+// GET /:id/visual-status ——观察台「🔬 视觉诊断」面板一次拉齐（只读）：
+//   plan      = 该机升板计划（dispatch/lift-config 真源；定高机 calibrated=true）
+//   baseline  = 空板基准 provenance（拍摄协议/时间/来源）+ stale（协议与当前计划不一致）
+//               ——01-01 X1C 误拦 7.5h 实案：基准=首拍高位帧、验收=完件后升板帧，不同 Z → 33% 像素差 + 细网格否决
+//   lastVerdict   = 最近一次板面判定（visualEvidence 内存留痕，服务重启即清）
+//   cameraHealth  = 相机通道健康度（v226）
+//   receiptHold   = 取件闸（v99 三层语义）
+//   directOut     = 直出模式（v237 env HOLD_AUTO_RELEASE_MS_<机名归一>：取件闸超时自动放行、无板面确认）
+// 写操作走既有端点：重定基准 POST /:id/empty-baseline（admin，带板空防呆守卫）、立即巡检走既有巡检端点（admin，本文件 :id 路由段）。
+// （注释里不写巡检端点字面路径——h2d-lift-config-test 用 indexOf 截取该路由段源码做锚）
+router.get('/:id/visual-status', requireUser(), (req, res) => {
+  try {
+    const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(req.params.id))
+      || config.printers.find((p) => String(p.id) === String(req.params.id));
+    if (!fleet) return res.status(404).json({ error: '打印机不存在' });
+    const ve = require('../services/visualEvidence');
+    const { resolveLiftPlan } = require('../services/dispatch/lift-config');
+    const plan = resolveLiftPlan(fleet);
+    const file = ve.baselinePath(fleet.name);
+    const exists = fs.existsSync(file);
+    // 键算法与 acceptance sweep（v237）/ manager getApiStates（v240 holdAutoReleaseMs）同口径
+    const pKey = String(fleet.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const autoMs = Number(process.env['HOLD_AUTO_RELEASE_MS_' + pKey] || 0);
+    const directOn = Number.isFinite(autoMs) && autoMs > 0;
+    let hold = null;
+    try { hold = require('../services/dispatcher').listReceiptHold().find((h) => String(h.printerId) === String(fleet.id)) || null; } catch { hold = null; }
+    res.json({
+      printer: fleet.name,
+      plan: { key: ve.liftPlanKey(plan), desc: plan.desc, calibrated: plan.calibrated === true, dir: plan.dir, stepMm: plan.stepMm, steps: plan.steps },
+      baseline: {
+        exists,
+        at: exists ? fs.statSync(file).mtime.toISOString() : null,
+        provenance: exists ? ve.readBaselineProvenance(fleet.name) : null,
+        stale: exists ? ve.baselineProvenanceStale(fleet.name, plan) : null,
+      },
+      lastVerdict: ve.getLastVerdict(fleet.name),
+      cameraHealth: fleet.cameraHealth || null,
+      receiptHold: hold,
+      directOut: { enabled: directOn, autoReleaseMs: directOn ? autoMs : null },
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

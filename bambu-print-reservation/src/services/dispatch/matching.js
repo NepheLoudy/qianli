@@ -13,7 +13,7 @@ const config = require('../../config');
 const printerManager = require('../../printer/manager');
 const reservationStore = require('../reservationStore');
 const { isUnslicedFileName } = require('../../utils/fileTypes');
-const { brandForFileWithMeta, trayAllowed, trayPreferred, candidateTrays, materialMatch, colorDistance, parseTaskColors, isEngineeringTask } = require('./pure');
+const { brandForFileWithMeta, trayAllowed, trayPreferred, candidateTrays, materialMatch, colorDistance, parseTaskColors, isEngineeringTask, isLocalTask, buildAmsMapping } = require('./pure');
 
 function installMatching(proto, helpers = {}) {
   const { announce, storeSafe, rgbToHex, notifyReviewersDm } = helpers;
@@ -30,14 +30,17 @@ function installMatching(proto, helpers = {}) {
     // 视觉链 P0（白环压件）修复验证期间冻结自动派单。runtime 开关（dispatcher.
     // maintenanceMode）+ admin 端点（/api/dispatch/maintenance）切换，队列/在打不受影响
     //（只停「新派单」，已开打的收尾链照走）；每次 match 被跳过都留痕防静默。
+    // 回执丢失对账（2026-10-16 R-008 真单实况）：分发时 project_file 回执超时被误判失败
+    // 回滚回队列，但机器实际已在打印本任务（subtask_name 匹配）——先补记为「打印中」移出
+    // 队列，防机器空闲后二次开打同一文件（自愈也适用于升级部署前遗留在队列的旧案）
+    // v240 审查修复（分发工位 P2）：对账是「认领」不是「派单」——提到维护模式判断之前。此前维护
+    // 模式下不跑 → ack 超时回滚后的系统单被迟到的 start 事件当机端直打收尾（挂 external- 闸、
+    // 写直打历史），维护解除后队列副本再分发一次。
+    if (this.reconcileLostAck()) dispatched = true;
     if (this.maintenanceMode) {
       if (this.queue.length) console.log(`[分发] 🔧 维护模式：自动派单冻结（${this.queue.length} 单在队，${reason}）——视觉模块修复验证期间不派新单`);
       return dispatched;
     }
-    // 回执丢失对账（2026-10-16 R-008 真单实况）：分发时 project_file 回执超时被误判失败
-    // 回滚回队列，但机器实际已在打印本任务（subtask_name 匹配）——先补记为「打印中」移出
-    // 队列，防机器空闲后二次开打同一文件（自愈也适用于升级部署前遗留在队列的旧案）
-    if (this.reconcileLostAck()) dispatched = true;
     while (this.queue.length > 0) {
       // 分发中的打印机对自动匹配不可见（分钟级 await 链里 printing 登记在链尾才发生）
       const available = printerManager.getAvailablePrinters().filter((p) => !this.dispatching.has(p.id) && !this.printing.has(p.id));
@@ -194,13 +197,32 @@ function installMatching(proto, helpers = {}) {
       const hit = actives.find((p) => {
         if (this.printing.has(p.id)) return false; // 该机已有在册任务：不能把队列任务顶替进去
         const sub = String(p.subtaskName || '').trim();
-        return sub && (sub === want || sub.includes(want) || want.includes(sub));
+        // v240 审查修复（分发工位 P2）：原双向 includes 过松——机端直打短名（屏上「再次打印」cube.3mf）
+        // 可命中队列里任何含该子串的单（my cube.3mf）并把它标成打印中=该单从未打却被记完成。
+        // 认领要求**去扩展名后精确相等**（机端 subtask_name 常不带扩展名/带 .3mf 变体，仅此归一）。
+        const stem = (x) => x.toLowerCase().replace(/.(gcode.3mf|3mf|gcode)$/i, '');
+        return sub && (sub === want || stem(sub) === stem(want));
       });
       if (!hit) continue;
       if (this.printing.has(hit.id)) continue; // 双保险（find 与 set 之间无 await，此处仅防御性）
       console.warn(`[分发] ${task.applicationNo || task.recordId} 回执丢失自愈：${hit.name} 正在打印同一文件「${hit.subtaskName}」——按已分发补记（打印中，移出队列）`);
       this.queue = this.queue.filter((t) => t.recordId !== task.recordId);
       task.startedAt = task.startedAt || Date.now();
+      // v240 审查修复（分发工位 P1）：认领=开打成功，须补齐 dispatcher 里「开打成功才写」的两件事——
+      // ①自动切片/工程件盘内多件一次成型 → 关续件（否则 completeTask 见 remaining>0 → 回排队 →
+      //   再切一盘重打，份数单打完还会再推一份）；②供料映射随任务留存（断料登记按本单料路判方向，
+      //   缺省=unknown 会错登外挂盘）——下发时的 amsFrame 不可复得，按当前料池重建并打标。
+      // expectedMinutes 此处无捕获来源只能留空（巡检阈值退回默认，不编数）。
+      if ((isUnslicedFileName(task.fileName || '') || isEngineeringTask(task)) && isLocalTask(task) && Number(task.remaining) > 0) {
+        console.log(`[分发] ${task.applicationNo || task.recordId} 认领补记：自动切片件盘内多件一次成型——续件关闭（remaining ${task.remaining}→0）`);
+        task.remaining = 0;
+      }
+      if (!Array.isArray(task.amsMapping2)) {
+        try {
+          task.amsMapping2 = (buildAmsMapping(task, hit, task.fileMeta || null).amsMapping2 || []).map((e) => ({ ...e }));
+          task.amsMapping2Reconstructed = 'lost-ack-adopted';
+        } catch (err) { console.warn(`[分发] ${task.applicationNo || task.recordId} 认领补记重建供料映射失败（留空）：${err.message}`); }
+      }
       this.printing.set(hit.id, task);
       // v236：回执丢失自愈认领即系统预约单——清掉下发窗口被误登记的机端直打 externalBusy
       this.externalBusy.delete(hit.id);

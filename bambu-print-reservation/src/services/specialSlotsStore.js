@@ -13,30 +13,51 @@ const path = require('path');
 // v124b 修正：默认路径曾在部署目录内——push 同步会冲掉（实案：H2D 标记后 v124b 部署即丢）。
 // 生产经 .env 指到 bambu-data 数据区（与 reservations.json 同区）
 const FILE = process.env.PRINTER_SPECIAL_SLOTS_FILE || path.join(__dirname, '..', '..', '.printer-special-slots.json');
+const { readJsonSafe, writeJsonAtomic } = require('./jsonStore');
+
+// v240 审查修复（架构工位 P1「非原子写 + 损坏即 fail-open」）：写走 tmp+rename；读加 mtime+size 缓存
+// （isSpecial/get 在候选料池热路径上每单多次同步读盘——出单核查 P2-4 性能项）；JSON 损坏 → 原文件
+// 隔离保留现场 + console.error + isCorrupt() 供 /api/health 告警。损坏期间的语义仍是「空清单」
+// （消费方 pure.candidateTrays/matching 都是 catch→[] 兜底，改成抛错也闭不上），所以必须让告警可见。
+let _cache = null;   // { mtimeMs, size, data }
+let _corrupt = null; // { at, quarantined, error }
+let _corruptLogged = false;
 
 function load() {
-  try {
-    if (!fs.existsSync(FILE)) return {};
-    const d = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
-    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
-  } catch (err) {
-    console.warn('[特种槽] 隔离清单读取失败（按空处理）:', err.message);
+  let st;
+  try { st = fs.statSync(FILE); } catch { _cache = null; return {}; }
+  if (_cache && _cache.mtimeMs === st.mtimeMs && _cache.size === st.size) return _cache.data;
+  const r = readJsonSafe(FILE);
+  if (!r.ok) {
+    _corrupt = { at: Date.now(), quarantined: r.quarantined, error: r.error };
+    if (!_corruptLogged) {
+      _corruptLogged = true;
+      console.error('[特种槽] 隔离清单 JSON 损坏——已隔离保留现场：' + r.quarantined + '；隔离按空清单生效（自动分发可能误用特种槽），请管理员在观察台重新设置特种槽');
+    }
+    _cache = null;
     return {};
   }
+  const d = r.data;
+  const data = d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+  _cache = { mtimeMs: st.mtimeMs, size: st.size, data };
+  return data;
 }
 
 function save(data) {
-  try {
-    fs.writeFileSync(FILE, JSON.stringify(data, null, 2));
-  } catch (err) {
-    console.warn('[特种槽] 隔离清单写入失败:', err.message);
-  }
+  writeJsonAtomic(FILE, data);
+  _corrupt = null;
+  _corruptLogged = false;
+  _cache = null;
 }
 
 const specialSlotsStore = {
+  /** v240：清单损坏态（null=健康；{at, quarantined, error}=已隔离待重新设置） */
+  isCorrupt: () => (_corrupt ? Object.assign({}, _corrupt) : null),
+
   /** 某机的隔离槽位名数组（无则空数组） */
   get(printerName) {
-    return load()[String(printerName || '').trim()] || [];
+    const data = load();
+    return _corrupt ? [] : (data[String(printerName || '').trim()] || []);
   },
 
   /** 全量（机队坞/观察台渲染用） */

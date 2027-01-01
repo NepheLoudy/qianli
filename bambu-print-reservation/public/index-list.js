@@ -161,7 +161,7 @@ async function loadList() {
   const action = [], active = [], history = [];
   for (const r of shown.slice().reverse()) {
     const needsMe = (r.status === '已完成' && !r.receipt) || GIVEN_UP_IDS.has(r.id);
-    (needsMe ? action : (['待审批', '排队中', '打印中'].includes(r.status) ? active : history)).push(r);
+    (needsMe ? action : (['待审批', '已通过', '排队中', '打印中'].includes(r.status) ? active : history)).push(r); // v240：补「已通过」——已批未入队单此前被折叠进历史归档（UI 工位 P1）
   }
   const parts = [];
   if (action.length) {

@@ -43,10 +43,20 @@ function installAcceptance(proto, helpers = {}) {
    */
   proto.acknowledgeReceipt = async function (recordId, opts = {}) {
     let printerId = null;
-    for (const [pid, rid] of this.receiptHold.entries()) {
-      if (rid === recordId) { printerId = pid; break; }
+    // v240 审查修复（分发工位 P2）：取件码/页面回执绑定 printerId 的优先摘**该机**的闸——v236 后
+    // 残板闸与完成闸同以 recordId 为键，一台机残板闸未摘时同单在另一台机完成会有两道同键闸，
+    // 按 Map 迭代序取「第一道」会摘错机（码被消费、真正有件的机仍持闸）
+    if (opts.printerId != null) {
+      for (const [pid, rid] of this.receiptHold.entries()) {
+        if (rid === recordId && String(pid) === String(opts.printerId)) { printerId = pid; break; }
+      }
     }
-    if (!printerId) return { held: false };
+    if (printerId === null) {
+      for (const [pid, rid] of this.receiptHold.entries()) {
+        if (rid === recordId) { printerId = pid; break; }
+      }
+    }
+    if (printerId === null) return { held: false };
     const release = (by) => {
       // v158b P1（审查②）摘闸归属复核：闭包捕获的 printerId 在 await 拍照窗口（开灯
       // 1.5s+快门+可能抬 Z，可达 10-15s）内闸可能被 holdQueue 换成 manual- 运维闸——
@@ -317,6 +327,9 @@ function installAcceptance(proto, helpers = {}) {
     if (prevRid && prevRid !== recordId) {
       this.visualPending.delete(prevRid);
       this._externalWatchState.delete(pid);
+      // v240 审查修复（分发工位 P2）：旧单取件码同清——换闸后旧码仍可消费，confirmPickupByCode 会对
+      // 正在打新单的机器发 cleanPrintError 清屏指令（external- 键无取件码，跳过）
+      if (!String(prevRid).startsWith('external-')) this._clearPickupCodesFor(prevRid);
     }
     this.receiptHold.set(pid, recordId || ('manual-' + Date.now().toString(36)));
     // 人工置闸不记计时（运维主动意图不被滞留升级清掉，见 sweepReceiptHoldTtl）
@@ -965,7 +978,10 @@ function installAcceptance(proto, helpers = {}) {
       }
     } finally {
       st.running = false;
-      this._externalWatchState.set(pid, st);
+      // v240 审查修复（分发工位 P2）：三条放行分支先 delete(pid) 再 return，finally 又无条件 set 回去
+      // → 残留 lastAcceptFor=<已放行单>；同机随后经 external.js 的直写保险闸（不走 _gateSet）挂闸时，
+      // 等待中的指定单再进本入口命中去重早退=永远不触发自动验收。Map 仍有该机才回写。
+      if (this._externalWatchState.has(pid)) this._externalWatchState.set(pid, st);
     }
   };
 
@@ -1090,9 +1106,14 @@ function installAcceptance(proto, helpers = {}) {
     }
   };
 
-  /** 回执闸清单（queue 快照消费：页面显示哪台机卡在「等待取件回执」） */
+  /** 回执闸清单（queue 快照消费：页面显示哪台机卡在「等待取件回执」）
+   *  v240：补 holdAt（挂闸毫秒时刻）——观察台队列总览的「已等 Xh」自 v168 E-4 起就是死码（前端读 holdAt、
+   *  这里从不回）；流水线直出倒计时同源。无记录=null（前端不算闸龄，不编数） */
   proto.listReceiptHold = function () {
-    return [...this.receiptHold.entries()].map(([printerId, recordId]) => ({ printerId, recordId }));
+    return [...this.receiptHold.entries()].map(([printerId, recordId]) => ({
+      printerId, recordId,
+      holdAt: Number(this.receiptHoldAt && this.receiptHoldAt.get(printerId)) > 0 ? this.receiptHoldAt.get(printerId) : null,
+    }));
   };
 
   /**
@@ -1196,16 +1217,22 @@ function installAcceptance(proto, helpers = {}) {
     } catch (err) {
       console.warn('[分发] 取件码回执落档失败（继续清闸）:', err.message);
     }
-    const ack = await this.acknowledgeReceipt(entry.recordId, { skipVisual: true }); // 取件码=申请人本人 DM 回码（强确认），直摘不进视觉核对（v125c：async 化后必须 await，否则 ack.held 读 Promise 恒 falsy）
+    // 取件码=申请人本人 DM 回码（强确认），直摘不进视觉核对（v125c：async 化后必须 await，否则 ack.held 读 Promise 恒 falsy）
+    // v240：带上码绑定的 printerId（优先摘该机的闸，见 acknowledgeReceipt）
+    const ack = await this.acknowledgeReceipt(entry.recordId, { skipVisual: true, printerId: entry.printerId });
     // 清机端残留（完成弹窗/故障位）：清理失败只记日志——回执成功是主目标
+    // v240 审查修复（分发工位 P2）：只有真摘了闸（ack.held）才清机——迟到/错机的码 ack.held=false 时
+    // 机器可能正在打新单，不得对工作中的机器发清屏指令
     let cleaned = null;
-    try {
-      const pid = Number.isFinite(Number(entry.printerId)) ? Number(entry.printerId) : entry.printerId;
-      cleaned = await printerManager.cleanPrintErrorOnPrinter(pid);
-    } catch (err) {
-      console.warn('[分发] 取件后清机端状态失败:', err.message);
-      cleaned = { error: err.message };
-    }
+    if (ack.held) {
+      try {
+        const pid = Number.isFinite(Number(entry.printerId)) ? Number(entry.printerId) : entry.printerId;
+        cleaned = await printerManager.cleanPrintErrorOnPrinter(pid);
+      } catch (err) {
+        console.warn('[分发] 取件后清机端状态失败:', err.message);
+        cleaned = { error: err.message };
+      }
+    } else cleaned = { skipped: '无闸可摘（迟到码/闸已换）——不清机' };
     console.log(`[分发] 取件码回执：${entry.recordId}（printer=${entry.printerId}）——闸清 ${ack.held ? '已放行' : '（无闸）'}，清残留 ${cleaned && cleaned.error ? '失败' : '已发'}`);
     return { recordId: entry.recordId, printerId: entry.printerId, queueResumed: Boolean(ack.held), receiptBy, cleaned };
   };

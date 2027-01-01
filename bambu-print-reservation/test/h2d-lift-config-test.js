@@ -86,12 +86,12 @@ t('其余机型历史默认不变：正方向 40mm×2（P1S/A1mini 既有行为�
   }
 });
 
-t('X1C 生产默认：负方向 40mm×2（12-29 实测：Z−40 一步入画）且非定高（calibrated=false first-shot）', () => {
+t('X1C 生产默认（v240）：负方向 40mm×1 定高（calibrated=true）——完件后床沉底起点确定，固定 −40 一步无条件抬', () => {
   const p = resolveLiftPlan({ name: 'X1C', model: 'X1 Carbon' });
   assert.strictEqual(p.dir, 1, 'dir=1 负方向');
   assert.strictEqual(p.movePerStep, -40, '每步 G1 Z-40');
-  assert.strictEqual(p.steps, 2, '2 步');
-  assert.strictEqual(p.calibrated, false, '仍走 lowBed 触发式升板，不启用定高拍摄');
+  assert.strictEqual(p.steps, 1, '1 步（12-29/01-01 实测一步即完整入画；基准与验收同协议）');
+  assert.strictEqual(p.calibrated, true, 'v240：X1C 启用定高拍摄（旧 first-shot 基准=校准后高位帧，与完件后升板帧不同 Z 致细网格误否决）');
 });
 
 t('机名归一命中 H2D 内置标定（改名带空格/中文仍按大写剔非字母数字口径）', () => {
@@ -148,7 +148,7 @@ t('源码锚：_snapBestView 与 _recheckWithLift 都走 resolveLiftPlan，零�
   assert.ok(vc.includes("require('./lift-config')"), '配置经 lift-config 单一真源引入');
   // H2D 标定值只许出现在 lift-config.js（业务代码不散常量）
   assert.ok(lc.includes('{ match: /H2D/i, dir: 1, mm: 40, steps: 3, fixedHeight: true }'), 'H2D 内置标定在配置真源');
-  assert.ok(lc.includes('{ match: /X1C/i, dir: 1, mm: 40, steps: 2, fixedHeight: false }'), 'X1C 负方向标定在配置真源（v233b）');
+  assert.ok(lc.includes('{ match: /X1C/i, dir: 1, mm: 40, steps: 1, fixedHeight: true }'), 'X1C 负方向定高标定在配置真源（v233b 方向 + v240 定高）');
   assert.ok(!vc.includes('steps: 3'), 'visual-chain 不得再出现步数常量');
 });
 

@@ -404,8 +404,14 @@ class PrinterManager {
           }
           return p.status;
         })();
+      // v240 审查修复（架构工位 P0）：accessCode/serial 是 LAN 直连凭证（MQTT 登录名=serial、
+      // 密码=accessCode；RTSPS 6000/322 认证同源），不得随 API DTO 下发——此前 {...printer} 进
+      // printerStates、这里再 ...p，任意登录成员经 /api/printers、/available、/:id 即可拿到六台机
+      // 的凭证绕过本系统 RBAC 直连机器（01-01 生产实测 accessCode/serial 全员可见）。
+      // 内部需要凭证的路径读 getPrinterState 原始对象或 config.printers，不走本 DTO。
+      const { accessCode: _secretAccessCode, serial: _secretSerial, ...publicFields } = p;
       return {
-        ...p,
+        ...publicFields,
         displayStatus,
         // v124 特种隔离：该机的隔离槽位名清单（机队坞/观察台 🧪 标记 + 提单侧槽选器标注）
         specialSlots: (() => {
@@ -445,6 +451,15 @@ class PrinterManager {
             console.warn('[打印机管理] receiptHold 读取失败（悬浮坞等取件标记将缺失）:', err.message);
             return null;
           }
+        })(),
+        // v240 直出模式数据源（曼波 01-01「管理系统 ui 继续设计和迭代」）：v237 的 env
+        // HOLD_AUTO_RELEASE_MS_<机名归一> 只在 acceptance sweep 里读，观察台/队列页此前看不出
+        // 这台机是「直出（闸超时自动放行、无板面确认）」还是「视觉确认」。键算法必须与 sweep 同口径
+        // （机名大写剔非字母数字）；正数=直出，否则 null。
+        holdAutoReleaseMs: (() => {
+          const key = String(p.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const ms = Number(process.env['HOLD_AUTO_RELEASE_MS_' + key] || 0);
+          return Number.isFinite(ms) && ms > 0 ? ms : null;
         })(),
       };
     });
@@ -782,13 +797,25 @@ class PrinterManager {
   // （端点→本方法→拓竹 client.startPrint）整链无活消费。开打请走分发引擎或
   // /print-sdcard（admin + 空闲门控）。
 
-  async pausePrintOnPrinter(printerId) {
+  async pausePrintOnPrinter(printerId, meta = null) {
     const client = this.clients[printerId];
     if (!client || !client.connected) {
       throw new Error('打印机未连接');
     }
 
     await client.pausePrint();
+    // v240（01-01 生产实锤：我方 API 发的 pause 被 jobEvent 播成「机端自动暂停：HMS 未知」进群）：
+    // 自源暂停标记——dispatcher 的 paused 分支据此区分「本系统下发的暂停」与「机端自动暂停（HMS）」。
+    this.selfPauseAt = this.selfPauseAt || new Map();
+    this.selfPauseAt.set(Number(printerId), { at: Date.now(), by: (meta && meta.by) || 'API', via: (meta && meta.via) || 'api' });
+  }
+
+  /** v240：取走最近 windowMs 内的自源暂停标记（paused 事件消费一次即清；超窗/无标记=null） */
+  consumeSelfPause(printerId, windowMs = 60 * 1000) {
+    const m = this.selfPauseAt && this.selfPauseAt.get(Number(printerId));
+    if (!m) return null;
+    this.selfPauseAt.delete(Number(printerId));
+    return Date.now() - m.at <= windowMs ? m : null;
   }
 
   async resumePrintOnPrinter(printerId) {
@@ -889,3 +916,11 @@ module.exports.brandOf = brandOf;
 module.exports.cameraKind = cameraKind;
 module.exports.canJogMachine = canJogMachine;
 module.exports.canDispatchResidueFailed = canDispatchResidueFailed;
+/** v240：对外 DTO 剥凭证——getAvailablePrinters()/getPrinterState() 是内部口径（原始对象含凭证），
+ *  路由把它们直接 res.json 出去时必须过这一遍（/available、GET /:id）；getApiStates 已内建剥除。 */
+function toPublicDto(p) {
+  if (!p || typeof p !== 'object') return p;
+  const { accessCode: _secretAccessCode, serial: _secretSerial, ...rest } = p;
+  return rest;
+}
+module.exports.toPublicDto = toPublicDto;

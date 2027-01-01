@@ -21,27 +21,50 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readJsonSafe, writeJsonAtomic } = require('./jsonStore');
 
 const FILE = process.env.PERM_GROUPS_FILE || path.join(process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data', 'perm-groups.json');
 
 const KINDS = ['observe', 'dispatch', 'settings'];
 
+// v240 审查修复（架构工位 P1「非原子写 + 损坏即 fail-open」）：
+//   - 写：tmp+rename 原子落盘（原直写——半截文件=下次解析失败）
+//   - 读：mtime+size 缓存（原每请求 readFileSync，机队过滤/机级闸全是热路径）
+//   - 损坏语义钉死（曼波 v216 安全 doctrine「宁转人工不放行」的推论）：JSON 损坏 → 原文件隔离
+//     保留现场 + 非 admin 一律按「受控无授权」拒绝（原口径返回空表=全员全可见，且下次 save 永久覆盖）；
+//     admin/api-token 恒全通，经权限面板重写即恢复（isCorrupt 供 /api/health 与面板告警）
+let _cache = null;    // { mtimeMs, size, data }
+let _corrupt = null;  // { at, quarantined, error } —— save() 后清除
+let _corruptLogged = false;
+
 function load() {
-  try {
-    const d = JSON.parse(fs.readFileSync(FILE, 'utf-8'));
-    return {
-      groups: Array.isArray(d.groups) ? d.groups : [],
-      grants: Array.isArray(d.grants) ? d.grants : [],
-    };
-  } catch {
+  let st;
+  try { st = fs.statSync(FILE); } catch { _cache = null; return { groups: [], grants: [] }; }
+  if (_cache && _cache.mtimeMs === st.mtimeMs && _cache.size === st.size) return _cache.data;
+  const r = readJsonSafe(FILE);
+  if (!r.ok) {
+    _corrupt = { at: Date.now(), quarantined: r.quarantined, error: r.error };
+    if (!_corruptLogged) {
+      _corruptLogged = true;
+      console.error('[权限] perm-groups.json JSON 损坏——已隔离保留现场：' + r.quarantined + '；非 admin 按受控无授权拒绝（fail-closed），admin 经权限面板重写即恢复');
+    }
+    _cache = null;
     return { groups: [], grants: [] };
   }
+  const d = r.data || {};
+  const data = {
+    groups: Array.isArray(d.groups) ? d.groups : [],
+    grants: Array.isArray(d.grants) ? d.grants : [],
+  };
+  _cache = { mtimeMs: st.mtimeMs, size: st.size, data };
+  return data;
 }
 
 function save(data) {
-  const dir = path.dirname(FILE);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(data, null, 2));
+  writeJsonAtomic(FILE, data);
+  _corrupt = null;
+  _corruptLogged = false;
+  _cache = null; // rename 后 mtime 变，下次 load 重建
 }
 
 const validKinds = (perms) => Array.isArray(perms) ? [...new Set(perms.filter((p) => KINDS.includes(p)))] : [];
@@ -49,6 +72,8 @@ const validKinds = (perms) => Array.isArray(perms) ? [...new Set(perms.filter((p
 const permStore = {
   FILE,
   KINDS,
+  /** v240：权限档损坏态（null=健康；{at, quarantined, error}=已隔离待 admin 经面板重写） */
+  isCorrupt: () => (_corrupt ? Object.assign({}, _corrupt) : null),
 
   groups() { return load().groups; },
   grants() { return load().grants; },
@@ -134,6 +159,8 @@ const permStore = {
     const role = String(user && user.role || '');
     if (role === 'admin') return [...KINDS]; // admin 恒全通
     if (String(user && user.username) === 'api-token') return [...KINDS];
+    load(); // 触发损坏检测（缓存命中零开销）
+    if (_corrupt) return []; // v240：损坏态受控集合未知 → 按「受控无授权」拒（fail-closed）
     const relevant = this.grantsForPrinter(printerId);
     if (!relevant.length) return null; // 非受控机=维持现状
     const grants = relevant.filter((g) => g.username === String(user && user.username || ''));
@@ -148,9 +175,10 @@ const permStore = {
    */
   visiblePrinterIds(user, allPrinterIds) {
     const data = load();
-    if (!data.grants.length) return null; // 权限系统空转=现状全可见
     const role = String(user && user.role || '');
     if (role === 'admin' || String(user && user.username) === 'api-token') return null;
+    if (_corrupt) return new Set(); // v240：损坏态非 admin 机队全不可见（与 resolvePrinterPerms 同口径）——须在「空表=全可见」之前判
+    if (!data.grants.length) return null; // 权限系统空转=现状全可见
     const groupById = new Map(data.groups.map((g) => [g.id, g]));
     const controlled = new Map(); // printerId(Number) → merged perms（有 grant 涉及的机）
     for (const g of data.grants) {

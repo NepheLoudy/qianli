@@ -45,6 +45,13 @@
   .cmds { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .panel { margin-top: 10px; border: 1px solid var(--soft-line); padding: 10px 12px; background: var(--surface); }
   .panel h4 { margin: 0 0 8px; font-size: 12px; color: var(--subtle); font-weight: 500; text-transform: uppercase; letter-spacing: .14em; }
+  /* v240 视觉诊断面板 */
+  .visPanel { border-left: 3px solid var(--accent); }
+  .visGrid { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; font-size: 12.5px; align-items: baseline; }
+  .visKv { display: contents; }
+  .visK { color: var(--subtle); white-space: nowrap; }
+  .visV { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; word-break: break-word; }
+  @media (max-width: 640px) { .visGrid { grid-template-columns: 1fr; } }
   .dtabBody { padding: 6px 2px; }
   .devLine { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--subtle); margin-top: 6px; }
   .nozzleGrid { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
@@ -378,10 +385,17 @@ async function loadQueueOverview(force = false) {
       const rh = receiptByName.get(lane) || {};
       // E-4：已等时长（holdAt 缺失不显示——不编数）；v170 起 TTL 放行退役，等取件口径=视觉确认为准
       const holdMs = Number(rh.holdAt) > 0 ? Date.now() - Number(rh.holdAt) : 0;
-      const waitAge = holdMs > 0
-        ? `（已等 ${holdMs >= 3600000 ? Math.floor(holdMs / 3600000) + 'h' : Math.max(1, Math.floor(holdMs / 60000)) + 'm'}；等视觉确认板空后自动放行）`
-        : '（等视觉确认板空后自动放行）';
-      cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(rh.recordId))}）${waitAge}——取件确认后队列继续</span>`);
+      const fmtAge = (ms) => (ms >= 3600000 ? Math.floor(ms / 3600000) + 'h' : Math.max(1, Math.floor(ms / 60000)) + 'm');
+      // v240 直出模式（DTO holdAutoReleaseMs）：闸不是等视觉确认，而是到点自动放行——申请人要知道
+      const laneP = (FLEET || []).find((x) => x.name === lane) || {};
+      const directMs = Number(laneP.holdAutoReleaseMs) > 0 ? Number(laneP.holdAutoReleaseMs) : 0;
+      const waitAge = directMs
+        ? `（${holdMs > 0 ? `已等 ${fmtAge(holdMs)}，` : ''}⏩ 直出模式：闸挂起 ${Math.round(directMs / 60000)} 分钟后自动放行，无板面确认——开打前请确认上一单已取件）`
+        : (holdMs > 0
+          ? `（已等 ${fmtAge(holdMs)}；等视觉确认板空后自动放行）`
+          : '（等视觉确认板空后自动放行）');
+      const tail = directMs ? '——到点自动放行，或取件确认后立即继续' : '——取件确认后队列继续';
+      cells.push(`${badge('var(--warn)', '📦 等取件')} <span class="detail">打完等取件回执（单 ${esc(String(rh.recordId))}）${waitAge}${tail}</span>`);
     }
     if (storageByName.has(lane)) cells.push(`${badge('var(--bad)', '💾 存储熔断')} <span class="detail">机端存储异常已熔断（单 ${esc(String(storageByName.get(lane).recordId || ''))}）——需人工处理后恢复</span>`);
     const laneQueue = queue.filter((t) => t.assignedPrinter === lane);
@@ -1071,7 +1085,8 @@ function controlPanelHtml(p) {
       <button class="mini" onclick="adjustTemp(${p.id},'${kind}',10)">+10</button>
       <button class="mini" onclick="cmdPost(${p.id},'temp',{kind:'${kind}',deg:0},null,true)">归零</button></div>`;
   // 双喷头（H2D，2026-10-16）：nozzles 数组时按喷头卡渲染；单喷头保持原行
-  const multiNozzle = Array.isArray(p.nozzles) && p.nozzles.length >= 2;
+  // v240：门槛=确有左右语义（v193 index-fleet 同口径；X1C nozzles 长度≥2 但无 side 不算双喷头）
+  const multiNozzle = Array.isArray(p.nozzles) && p.nozzles.some((n) => n && (n.side === 'left' || n.side === 'right'));
   const activeNz = multiNozzle ? (p.nozzles.find((n) => n.active) || p.nozzles[0]) : null;
   // 左右喷嘴命名（v223，曼波 12-27「你看清楚哪边外挂，右边就不应该有外挂命中，那里是 AMS」）：
   // 方位=机架属性（id0=右、id1=左）；料源标签跟机器自报的当前料源（nozzles[].source：
@@ -1176,6 +1191,108 @@ function controlPanelHtml(p) {
     </div></div>` : '';
 
   return quickBar + tempSection + amsSection + controlSection + motionSection + maintSection + gcodeSection;
+}
+
+// ============================================================
+// v240 视觉诊断面板（曼波 01-01「管理系统 ui 继续设计和迭代 ui 并创造新功能落地」）
+// 痛点：01-01 X1C 被细网格误拦 7.5h——根因（基准=首拍高位帧 vs 验收=完件后升板帧，不同 Z）只能
+//   SSH 翻日志看帧才知道。面板把 GET /api/printers/:id/visual-status 一次拉齐：升板计划 / 基准
+//   provenance 与协议是否一致 / 最近一次判定（服务启动后，内存态）/ 相机健康 / 取件闸 / 直出模式。
+// 数据按机 30s 缓存：卡片每 5s 重绘时同步读缓存渲染，拉取回来只更新该面板容器（不触发整绘）。
+// 写操作走既有 admin 端点：🔄 重定基准=POST /:id/empty-baseline（定高机经 _snapBestView 定高拍，
+//   守卫链全跑）；👁 立即巡检=GET /:id/visual-inspect。按钮 IS_ADMIN 门控，面板本身全员可见。
+// ============================================================
+const VIS_END = { status: 'visual-status', baseline: 'empty-baseline', inspect: 'visual-inspect' }; // 既有端点（写操作均 admin）
+const VIS_CACHE = new Map(); // printerId → { at, data|null, error? }
+const VIS_TTL_MS = 30000;
+const visAgo = (iso) => {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  if (!Number.isFinite(t)) return '未知时间';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : `${Math.floor(m / 1440)} 天前`;
+};
+const visKv = (k, v) => `<div class="visKv"><span class="visK">${k}</span><span class="visV">${v}</span></div>`;
+function visualSectionHtml(id, c) {
+  if (!c || !c.data) {
+    return `<div class="detail" style="color:${c && c.error ? 'var(--bad)' : 'var(--muted)'}">${c && c.error ? '🔬 视觉诊断拉取失败：' + esc(c.error) : '🔬 视觉诊断加载中…'}</div>`;
+  }
+  const d = c.data;
+  const plan = d.plan || {};
+  const base = d.baseline || {};
+  const lv = d.lastVerdict;
+  const cam = d.cameraHealth;
+  const hold = d.receiptHold;
+  const direct = d.directOut || {};
+  const lvDetail = (lv && lv.detail) || {};
+  const verdictHtml = !lv
+    ? '<span class="detail">服务启动后尚无判定</span>'
+    : lv.error
+      ? `<span style="color:var(--bad)">✗ 判定抛错：${esc(String(lv.error).slice(0, 90))}</span>`
+      : `<b style="color:${lv.empty === true ? 'var(--ok)' : lv.empty === false ? 'var(--bad)' : 'var(--warn)'}">${lv.empty === true ? '板空' : lv.empty === false ? '板上有件' : '灰区·转人工'}</b>${lvDetail.cautious ? ' <span class="staleTag">cautious</span>' : ''}${lvDetail.lowBed ? ' <span class="staleTag">低位板</span>' : ''}${lvDetail.veto ? ` <span class="staleTag" style="color:var(--bad)">否决 ${esc(String(lvDetail.veto))}</span>` : ''}<div class="detail" style="margin-left:6px">${esc(String(lv.note || '').slice(0, 110))}</div>`;
+  const prov = base.provenance || {};
+  const baseHtml = !base.exists
+    ? '<span style="color:var(--warn)">无基准（fail-closed：判空全部转人工）</span>'
+    : `${base.stale ? '<span style="color:var(--warn);font-weight:600">⚠ 协议已变——板空窗口将自动重采</span>' : '<span style="color:var(--ok)">协议一致 ✓</span>'}<div class="detail" style="margin-left:6px">拍摄协议 ${esc(prov.plan || '无 provenance')} · ${esc(prov.planDesc || '')} · ${visAgo(base.at)}${prov.source ? ` · 来源 ${esc(String(prov.source).slice(0, 40))}` : ''}</div>`;
+  const camHtml = !cam ? '<span class="detail">无拍照记录</span>' : cam.dead ? `<span style="color:var(--bad)">📷 无响应（连续 ${Number(cam.fails) || 0} 次失败）</span>` : '<span style="color:var(--ok)">📷 正常</span>';
+  const holdHtml = !hold ? '<span class="detail">无闸</span>' : `<span style="color:var(--warn)">📦 取件闸挂起（单 ${esc(String(hold.recordId || ''))}）</span>${direct.enabled ? `<span class="detail" style="margin-left:6px">直出：${Math.round(Number(direct.autoReleaseMs) / 60000)} 分钟后自动放行</span>` : ''}`;
+  return `
+    <div class="visGrid">
+      ${visKv('升板计划', `${plan.calibrated ? '<span style="color:var(--ok)">定高</span>' : '<span class="detail">首拍原位</span>'} <span class="detail">${esc(plan.desc || '')}</span>`)}
+      ${visKv('空板基准', baseHtml)}
+      ${visKv('最近判定', lv ? `<span class="detail">${visAgo(new Date(lv.at).toISOString())}</span> ${verdictHtml}` : verdictHtml)}
+      ${visKv('相机', camHtml)}
+      ${visKv('取件闸', holdHtml)}
+    </div>
+    ${direct.enabled ? `<div class="detail" style="margin-top:4px">⏩ 直出模式：取件闸 ${Math.round(Number(direct.autoReleaseMs) / 60000)} 分钟自动放行，无板面确认</div>` : ''}`;
+}
+function visualSection(p) {
+  // 写操作按钮 IS_ADMIN 门控（面板数据全员可见）；放在 .visBody 之外——数据回填只替换 .visBody
+  const adminBtns = IS_ADMIN
+    ? `<div class="cmds" style="margin-top:6px">
+      <button onclick="rebaseline(${p.id},${jsq(p.name || '')})">🔄 重定基准</button>
+      <button onclick="runInspect(${p.id},${jsq(p.name || '')})">👁 立即巡检</button>
+    </div>`
+    : '';
+  return `<div class="panel visPanel" id="vis-${p.id}" style="margin-top:8px">
+    <h4>🔬 视觉诊断 <span class="detail" style="text-transform:none;letter-spacing:0">基准协议 / 最近判定 / 相机 / 取件闸</span></h4>
+    <div class="visBody">${visualSectionHtml(p.id, VIS_CACHE.get(p.id))}</div>${adminBtns}
+  </div>`;
+}
+function scheduleVisualFetch(id) {
+  const c = VIS_CACHE.get(id);
+  if (c && Date.now() - c.at < VIS_TTL_MS) return;
+  VIS_CACHE.set(id, { at: Date.now(), data: c ? c.data : null, error: c ? c.error : null }); // 先占位防并发重复拉
+  loadVisualStatus(id);
+}
+async function loadVisualStatus(id, force = false) {
+  const c = VIS_CACHE.get(id);
+  if (!force && c && Date.now() - c.at < VIS_TTL_MS) return c.data;
+  try {
+    const r = await fetch(`/api/printers/${id}/${VIS_END.status}`);
+    if (r.status === 401) { location.reload(); return null; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    VIS_CACHE.set(id, { at: Date.now(), data, error: null });
+    const el = document.getElementById(`vis-${id}`);
+    if (el && el.querySelector('.visBody')) el.querySelector('.visBody').innerHTML = visualSectionHtml(id, VIS_CACHE.get(id));
+    return data;
+  } catch (err) {
+    VIS_CACHE.set(id, { at: Date.now() - (VIS_TTL_MS - 5000), data: null, error: String(err.message).slice(0, 80) });
+    const el = document.getElementById(`vis-${id}`);
+    if (el && el.querySelector('.visBody')) el.querySelector('.visBody').innerHTML = visualSectionHtml(id, VIS_CACHE.get(id));
+    return null;
+  }
+}
+function rebaseline(id, name) {
+  if (!confirm(`重定 ${name} 的空板基准？\n\n⚠ 必须确认板上无件、板位正常——此刻拍一帧存为基准（定高机自动升板到标定高度拍；暗帧/带件/灰区守卫会拒收）。\n基准拍摄协议与验收不一致是 01-01 X1C 误拦 7.5h 的根因，重定后面板应显示「协议一致 ✓」。`)) return;
+  fetch(`/api/printers/${id}/${VIS_END.baseline}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: false }) })
+    .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); toast(`✅ ${name} 基准已重定（亮度 ${j.luma}）${j.judge ? '：' + j.judge : ''}`); return loadVisualStatus(id, true); })
+    .catch((err) => toast(`重定基准失败：${String(err.message).slice(0, 160)}`));
+}
+function runInspect(id, name) {
+  fetch(`/api/printers/${id}/${VIS_END.inspect}`)
+    .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); const v = j.verdict; toast(`👁 ${name} 巡检：${v ? (v.empty === true ? '板空' : v.empty === false ? '板上有件' : '灰区') + (v.note ? '——' + String(v.note).slice(0, 80) : '') : (j.note || '无判定')}`); return loadVisualStatus(id, true); })
+    .catch((err) => toast(`巡检失败：${String(err.message).slice(0, 160)}`));
 }
 
 /** 温度步进（原生风）：读当前输入框值 ±delta 后下发 */
@@ -1530,6 +1647,7 @@ function cardHtml(p) {
       ${statusBadge(p)}
       ${p.halfDead ? '<span class="staleTag" style="font-weight:600">💀 服务端反复断开（RST）· 疑似半死</span>' : ''}
       ${p.cameraHealth && p.cameraHealth.dead ? `<span class="staleTag" style="font-weight:600;color:var(--bad)" title="连续 ${p.cameraHealth.fails} 轮拍照失败：${esc(String(p.cameraHealth.lastError || '').slice(0, 80))}——视觉验收/取件闸自动放行暂停，现场断电重启（打印中勿断）后回线自动复验">📷 相机无响应 · 需现场断电重启</span>` : ''}
+      ${Number(p.holdAutoReleaseMs) > 0 ? `<span class="staleTag" style="font-weight:600;color:var(--accent)" title="直出模式（v237 env HOLD_AUTO_RELEASE_MS）：取件闸挂起 ${Math.round(Number(p.holdAutoReleaseMs) / 60000)} 分钟后自动放行，不做板面视觉确认——开打前请确认上一单已取件">⏩ 直出模式</span>` : ''}
       ${p.autoDispatch ? '' : '<span class="detail">⚙️ 人工机型</span>'}
     </div>
     ${camSection(p)}
@@ -1546,6 +1664,7 @@ function cardHtml(p) {
     ${devParts || extras ? `<div class="devLine"><span>${devParts}${devParts && extras ? ' · ' : ''}${extras}</span></div>` : ''}
     ${staleNoteHtml(p)}
     ${controlPanelHtml(p)}
+    ${visualSection(p)}
     ${speedNote}
   </div>`;
 }
@@ -1556,7 +1675,7 @@ async function loadFleet(force = false) {
     // 此前按「焦点在 .panel 内」一刀切，页签按钮也在面板内 → 点页签永远不刷新（全部失灵）
     // v163：.ffline（闪铸直控区三行）同入守卫——速度/风扇滑杆与温度输入正在操作时不被重绘打断
     const ae = document.activeElement;
-    const inContinuousInput = ae && ae.tagName === 'INPUT' && ae.closest && ae.closest('.fanline,.gline,.ffline');
+    const inContinuousInput = ae && ae.tagName === 'INPUT' && ae.closest && ae.closest('.fanline,.gline,.ffline,.tempRow'); // v240：.tempRow 同入守卫
     if (inContinuousInput) return;
     // MSE 会话守卫（2026-10-16）：jmuxer 持有 video 元素引用，卡片重绘会换掉 DOM 导致画面丢失——
     // MSE 观看期间跳过整绘（状态数字暂不刷新，断开画面即恢复；WebCodecs 路径不受影响）
@@ -1571,6 +1690,7 @@ async function loadFleet(force = false) {
   if (!Array.isArray(printers) || !printers.length) { $('fleet').innerHTML = '<div class="detail">暂无登记打印机（.env PRINTER_HOSTS）</div>'; return; }
   FLEET = printers;
   $('fleet').innerHTML = printers.map(cardHtml).join('');
+  for (const p of printers) scheduleVisualFetch(p.id); // v240 视觉诊断（缓存同步渲染 + 异步回填）
   hydrateVitals(printers); // v64 生命体征墨线（历史缓存 + 本地最新点）
   for (const p of printers) hydrateJobPreview(p); // v135 当前件切片预览
   // h264 会话保持：5s 重渲染会重画 DOM——活会话不重建（解码器动态寻址新画布，

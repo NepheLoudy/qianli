@@ -223,3 +223,14 @@ npm test    # 全量自动发现 test/*-test.js（当前 82 套，与 push.js �
 - **三铁律（契约 [docs/material-scorer-contract.md](docs/material-scorer-contract.md)）**：①硬闸不可翻案——v161 CF 互斥/特种槽隔离/外挂排除在候选收集层（`buildAmsMapping`）已完成，评分器只对过硬闸的候选排优劣序；②fail-open——评分器 bug 绝不允许打断开打主链；③ranked 必须是 candidates 子集排序。
 - **选机覆盖口径统一（v169）**：`machineLearning.chooseMachineForSliced` 材料覆盖判断改走 `pure.materialMatch` 权威实现（原 `_fam` 剥后缀无 CF 闸，PETG 槽会误判覆盖 PETG-CF 需求——v161 同族漏洞收口）。
 - **shadow 对拍与 adopt**：shadow 期比较台账 basis（评分器 Top1）与实际 mapping 的一致率，及两者分组成功率差——是 `TRAY_SCORER_MODE=active` 与模型采纳的裁决依据（paramModelStore.MODES 同款范式）。
+
+## 管理 UI 三功能 + 审查修复批（2027-01-01 v240）
+
+曼波令「审查全项目，管理系统 ui 继续设计和迭代 ui 并创造新功能落地」一轮结算。计划书与设计说明：[docs/superpowers/plans/2027-01-01-v240-full-review-round.md](docs/superpowers/plans/2027-01-01-v240-full-review-round.md)。
+
+- **🔬 视觉诊断面板**（观察台机卡，全员可见/按钮 admin）：`GET /api/printers/:id/visual-status` 一次拉齐升板计划（定高/首拍）、基准 provenance（拍摄协议+是否与当前一致）、最近一次板面判定（`visualEvidence.getLastVerdict`，进程内存态含抛错留痕）、相机健康、取件闸、直出配置；admin 按钮 🔄 重定基准（既有 `/empty-baseline`，守卫链全跑）/👁 立即巡检。起因=01-01 X1C 基准协议不一致被细网格误拦 7.5h 只能 SSH 翻日志。
+- **⏩ 直出模式徽标**：`/api/printers` 每机透出 `holdAutoReleaseMs`（与 v237 sweep 同键算法）；观察台机卡徽标 + 队列总览等取件行直出倒计时文案 + 机队悬浮坞。C5P 走直出（5 分钟自动放行）后申请人不再误以为在等视觉确认。
+- **🧭 分发流水线看板**（数据看板）：纯函数 `pure.pipelineStages`（阶段计数/滞留 Top 5 阻塞归因「机在打(机)/机离线/取件闸(单)/等视觉/排队中」/直出倒计时）+ `GET /api/dispatch/pipeline`（requireUser，机队只透 4 字段不带凭证）；`getQueueSnapshot` 补 `enqueuedAt`、`listReceiptHold` 补 `holdAt`。
+- **安全审查修复**（四路只读审查工位结算）：①`/:id` 机级权限闸前置 `requireUser()`（原挂法 req.user 恒空 → 受控机对所有人 404）；②畸形路径 id（`/1.5/pause`）一律 404——此前 `parseInt('1.5')=1` 绕过机级权限真打到机器（01-01 生产实锤）；③`accessCode`/`serial` 不再随 `/api/printers`·`/available`·`/:id` DTO 下发（`getApiStates` 解构剥除 + `toPublicDto` 出口剥离；内部凭证路径改读原始对象）；④WS 画面中继补 observe 权限；⑤permStore/specialSlotsStore 原子写+损坏隔离（权限档损坏=非 admin fail-closed）；⑥paramModel 默认路径迁数据区（不再每次部署被 push 清掉）；⑦`/api/health` 匿名不回 stores 明细；⑧备份面补 dispatch-state/perm-groups/special-slots/param-model/quiet-backlog 五类。
+- **分发链审查修复**：v236 预登记窗口内落盘的重启恢复以 printing 为准不回队（防同任务双份/双打）；回执丢失认领补齐「开打成功才写」字段（自动切片件关续件+供料映射重建）与文件名精确匹配（防直打短名认领无关单）；维护模式下对账照跑；取件码/页面回执按绑定 printerId 摘闸、仅真摘闸才清机；dequeue 同摘 `recover-` 恢复闸；巡检续件分支清 activeTask；**本系统 API 下发的暂停不再被当「机端自动暂停」群播/DM/早期失败熔断**（selfPauseAt 60s 窗口标记）。
+- **测试纪律**：新增 `test/v240-management-ui-test.js`（12 项）/`test/v240-security-fix-test.js`（12 项，HTTP 级迷你 app 验闸挂序与损坏语义）/`test/v240-dispatch-fix-test.js`（9 项）；visual-replay 回放矩阵加「已知 FAIL 白名单+白名单外新 FAIL 即红」棘轮；v201 窗口通道零用例即失败；external-print 恒真占位断言改真断言；flashforge/local-reservation 两测试机队清零（防 require 即连生产机）。

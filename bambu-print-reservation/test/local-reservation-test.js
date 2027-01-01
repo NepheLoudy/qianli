@@ -18,6 +18,14 @@ process.env.TRAINING_FILES_DIR = path.join(__testTmp, 'trainfiles');
 // 集成用例不得向真实群 webhook 播报（.env 里是真实群机器人，曾触发 9499 限流）；
 // 空字符串已存在 → dotenv 不覆盖 → bot.sendMessage 空值守卫跳过发送
 process.env.BOT_WEBHOOK_URL = '';
+// v240 审查修复（架构工位 P1）：机队清零——本测试只用下方注入的「联调拓竹机」（未知品牌不建连），
+// 此前未置空 → manager.init 按 .env 真连六台生产打印机（同 clientId 互踢生产 MQTT 会话）
+process.env.PRINTER_HOSTS = '';
+process.env.PRINTER_ACCESS_CODES = '';
+process.env.PRINTER_SERIALS = '';
+process.env.PRINTER_NAMES = '';
+process.env.PRINTER_MODELS = '';
+process.env.VISUAL_ARCHIVE_ENABLED = '0';
 
 const assert = require('assert');
 const fs = require('fs');

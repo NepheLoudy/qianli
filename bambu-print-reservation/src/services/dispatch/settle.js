@@ -436,6 +436,9 @@ function installSettle(proto, helpers = {}) {
         if (!st) return null;
         return this.receiptHold.has(st.id) ? (this.receiptHoldAt.get(st.id) || null) : null;
       })(),
+      // v240（分发流水线「卡在哪、卡了多久」）：入队时刻（ms 时间戳；v99 排队池入队时落 task.enqueuedAt），
+      // 旧快照/未落盘任务为 null——前端与 pipelineStages 据此算「等了多久」，不得用 0 顶替
+      enqueuedAt: Number(t.enqueuedAt) > 0 ? Number(t.enqueuedAt) : null,
     }));
   };
 
@@ -466,6 +469,9 @@ function installSettle(proto, helpers = {}) {
           this.known.add(task.recordId);
           this.queue.push(task);
           this._gateSet(printerId, task.recordId); // v165：续打单同样等取件回执（同 completeTask，原子挂闸）
+          // v240 审查修复（分发工位 P2）：续件分支同样清在册任务（与下方完成分支/completeTask 对齐）——残留
+          // activeTask 会让随后 FAILED 粘滞时 canDispatchResidueFailed 恒 false，续件被当「有在打痕迹的真故障」死等
+          printerManager.updateState(printerId, { activeTask: null });
           const pickup = this.issuePickupCode(printerId, task.recordId);
           storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `巡检补记：完成 1 件（还剩 ${task.remaining} 件），自动续打下一件`), 'sweep-continue');
           require('../reservation').notifyApplicantDm(task.recordId,

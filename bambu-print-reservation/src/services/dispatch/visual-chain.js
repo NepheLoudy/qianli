@@ -272,10 +272,12 @@ function installVisualChain(proto, helpers = {}) {
    */
   proto._snapWithLight = async function (printerId, printerName, tag) {
     const fleet = printerManager.getApiStates().find((p) => String(p.id) === String(printerId)) || {};
+    // v240：getApiStates（API DTO）已剥凭证——拍照认证字段从内部口径原始对象取，不走 DTO
+    const fleetRaw = printerManager.getPrinterState(fleet.id) || {};
     const shoot = () => require('../cameraSnapshots').snapshot(
       // v194：id 必传——闪铸拍照改走本地代理（/api/printers/<id>/camera/mjpeg），
       // 缺 id 时 flashforgeSnapInput 直接 fail-closed 拒拍（不再直连 8080）
-      { id: fleet.id, name: printerName, host: fleet.host, accessCode: fleet.accessCode, camera: fleet.camera, brand: fleet.brand },
+      { id: fleet.id, name: printerName, host: fleet.host, accessCode: fleetRaw.accessCode, camera: fleet.camera, brand: fleet.brand },
       `${tag}-${Date.now().toString(36)}`,
       printerManager.getClient(printerId),
     );

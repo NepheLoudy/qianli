@@ -89,25 +89,37 @@ fs.mkdirSync(reservationStore.UPLOAD_DIR, { recursive: true });
 app.get('/api/health', (req, res) => {
   // 数据面文件状态（运维可见性：部署漏配项目外路径时在这里一眼看出）
   const fileState = (p) => { try { return fs.existsSync(p) ? fs.statSync(p).size : null; } catch { return 'err'; } };
-  res.json({
+  // v240 审查修复（架构工位 P2）：本端点匿名可达——此前把备份目录绝对路径、各 store 文件大小、
+  // 机数全量回给任何能打到端口的人。匿名只回存活与基础量；stores 明细只给登录会话/API 令牌。
+  let viewer = null;
+  try {
+    const tok = req.get('X-API-Token') || '';
+    if (tok && process.env.API_TOKEN && safeEqual(tok, process.env.API_TOKEN)) viewer = { role: 'admin' };
+    else viewer = require('./services/authStore').resolveSession(parseCookies(req).bambu_session) || null;
+  } catch { viewer = null; }
+  const body = {
     status: 'ok',
     time: new Date().toISOString(),
     version: require('../package.json').version,
     phase: 'local-webapp', // 路线 A 自建前后端（2026-10-05）
     printers: config.printers.length,
     quietHours: require('./utils/quietHours').getStatus(),
-    stores: {
-      reservations: fileState(reservationStore.STORE_FILE),
-      uploadsDir: fs.existsSync(reservationStore.UPLOAD_DIR),
-      auth: fileState(require('./services/authStore').AUTH_FILE),
-      rules: fileState(require('./services/processRules').getRulesSnapshot().rulesFile),
-      ruleSuggestions: fileState(require('./services/ruleSuggestions').FILE),
-      backup: (() => {
-        const b = require('./services/backup').getLastRun();
-        return b ? { lastCopied: b.copied.length, dir: b.dir } : null;
-      })(),
-    },
-  });
+  };
+  if (viewer) body.stores = {
+    // v240：存档损坏态（已隔离保留现场）——权限档损坏=非 admin fail-closed，必须有人看到
+    permCorrupt: require('./services/permStore').isCorrupt(),
+    specialSlotsCorrupt: require('./services/specialSlotsStore').isCorrupt(),
+    reservations: fileState(reservationStore.STORE_FILE),
+    uploadsDir: fs.existsSync(reservationStore.UPLOAD_DIR),
+    auth: fileState(require('./services/authStore').AUTH_FILE),
+    rules: fileState(require('./services/processRules').getRulesSnapshot().rulesFile),
+    ruleSuggestions: fileState(require('./services/ruleSuggestions').FILE),
+    backup: (() => {
+      const b = require('./services/backup').getLastRun();
+      return b ? { lastCopied: b.copied.length, dir: b.dir } : null;
+    })(),
+  };
+  res.json(body);
 });
 
 // ---------- auth 路由组（D 线拆分第三步，2026-12-05） ----------
@@ -202,6 +214,13 @@ function handleCameraUpgradeInner(req, socket, head) {
   }
   const p = findApiPrinter(parseInt(m[1]));
   if (!p || (p.camera !== 'p1stream' && p.camera !== 'rtsp')) {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  // v240 审查修复（架构工位 P1）：画面中继此前只校验会话，绕过 v220 机级 observe——对受控机
+  // 无 observe 的用户仍可经 WS 看画面。与 permGuard 同口径：无 observe=404（不泄露存在性）
+  if (require('./routes/permGuard').checkPrinterPerm(user, p.id, 'observe')) {
     socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;

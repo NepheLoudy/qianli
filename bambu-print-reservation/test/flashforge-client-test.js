@@ -1,6 +1,17 @@
 // 闪铸局域网客户端桩测试（2026-10-14 双品牌纯内网批）：
 // mock 全局 fetch 校验 8898 REST 报文形状 + 状态归一化 + 品牌/画面/文件分派纯函数。
 // 协议参照：Parallel-7/flashforge-api-docs（AD5M/5M Pro 固件 3.2.7）
+// v240 审查修复（架构工位 P1）：冒烟纪律——manager/dispatcher 是模块级单例，不置空机队就会按
+// 本机 .env 真连六台生产打印机（同 clientId 互踢生产 MQTT 会话；require 即连打印机坑三踩）。
+// 本测试只用 brandOf/cameraKind/brandForFile 三个纯函数，机队清零零影响。
+process.env.PRINTER_HOSTS = '';
+process.env.PRINTER_ACCESS_CODES = '';
+process.env.PRINTER_SERIALS = '';
+process.env.PRINTER_NAMES = '';
+process.env.PRINTER_MODELS = '';
+process.env.QUIET_HOURS_DISABLED = '1';
+process.env.VISUAL_ARCHIVE_ENABLED = '0';
+
 const assert = require('assert');
 const FlashforgeClient = require('../src/printer/flashforge');
 const printerManager = require('../src/printer/manager');

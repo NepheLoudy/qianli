@@ -14,12 +14,13 @@
   var STATE_COLOR = {
     '空闲': 'ok', '已完成': 'info', '打印中': 'accent',
     '暂停': 'warn', '故障': 'bad', '未连接': 'dim', '离线': 'dim',
+    '等取件': 'warn', // v240：v203 displayStatus 派生态（取件闸挂起=黄标，与观察台同色）
   };
   var expanded = true;
   var timer = null;
   var root = null;
 
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&quot;', "'": '&#39;' }[c]; }); }
 
   function statusClass(status) { return STATE_COLOR[status] || 'dim'; }
 
@@ -27,7 +28,10 @@
     if (!root) return;
     var list = Array.isArray(printers) ? printers : [];
     var rows = list.map(function (p) {
-      var cls = statusClass(p.status);
+      // v240：跟 v203——显示态优先 displayStatus（失联机「离线」、挂闸「等取件」），此前读 p.status
+      // 把失联机仍显示成最后一次报文态（「已完成」绿点），坞里看不出它掉了
+      var shown = p.displayStatus || p.status;
+      var cls = statusClass(shown);
       var prog = (p.status === '打印中' && Number(p.progress) > 0) ? Math.min(100, Number(p.progress)) + '%' : '';
       // v163 P1-3：external- 闸 = 机端直打件占用（无预约单）——不可确认也不可达，
       // 标题如实指路；仅真单号才给「点击确认取件」入口
@@ -46,7 +50,7 @@
       return '<div class="fd-row" data-id="' + esc(p.id) + '" data-record="' + esc((p.receiptHold && p.receiptHold.recordId) || '') + '" data-name="' + esc(p.name) + '">'
         + '<span class="fd-dot fd-dot--' + cls + (p.status === '打印中' ? ' fd-pulse' : '') + '"></span>'
         + '<span class="fd-name">' + esc(p.name) + '</span>'
-        + '<span class="fd-status">' + esc(p.status || '—') + (prog ? ' ' + prog : '') + '</span>'
+        + '<span class="fd-status">' + esc(shown || '—') + (prog ? ' ' + prog : '') + '</span>'
         + hold + stale
         + '</div>';
     }).join('');

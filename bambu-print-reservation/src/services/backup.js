@@ -6,6 +6,10 @@
 // uploads 源文件目录不备份（体积大且可由队员重传）——README 记录此边界。
 // 2026-11-05 P2 审查：移除 rule-suggestions.json 备份项——待审池 v84 已退役
 // （服务本体仅备份/测试在引用，生产路由已删；ruleSuggestions.js 文件本体保留）。
+// 2027-01-01 v240 审查修复（架构工位 P1「备份面缺 4 类数据」）：补 dispatch-state（队列/闸/在打
+// 单据——丢了=排队与取件闸全没了）、perm-groups（权限分组/授权）、printer-special-slots（特种槽
+// 隔离）、param-model（已采纳参数模型）、quiet-backlog（静默期积压私信）。全部按各 store 同口径的
+// env 路径取；dispatch-state 是热写文件（tmp+rename 落盘，主路径永远完整），拷到的是某一时刻整档。
 // 失败仅 warn，绝不影响主链路。
 // ============================================================
 
@@ -15,14 +19,21 @@ const reservationStore = require('./reservationStore');
 
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(path.dirname(reservationStore.STORE_FILE), 'backup');
 const KEEP_DAYS = Number(process.env.BACKUP_KEEP_DAYS || 14);
+const PROJECT_ROOT = path.join(__dirname, '..', '..');
 
-/** 三类 JSON 源文件路径（authStore/processRules 的 AUTH_FILE 惰性取,避免循环依赖） */
+/** 源文件路径表（authStore/processRules 的 AUTH_FILE 惰性取,避免循环依赖；dispatcher 不 require——它是模块级单例会真连打印机，路径按其同口径 env 复算） */
 function sourceFiles() {
   return {
     'reservations.json': reservationStore.STORE_FILE,
     'auth-users.json': require('./authStore').AUTH_FILE,
     'process-rules.json': require('./processRules').getRulesSnapshot().rulesFile,
     // rule-suggestions.json 不再备份：待审池已退役（v84），ruleSuggestions 服务保留但无生产写入
+    // ---- v240 补齐 ----
+    'dispatch-state.json': process.env.DISPATCH_STATE_FILE || path.join(PROJECT_ROOT, '.dispatch-state.json'),
+    'perm-groups.json': require('./permStore').FILE,
+    'printer-special-slots.json': require('./specialSlotsStore').FILE,
+    'param-model.json': require('./paramModelStore').FILE,
+    'quiet-backlog.json': process.env.QUIET_BACKLOG_FILE || path.join(PROJECT_ROOT, '.quiet-backlog.json'),
   };
 }
 

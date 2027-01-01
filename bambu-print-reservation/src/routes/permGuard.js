@@ -25,8 +25,18 @@ function printerIdFrom(req) {
   return null;
 }
 
+/** v240 审查修复（UI 工位 P0 D3；01-01 生产实锤）：路径 id 必须是规范十进制整数。
+ *  此前 printerIdFrom 对 `/api/printers/1.5/pause` 这类非数字 id 判「本闸不管」放行，而 handler
+ *  `parseInt('1.5')=1` 照常执行 → 机级权限（observe/settings）被整体绕过——实测带管理令牌的探测
+ *  请求真打到了 id=1 的机器。畸形 id 一律 404，不区分受控与否（不泄露存在性）。 */
+function malformedPathId(req) {
+  const raw = req.params && req.params.id;
+  return raw != null && !/^\d+$/.test(String(raw));
+}
+
 function requirePrinterPerm(kind) {
   return (req, res, next) => {
+    if (malformedPathId(req)) return res.status(404).json({ error: '打印机不存在' });
     const pid = printerIdFrom(req);
     if (pid == null) return next(); // 无打印机定位=本闸不管（角色闸已在）
     const perms = permStore.resolvePrinterPerms(req.user, pid);
@@ -54,9 +64,13 @@ function filterFleetForUser(user, printers) {
 /**
  * v220 自动档：GET=observe / 写操作=settings（printers.js :id 子树一键挂闸用）。
  * 语义同 requirePrinterPerm（非受控机放行走角色闸；受控机 404/403）。
+ * v240：⚠ 本闸必须挂在 requireUser() **之后**（printers.js：router.use('/:id', requireUser(), requirePrinterPermAuto())）
+ * ——req.user 只由 requireUser 赋值；原挂法先于各路由的 requireUser 执行，req.user 恒 undefined，
+ * 受控机对所有人（含 admin/api-token）一律 404，等于「一设授权整机消失」。
  */
 function requirePrinterPermAuto() {
   return (req, res, next) => {
+    if (malformedPathId(req)) return res.status(404).json({ error: '打印机不存在' });
     const kind = req.method === 'GET' ? 'observe' : 'settings';
     const pid = printerIdFrom(req);
     if (pid == null) return next();

@@ -262,6 +262,60 @@ async function loadDashboard() {
   window.__dashRecords = records;
   renderDashboard(records, ledger);
   renderHeatmapCard(records);
+  loadPipeline(); // v240 分发流水线（旁路：失败不影响看板主体）
+}
+
+// ---------- v240 分发流水线（曼波 01-01「管理系统 ui 继续设计和迭代 ui 并创造新功能落地」） ----------
+// 「卡在哪、卡了多久、谁被谁挡住」此前要翻队列页/审批台/机队卡三处拼。数据口 GET /api/dispatch/pipeline
+// （分桶规则在后端纯函数 pure.pipelineStages）：阶段 chips + 在打/闸清单 + 滞留 Top 5。
+function dashEsc(v) { return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function dashMins(m) {
+  if (m == null) return '—';
+  if (m < 60) return `${m} 分`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} 小时 ${m % 60} 分` : `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
+}
+const PIPE_STAGES = [
+  ['queued', '排队中', 'var(--accent)'],
+  ['waitingHold', '等取件闸', 'var(--warn)'],
+  ['waitingVisual', '等视觉确认', 'var(--amber)'],
+  ['printing', '打印中', 'var(--ok)'],
+  ['receiptHold', '等回执闸', 'var(--warn)'],
+  ['givenUp', '放弃池', 'var(--bad)'],
+  ['storageHold', '存储滞留', 'var(--bad)'],
+  ['offlinePrinters', '离线机', 'var(--bad)'],
+];
+function renderPipeline(d) {
+  const box = $('pipelineCard');
+  if (!box) return;
+  if (!d || !d.stages) { box.innerHTML = '<div class="detail">流水线数据暂不可用</div>'; return; }
+  const st = d.stages;
+  const chips = PIPE_STAGES.map(([k, label, color]) => {
+    const n = Number(st[k]) || 0;
+    const hot = n > 0 && /Hold|Visual|givenUp|offline|storage/.test(k);
+    return `<span class="qk-badge" style="color:${n > 0 ? color : 'var(--muted)'};border-color:${n > 0 ? color : 'var(--line)'};${hot ? 'font-weight:600' : ''}" title="${label}">${label} <b>${n}</b></span>`;
+  }).join('');
+  const printing = (d.printing || []).map((p) => `<div class="aggRow"><span class="aggLabel" title="${dashEsc(p.fileName || '')}">${dashEsc(p.printer)}</span><span class="aggTrack"><span class="aggBar ok" style="width:${Math.min(100, Number(p.progress) || 0)}%"></span></span><span class="aggVal">${dashEsc(p.applicationNo || '')} · ${Math.round(Number(p.progress) || 0)}%</span></div>`).join('');
+  const holds = (d.holds || []).map((h) => `<div class="aggRow"><span class="aggLabel">${dashEsc(h.printer || ('机 ' + h.printerId))}</span><span class="aggTrack"><span class="aggBar bad" style="width:100%"></span></span><span class="aggVal">📦 单 ${dashEsc(h.recordId || '')}${h.heldMin != null ? ` · 已挂 ${dashMins(h.heldMin)}` : ''}${h.autoReleaseInMin != null ? ` · ${h.autoReleaseInMin} 分后直出放行` : ' · 等视觉/取件确认'}</span></div>`).join('');
+  const stuck = (d.stuckTop || []).map((s) => `<div class="aggRow"><span class="aggLabel" title="${dashEsc(s.fileName || '')}">${dashEsc(s.applicationNo || s.recordId || '')}${s.isUrgent ? ' ⚡' : ''}</span><span class="aggTrack"><span class="aggBar ${s.blocking === '排队中' ? '' : 'bad'}" style="width:${Math.min(100, Math.max(4, (s.waitedMin || 0) / 6))}%"></span></span><span class="aggVal">${dashMins(s.waitedMin)} · ${dashEsc(s.blocking)}</span></div>`).join('');
+  box.innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px">${chips}</div>
+    <div class="grid2">
+      <div><div class="detail" style="margin-bottom:4px">🖨 在打 / 📦 取件闸</div>${printing || '<div class="detail">无在打</div>'}${holds}</div>
+      <div><div class="detail" style="margin-bottom:4px">⏳ 滞留 Top 5（按已等时长）</div>${stuck || '<div class="detail">无滞留——队列空</div>'}</div>
+    </div>
+    <div class="detail" style="margin-top:6px">快照 ${new Date(d.at || Date.now()).toLocaleTimeString()} · 「离线机」不计入单据阶段；等时长按入队时刻算</div>`;
+}
+async function loadPipeline() {
+  const box = $('pipelineCard');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/dispatch/pipeline');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    renderPipeline(await res.json());
+  } catch (err) {
+    box.innerHTML = `<div class="detail">🧭 流水线拉取失败：${dashEsc(String(err.message).slice(0, 60))}</div>`;
+  }
 }
 
 // ---------- v184 活跃热力：按本地日聚合 → Viz.heatmap + hover 当日摘要 + 点击展开当日单 ----------
@@ -299,7 +353,7 @@ function renderHeatmapCard(records) {
     tipFormatter: (day, recs) => {
       const counts = {};
       for (const r of recs) counts[r.status] = (counts[r.status] || 0) + 1;
-      const order = ['已完成', '打印中', '识别中', '排队中', '待审批', '已取消', '已拒绝'];
+      const order = ['已完成', '打印中', '识别中', '排队中', '待审批', '已取消', '已驳回'];
       const users = {};
       for (const r of recs) users[r.applicant || '?'] = (users[r.applicant || '?'] || 0) + 1;
       const statusHtml = Object.keys(counts).length

@@ -9,7 +9,22 @@
 const fs = require('fs');
 const path = require('path');
 
-const FILE = process.env.PARAM_MODEL_FILE || path.join(__dirname, '..', '..', '.param-model.json');
+// v240 审查修复（架构工位 P1）：原默认路径在部署目录内（项目根 .param-model.json）——push 先
+// rm -rf 目录内 dot 文件再解压，已采纳的参数模型每次部署即丢（生产 .env 未设 PARAM_MODEL_FILE）。
+// 默认改落数据区（与 permStore/spoolUnavailable 同口径：PRINTER_SNAPSHOTS_DIR || bambu-data）；
+// 首次若数据区无档而旧路径有档 → 搬过去（只搬一次，旧档原地保留作副本）。
+const DATA_DIR = process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data';
+const LEGACY_FILE = path.join(__dirname, '..', '..', '.param-model.json');
+const FILE = process.env.PARAM_MODEL_FILE || path.join(DATA_DIR, 'param-model.json');
+(function migrateLegacyParamModel() {
+  if (process.env.PARAM_MODEL_FILE || fs.existsSync(FILE)) return;
+  try {
+    if (!fs.existsSync(LEGACY_FILE)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.copyFileSync(LEGACY_FILE, FILE);
+    console.log('[参数模型] 已从部署目录迁到数据区：' + FILE);
+  } catch (err) { console.warn('[参数模型] 旧档迁移失败（沿用数据区路径）：', err.message); }
+})();
 const MODES = ['shadow', 'active'];
 
 let _cache = null; // {mtimeMs, state} 进程内读缓存（v83）：每次提交 getActive 全量 JSON.parse

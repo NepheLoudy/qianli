@@ -76,6 +76,19 @@ const rows = [];
     byMachine[m][r.pass ? 'p' : 'f']++;
   }
   console.log('分机：' + Object.entries(byMachine).map(([m, s]) => `${m} ${s.p}✓/${s.f}✗`).join(' · '));
+  // v240 审查修复（架构工位 P1「恒绿用例」）：棘轮闸——默认模式此前 FAIL 恒 exit 0，矩阵退化成打印报告。
+  // 现已知 FAIL 白名单（v219 视觉判据迭代批的修复目标）内的行照旧不拦；白名单外出现任何新 FAIL
+  // （含帧缺失）→ exit 1；白名单键一旦修好会提示删除（防白名单腐化）。--strict 仍=任何 FAIL 即红。
+  const KNOWN_FAIL = new Set([
+    'X1C/x1c-accept-occupied.jpg',          // 板深处件（X1C 视角物理盲区）：本征判空——v180 定标/v219 目标
+    'A1mini/base-complete-occupied-TPU.jpg', // 曝光态漂移（基准中位 114 vs 当前 53）——v161a/v159c 同族
+  ]);
+  const knownFails = rows.filter((r) => !r.pass && KNOWN_FAIL.has(r.key));
+  const newFails = rows.filter((r) => !r.pass && !KNOWN_FAIL.has(r.key));
+  if (knownFails.length) console.log(`已知 FAIL（白名单，待 v219 迭代批）：${knownFails.map((r) => r.key).join('，')}`);
+  const fixed = [...KNOWN_FAIL].filter((k) => rows.some((r) => r.key === k && r.pass));
+  if (fixed.length) console.log(`提示：以下白名单键已 PASS，请从 KNOWN_FAIL 删除：${fixed.join('，')}`);
+  if (newFails.length) { console.log(`\n⚠ 回归：出现白名单外的新 FAIL ×${newFails.length}`); process.exit(1); }
   if (strict && rows.some((r) => !r.pass)) { console.log('\n--strict：存在 FAIL'); process.exit(1); }
   process.exit(0);
 })();
