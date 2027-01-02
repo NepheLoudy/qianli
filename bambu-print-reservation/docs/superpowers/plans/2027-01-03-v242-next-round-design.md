@@ -40,9 +40,9 @@
 - 用回放库帧为 H2D 定 `VISUAL_WINDOW_CALIB_H2D`（判空组最大偏差 < 阈值 < 判有件组最小偏差，纪律见 visualEvidence.js:1186）；X1C 同法。生产 .env 落值后 envReconstruct 自动恢复（v216 链已通）。A5P 判定不可分，放弃窗口通道、以 fine-object 补「无物体证据」角色。
 - 配套：`.env.example` 补 `VISUAL_WINDOW_CALIB_<机>` 模板注释。
 
-### T6 兜底顺延档（B-P0-B 增强，可选）
-- `sweepReceiptHoldTtl` 兜底摘闸前跑一次轻判定，occupied 则顺延一档（+autoMs）——相机 dead 判不了时维持现行为。
-- 需权衡：C5P 直出语境下每 5 分钟一次拍照尝试本身有代价；默认不做，做的话带 env 开关。
+### T6 兜底顺延档（B-P0-B 增强；2027-01-03 曼波裁决：做，env 开关默认关）
+- `sweepReceiptHoldTtl` 兜底摘闸前试拍一次轻判定，occupied 则顺延一档（+autoMs）；试拍失败（真 dead）维持现行为放行。
+- `HOLD_AUTO_RELEASE_RECHECK=1` 才启用，默认关——C5P 现状（采集层零帧）试拍必失败=零增益，开关给「相机时好时坏」的机器留旋钮。
 
 ## 2. v243 批：文件链卫生（C 域遗留）
 
@@ -72,12 +72,12 @@
 - A 域遗留 #10：amsCoversColors/findTray 补 materialPrefer 优先命中（行为增强，须带回放与选机回归断言）。
 - B-P1-D：验收链 veto/连续有件 ≥N 轮时查 baselineProvenanceStale 先重采再判（01-01 X1C 7.5h 形态机制根治；改动面大故列此项不并入 v242）。
 
-## 5. 待曼波裁决
+## 5. 裁决记录（2027-01-03 曼波四项已裁）
 
-1. **/api/dispatch/queue 可见性**：v241 已把 pipeline 过滤对齐 /api/printers 口径；/queue（审批台排队池+观察台队列总览数据源）仍全员全量——收不收紧是产品语义问题（member 看全量队列 vs 权限隔离），不裁决不动。
-2. **AMS 断料对称登记**（N2）做不做。
-3. **T6 兜底顺延档**要不要（C5P 直出语境的拍照代价权衡）。
-4. **Bambu Local Server SDK 申请**是否发起（官方渠道，周期未知）。
+1. **/api/dispatch/queue 可见性 = 维持全员全量**（排号屏语义，受控机隔离是操作面防误操作非保密）——零改动，本条结案。
+2. **AMS 断料对称登记 = 先勘察再定；勘察已完（2027-01-03）：正确性缺口成立**——candidateTrays（pure.js:288）读实时报文但断料槽 type 不变区分不出，AMS 槽级断料无过滤；登记又只按本单料路方向（v222b）→ 二态机另一路/空闲期断料漏登记 → 下一单选中断料槽白跑停机。修法=登记触发放宽为任何 AMS 断料 HMS + TTL 报文回填洗槽（v215 配方）。**待曼波看完勘察结论点头后立项**（建议排 v243 批）。
+3. **T6 兜底顺延档 = 做，env `HOLD_AUTO_RELEASE_RECHECK=1` 默认关**（见 T1-T6 节更新）。
+4. **Bambu Local Server SDK = 暂不申请**——v244 固件台账（N1）做预警先行，出现「下发被授权机制拦」实际信号再申请。
 
 ## Global Constraints（沿用 v240 批纪律）
 
