@@ -44,11 +44,15 @@ t('录像停用闸②：env=0 时 recordEvent() 早退——索引 jsonl 不再�
   assert.ok(!fs.existsSync(idx) || fs.readFileSync(idx, 'utf8').trim() === '', '停录后不得再写索引行');
 });
 
-t('停录开关落地：仓库 .env 已置 VISUAL_ARCHIVE_ENABLED=0；.env.example 注释同步', () => {
-  const env = fs.readFileSync(path.join(__dirname, '../.env'), 'utf8');
-  assert.ok(/^VISUAL_ARCHIVE_ENABLED=0$/m.test(env), '.env 停录总开关');
+t('停录开关落地：仓库 .env 已置 VISUAL_ARCHIVE_ENABLED=0（无 .env 的干净工作区跳过）；.env.example 注释同步', () => {
+  const envPath = path.join(__dirname, '../.env');
+  if (fs.existsSync(envPath)) {
+    const env = fs.readFileSync(envPath, 'utf8');
+    assert.ok(/^VISUAL_ARCHIVE_ENABLED=0$/m.test(env), '.env 停录总开关');
+  }
   const ex = fs.readFileSync(path.join(__dirname, '../.env.example'), 'utf8');
   assert.ok(ex.includes('录像功能全面停止'), '.env.example 注释说明停录令');
+  assert.ok(/^VISUAL_ARCHIVE_ENABLED=0$/m.test(ex), '.env.example 模板默认值=停录');
 });
 
 t('权限面板重写①：单弹窗 #permDlg 就地重绘（旧「保存后再 new dialog 叠层」死循环已退役）', () => {

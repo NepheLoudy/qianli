@@ -1372,7 +1372,8 @@ async function openApproveDialog(id) {
   const fil = (rec && rec.embeddedParams && Array.isArray(rec.embeddedParams.filaments)) ? rec.embeddedParams.filaments : [];
   const filRows = fil.length
     ? fil.map((f, i) => {
-        const sw = f.colorHex ? `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#${esc(String(f.colorHex).replace(/^#/, ''))};margin-left:6px;vertical-align:middle;border:1px solid #55555a"></span>` : '';
+        const fHex = String(f.colorHex || '').replace(/^#/, '');
+        const sw = /^[0-9a-fA-F]{6}$/.test(fHex) ? `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#${fHex};margin-left:6px;vertical-align:middle;border:1px solid #55555a"></span>` : '';
         return `<label>用料 ${i + 1}：${esc(f.type || '未知')}${sw}</label><select class="apTraySel" data-idx="${i}" disabled><option value="">自动匹配（按该料类型/颜色）</option></select>`;
       }).join('')
     : `<label>AMS 槽位（用料）</label><select id="apTray" disabled><option value="">自动匹配（按材料/颜色）</option></select>`;

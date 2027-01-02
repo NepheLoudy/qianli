@@ -75,7 +75,11 @@ function installMatching(proto, helpers = {}) {
           // 的 ['空闲','已完成']||canDispatchResidueFailed 口径对齐。
           return hst && (['空闲', '已完成'].includes(String(hst.status || ''))
             || printerManager.canDispatchResidueFailed(hst))
-            && !String(hrid).startsWith('manual-');
+            && !String(hrid).startsWith('manual-')
+            // v241（A 域审查 #9）：排 stateStale 机——幽灵空闲（断电后 status 残留「空闲」）
+            // 不做验收目标，否则对着离线机反复触发拍照链、阻塞归因还写成「持闸验收中」
+            // 掩盖真失联（v88 选机层/v159d 排队层都排了，唯此处漏——口径对齐）
+            && !hst.stateStale;
         };
         // 目标机解析：按机名（assignedPrinter）或按闸 rid=本单 recordId（恢复闸）定位
         let holdEntry = null;
@@ -124,6 +128,16 @@ function installMatching(proto, helpers = {}) {
             if (!this._lastHoldBlockedLog || now - this._lastHoldBlockedLog > 10 * 60 * 1000) {
               this._lastHoldBlockedLog = now;
               console.log(`[分发] ${this.queue.length} 个任务等待机道释放（${holdEntry[1]} 持闸验收中）——非缺料，闸摘后自动开打`);
+            }
+          } else if (task.assignedPrinter && printerManager.getAllPrinterStates().some((p) => p.name === task.assignedPrinter
+            && !['空闲', '已完成'].includes(String(p.status || '')))) {
+            // v241（A 域审查 #1 收口）：忙机排队档——指定机在场但非空闲（打印中/FAILED 挂态），
+            // holdEntry 不命中（v204 指定机不回退验他机板）也不该落「缺料」误报；v172e 注释
+            // 承诺的三档归因此前只有两档（实案：机在打、日志喊缺 PETG）
+            const now = Date.now();
+            if (!this._lastBusyBlockedLog || now - this._lastBusyBlockedLog > 10 * 60 * 1000) {
+              this._lastBusyBlockedLog = now;
+              console.log(`[分发] ${this.queue.length} 个任务等待「${task.assignedPrinter}」打完当前件（忙机排队）——非缺料，机子释放后自动开打`);
             }
           } else {
             this.notifyMaterialMissing();
@@ -293,8 +307,10 @@ function installMatching(proto, helpers = {}) {
     // 切片直通件不做自动分发（2026-10-28 曼波令「自动分发只对纯 step 有效」）：切片文件
     // 内嵌机型锁死切片 profile，品牌级自动匹配会让 A1 mini 的件落到 X1C（机端 preset
     // 不匹配/打废）——无指定即滞留提示，等审批补指定；模型直投单（STEP/STL，分发时刻
-    // 现场切片）才真正具备自动匹配资格
-    if (!task.assignedPrinter && !isUnslicedFileName(task.fileName || '')) {
+    // 现场切片）与工程 3mf（v187 豁免口径，上游 284 行品牌过滤已放行）才具备自动匹配资格
+    // v241（A 域审查 #2 收口）：此前本闸漏豁免工程 3mf——上方注释承诺「工程 3mf 两品牌
+    // 都可入候选」，但无指定机工程件走到这里就被 return null（入队即死滞留，与 v187 矛盾）
+    if (!task.assignedPrinter && !fileIsUnsliced && !fileIsEngineering) {
       const nowSilent = Date.now();
       if (!task._noAutoSliceLoggedAt || nowSilent - task._noAutoSliceLoggedAt > 10 * 60 * 1000) {
         task._noAutoSliceLoggedAt = nowSilent;
@@ -308,7 +324,9 @@ function installMatching(proto, helpers = {}) {
     //    此前 fallthrough 到自动匹配，把人的明确指定当空气
     if (task.assignedPrinter) {
       const named = candidates.find((p) => p.name === task.assignedPrinter);
-      if (!named && this.receiptHold.has((printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter) || {}).id)) {
+      const heldPrinter = printerManager.getAllPrinterStates().find((p) => p.name === task.assignedPrinter);
+      const heldGateKey = heldPrinter ? String(this.receiptHold.get(heldPrinter.id) || '') : '';
+      if (!named && heldPrinter && this.receiptHold.has(heldPrinter.id)) {
         // v99 排队池语义：指定机在「等取件回执」态 = 本单排队等待（非故障滞留）——
         // 闸摘（确认取件/视觉验收放行）后下一轮匹配自动开打。日志节流同滞留口径
         const now = Date.now();
@@ -338,7 +356,12 @@ function installMatching(proto, helpers = {}) {
             if (reservationStore.get(task.recordId)) {
               const rec = reservationStore.get(task.recordId);
               const lastNote = Array.isArray(rec.history) && rec.history.length ? String(rec.history[rec.history.length - 1].note || '') : '';
-              const noteTxt = `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`;
+              // v241（A 域审查 #8 收口）：manual- 运维闸不经视觉自动放行（acceptance/matching
+              // 多处钉死）——旧文案对 manual- 闸承诺「视觉工作中…无需人工」是等不来的空头支票，
+              // 分流为运维闸专属文案；视觉放行语义只对系统挂的闸成立
+              const noteTxt = heldGateKey.startsWith('manual-')
+                ? `⏸ 运维压闸中：「${task.assignedPrinter}」被管理员手动挂闸（不经视觉自动放行）——管理员清闸或确认取件后本单开打`
+                : `👁 视觉模块工作中：等待「${task.assignedPrinter}」板面清空确认（上一单取件闸）——确认通过后本单自动开打，无需人工`;
               if (!lastNote.includes('视觉模块工作中') || lastNote !== noteTxt) {
                 storeSafe(() => reservationStore.appendHistory(task.recordId, noteTxt, { type: 'visual-start' }), 'visual-working');
               }

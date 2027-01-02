@@ -20,7 +20,7 @@
 群播报 ◄── 打印完成/失败/开始 ◄── MQTT 监听 ◄── 上传 3mf / .gcode.3mf ◄┘
 ```
 
-四台机器混编：拓竹 X1C / P1S / A1 / H2D + 闪铸 A5P，全部**局域网直连**（不经厂商云）。
+六台机器混编：拓竹 X1C / P1S / A1mini / H2D + 闪铸 AD5M（5M Pro）/ Creator 5 Pro，全部**局域网直连**（不经厂商云）。
 
 **归属边界**（重要，防需求发错）：本项目只管「打印、预约、`/print-*` 指令」。工单找 ticket-bot、财务审批找 approval-bot、DDL 播报找 project-management-robot、消息路由找 feishu-gateway、部署架构找 qianli 顶层——详见工作区 `AGENTS.md` 的「发错时的规定动作」。
 
@@ -48,7 +48,7 @@ npm start          # 或 node src/index.js，默认 http://localhost:3001
 ### 2.3 跑测试
 
 ```bash
-npm test           # 全量自动发现 test/*-test.js（当前 82 套，断言数见各文件尾部）
+npm test           # 全量自动发现 test/*-test.js（当前 118 套，断言数见各文件尾部）
 node test/param-model-test.js   # 单跑一套
 ```
 
@@ -73,9 +73,10 @@ npm run push       # 不带参数！本仓 push.js 是纯 SFTP 直传（无 git 
 
 ```
 src/
-  index.js            ← 启动序列/优雅退出/HTTPS mirror/WS upgrade + 路由组挂载行（~410 行；路由本体在 routes/）
-  routes/             ← HTTP 路由组（v165-v167 拆分）：printers(33 端点)/reservations(21)/training(20)/
-                         dispatch/auth/print + shared.js 公共件（dual-consumer 单一来源）。每组尾部有
+  index.js            ← 启动序列/优雅退出/HTTPS mirror/WS upgrade + 路由组挂载行（~435 行；路由本体在 routes/）
+  routes/             ← HTTP 路由组（v165-v167 拆分，v220 增权限组）：printers(41 端点)/reservations(21)/
+                         training(21)/dispatch/auth/print/perms(v220 权限 CRUD)+permGuard.js(:id 子树闸/
+                         机队过滤)+shared.js 公共件（dual-consumer 单一来源）。每组尾部有
                          方法敏感自检 IIFE（字面路径落在同方法 :id 路由之后即 require 抛错）；挂载序
                          改动看 test/route-shadow-test.js；启动时序铁律见 index.js 头注释
   config.js           ← .env 读取与默认值
@@ -83,7 +84,7 @@ src/
   services/
     reservationStore.js  ← 预约记录 JSON 存储（唯一真相源）
     reservation.js       ← 预约业务（提交/审批/取消/复刻/样本入库）
-    dispatcher.js        ← 分发引擎核心（~1250 行）：gates 三原子(_gateSet/_gateClear/_gateSnapshot)/
+    dispatcher.js        ← 分发引擎核心（~1950 行）：gates 三原子(_gateSet/_gateClear/_gateSnapshot)/
                            start 定时器接线/bindPrinterEvents/dispatch+dispatchLocked(永不拆)/持久化
       dispatch/pure.js       ← 纯函数层（22 导出零真机依赖：materialMatch/autoMapEntry/buildAmsMapping…）
       dispatch/acceptance.js ← 验收+闸运维域（29 方法：取件确认/视觉判定/闸运维/拍照链/取件码/催办）
@@ -118,13 +119,15 @@ src/
   printer/             ← 打印机协议层：client(MQTT)/manager(连接池)/capabilities/rtsps
   feishu/              ← bot(群播卡片)/client(IM API)/bitable(只读遗留)
   utils/               ← stepMesh(CAD解析)/gcodeLayers(刀轨分层)/fileTypes 等
-public/                ← 四页前端（无框架原生 JS + styles.css 共享设计系统）
+public/                ← 六页前端（无框架原生 JS + styles.css 共享设计系统）
   index.html  预约中心（提交/列表/取消）
   approve.html 审批台（审批/预览/回读校验/模型 provenance/排队池段——等待原因+机×料校准 ETA，v114/v121）
-  train.html  训练录入台（样本录入/3D标注/规则治理/参数智能层面板）
-  status.html 观察台（机队状态/画面/控制指令）
+  train.html  训练录入台（样本录入/3D标注/参数智能层面板）
+  status.html 观察台（机队状态/画面/控制指令/视觉诊断面板/权限管理面板）
+  dashboard.html 数据看板（全量单聚合 KPI/趋势/失败归因，v177）
+  guide.html  使用指南（USER-GUIDE 的站内版）
   annotator.js  3D 标注工房（canvas 网格 + spatial 标注）
-  fleet-dock.js 机队悬浮坞（四页共享组件）
+  fleet-dock.js 机队悬浮坞（多页共享组件）；common.js/styles.css 设计系统、state-machine.js(+ui) 弹窗状态机（v186）、index-core/submit/list/fleet.js 预约页四模块、viz.js 图表、status-dock.js
 scripts/               ← slice-with-engine.js（切片桥）/train-from-models.js 等
 test/                  ← 测试全部独立可跑（npm test 自动发现，与 push.js 闸门同源）
 ```
@@ -165,11 +168,11 @@ test/                  ← 测试全部独立可跑（npm test 自动发现，�
 ### 4.4 分发引擎 dispatcher（最复杂的一个文件）
 
 - 队列匹配五规则：拓竹空闲 + 指定优先 + AMS 精确材料 + 颜色 ΔE + 家族回退（PLA-CF↔PLA）；加急优先出队，队首缺料不阻塞。
-- **取件回执闸**：打完即挂闸等取件确认，闸挂期间本机对自动匹配不可见；挂闸超 `DISPATCH_RECEIPT_TTL_HOURS`（默认 24h）自动放行防单闸堵死机型队列（manual-\* 人工闸豁免 TTL）。
-- **同型号排队**（v99/v105/v113/v119）：同型号机在忙（挂闸/打印中/FAILED 挂态——有故障记录但非失联/熔断）时新单照常入队排队（不转人工散伙），机子释放（取件确认/TTL 放行/故障恢复）后自动开打；同型号内空闲机优先。仅「机队无此型号/全部失联」才转人工。
+- **取件回执闸**：打完即挂闸等取件确认，闸挂期间本机对自动匹配不可见；`DISPATCH_RECEIPT_TTL_HOURS`（默认 2h）自 v170 起为**滞留升级阈值**——超时升级催办不再自动放行；放行=取件确认/视觉确认板空/直出 auto-release env（`HOLD_AUTO_RELEASE_MS_*`）/admin 人工摘闸（manual-\* 永不自动放行）。
+- **同型号排队**（v99/v105/v113/v119）：同型号机在忙（挂闸/打印中/FAILED 挂态——有故障记录但非失联/熔断）时新单照常入队排队（不转人工散伙），机子释放（取件确认/视觉放行/故障恢复）后自动开打；同型号内空闲机优先。仅「机队无此型号/全部失联」才转人工。
 - **分发闸门**：上传/下发是分钟级 await 链，闸门在入口同步判定（分发中的机器对自动匹配不可见）；刻意不持久化（崩溃后清零重新评估）。
 - **重试**：失败自动重试 3 次（冷却 60s）→ 放弃池（页面一键人工恢复）；确定性失败（工程 3mf 闸等 noRetry 拦截）跳过重试直接终局（v100——重试也不可能成功）；同单 30 分钟二次失败熔断（防误判复打）。
-- **存储熔断**（v112）：上传双通道全败且机端 `sdcard=false`（U 盘/SD 卡被拔）→ 熔断该机停派（storageHold，内存态不持久化、重启即清），任务回队列不计失败 + 私信「暂缓」；10 分钟巡检 sdcard 恢复自动解除续打（与取件闸 TTL 同一定时器节奏）。
+- **存储熔断**（v112）：上传双通道全败且机端 `sdcard=false`（U 盘/SD 卡被拔）→ 熔断该机停派（storageHold，内存态不持久化、重启即清），任务回队列不计失败 + 私信「暂缓」；10 分钟巡检 sdcard 恢复自动解除续打（与取件闸巡检同一定时器节奏）。
 - **报错群播**（v116/v117）：failTask 统一出口（机端故障/幽灵失败/stale 异常三源 + v112 熔断分支）向 3D 打印群发报告卡（机器/原因/HMS 尾条/单据/处置指引）——走独立 `PRINTER_ALERT_WEBHOOK_URL`（缺省回落 `BOT_WEBHOOK_URL`）、绕过晚间静默积压；人因终止不发、同机同因 30 分钟节流。
 - **故障取证**（谁取消了打印）：HMS 时效（只认本次开打后的条目）、同值镜像码不算独立证据、人因终止四通道（控制台/拓竹 400C/闪铸 canceling/无证据 FAILED 反转）——**别再加取消码，接故障证据字段**。
 - 状态持久化：队列/打印中映射/放弃池落盘 `DISPATCH_STATE_FILE`，重启恢复；文件损坏隔离 `.corrupt-<ts>`。
@@ -276,7 +279,7 @@ test/                  ← 测试全部独立可跑（npm test 自动发现，�
 | dispatcher-test / persist / manual-race | 队列匹配/持久化恢复/闸门竞态 |
 | dispatch-learning-test / machine-pick-test / engineering-gate-test | 分发学习器 / 切片件自动选机（无同型号不降级）/ v100 工程 3mf 分发闸 |
 | local-reservation-test / precheck-test / receipt-gate-test | 预约状态机/程序初审/回执闸 |
-| receipt-pool-test / failure-report-test / training-quality-test | v99+v113+v119 排队池（忙机排队/取件 TTL）/ v116 报错群播（节流+人因不发）/ v107+v121 样本质量打标 |
+| receipt-pool-test / failure-report-test / training-quality-test | v99+v113+v119 排队池（忙机排队/取件闸）/ v116 报错群播（节流+人因不发）/ v107+v121 样本质量打标 |
 | reservation-dm-quiet-test | 打印进程 DM 晚间静默闸（静默积压 09:00 补发） |
 | taxonomy-test / process-rules-test / rules-seed-sync-test | 标签池/规则库/种子同步 |
 | param-model-test（15 断言）/ orientation-learn-test / learning-loop-test / training-store-test | 学习回路三件套（含 MLP 正弦/饱和曲线/竞技场闸门）+ 训练集样本库纯逻辑 |

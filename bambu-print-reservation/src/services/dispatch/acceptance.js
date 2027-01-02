@@ -248,10 +248,8 @@ function installAcceptance(proto, helpers = {}) {
 
 
 
-  /** 空板基准照存在性（自动判定前置条件） */
-  proto._hasBaseline = function (printerName) {
-    try { return require('../visualEvidence').hasBaseline(printerName); } catch { return false; }
-  };
+  // v241 死链清理（A 域审查 #7）：_hasBaseline 全仓（含 test）零调用删除——
+  // 视觉链实际用 _hasBaselineLuma（亮度缓存判定），此包装从未接线
 
   // v167 死链清理：v128「与门」（_autoGateOpen/_maybeOpenGate）退役——releaseGate 全仓零写入点
   // （v134/v138 两代核查+v167 三代 grep 实锤），_autoGateOpen 恒假、_maybeOpenGate 零调用方。
@@ -1067,7 +1065,13 @@ function installAcceptance(proto, helpers = {}) {
       const stNow = printerManager.getApiStates().find((x) => String(x.id) === String(pid)) || {};
       const pKey = String(stNow.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const autoMs = Number(process.env['HOLD_AUTO_RELEASE_MS_' + pKey] || 0);
-      if (pKey && Number.isFinite(autoMs) && autoMs > 0 && (now - holdAt) >= autoMs) {
+      // v241（B 域审查 P0-B 收口）：兜底只在「相机确实不可用」时武装——相机健康（未判 dead）
+      // 时盲摘会把验收正确判「有件」挂的闸也 5 分钟放掉（放行到有件板上）。相机 dead 才是
+      // 这条兜底的本意场景（v237 曼波令的语境=C5P 相机半死保工期）；相机恢复后视觉链自会摘闸
+      const cameraDown = (() => {
+        try { return require('../../services/cameraHealth').isDead(stNow.name || ''); } catch { return false; }
+      })();
+      if (pKey && Number.isFinite(autoMs) && autoMs > 0 && (now - holdAt) >= autoMs && cameraDown) {
         const outAuto = this.releaseHold(pid);
         const minsTxt = (ageHours * 60 >= 1) ? `${(ageHours * 60).toFixed(0)} 分钟` : `${Math.round((now - holdAt) / 1000)} 秒`;
         console.warn(`[分发] ⏩ 临时自动放行（${stNow.name}）：闸 ${rid} 挂置 ${minsTxt} ≥ ${Math.round(autoMs / 60000)} 分钟——按 HOLD_AUTO_RELEASE_MS_${pKey} 兜底摘闸，队列继续`);

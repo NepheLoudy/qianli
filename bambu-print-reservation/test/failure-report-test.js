@@ -11,6 +11,7 @@ const os = require('os');
 
 process.env.PLAZA_BITABLE_TABLE_ID = '';
 process.env.PRINTER_HOSTS = '';
+process.env.BOT_WEBHOOK_URL = process.env.BOT_WEBHOOK_URL || 'https://open.feishu.cn/open-apis/bot/v2/hook/test-failure-report';
 process.env.DISPATCH_STATE_FILE = path.join(os.tmpdir(), `bambu-test-fr-${Date.now()}.json`);
 
 const dispatcher = require('../src/services/dispatcher');

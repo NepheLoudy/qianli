@@ -42,7 +42,7 @@ async function loadPrinters() {
     const color = staleIdle ? '#98a4b0' : (ST[st] || '#5b6ee1');
     // 料位摘要：有料名显料名+色块；闪铸 5M 系无机端料名，按克数余量展示（不冒充材料）
     const ams = (p.ams || []).map(t => {
-      if (t.type) return `${esc(t.type)}${t.colorHex ? '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:' + esc(t.colorHex) + ';vertical-align:middle"></span>' : ''}`;
+      if (t.type) return `${esc(t.type)}${/^[0-9a-fA-F#]{6,7}$/.test(String(t.colorHex || '')) ? '<span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:' + esc(t.colorHex) + ';vertical-align:middle"></span>' : ''}`;
       if (t.remain != null && t.remainUnit === 'g') return `${esc(t.slot)}·余量约${t.remain}g`;
       return '';
     }).filter(Boolean).join('、') || '—';

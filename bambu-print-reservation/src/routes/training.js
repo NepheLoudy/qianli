@@ -348,7 +348,8 @@ router.post('/samples', requireUser(), upload.fields([
         const AdmZip = require('adm-zip');
         const zip = new AdmZip(sliceBuf);
         const ms = zip.getEntry('Metadata/model_settings.config');
-        if (ms && sliceObjs && sliceObjs.length) {
+        // v241（C 域审查 B）：解压闸对齐 slicerExtract（8MB）
+        if (ms && sliceObjs && sliceObjs.length && Number((ms.header && ms.header.size) || 0) <= 8 * 1024 * 1024) {
           const text = ms.getData().toString('utf8');
           const oe = require('../services/orientationExtract');
           const matrices = [];

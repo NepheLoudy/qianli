@@ -47,19 +47,30 @@ router.get('/pipeline', requireUser(), (req, res) => {
     const { pipelineStages } = require('../services/dispatch/pure');
     const printerManager = require('../printer/manager');
     // 机队只透出分桶要用的四个字段——不带 host/accessCode/serial（凭证不出服务端）
-    const fleet = printerManager.getApiStates().map((p) => ({
+    // v241 机队可见性过滤（D 域审查 N2，走 permGuard.filterFleetForUser 单一口径）：受控机
+    // 相关单据对无 observe 权用户隐藏——与 /api/printers 机队过滤同口径，防 pipeline 侧读出
+    // 受控机存在性与在打内容（queue/printing 按机名、holds/storageHold 按 printerId）。
+    const fleetFiltered = require('./permGuard').filterFleetForUser(req.user, printerManager.getApiStates());
+    const fleet = fleetFiltered.map((p) => ({
       id: p.id, name: p.name, stateStale: !!p.stateStale, holdAutoReleaseMs: p.holdAutoReleaseMs ?? null,
     }));
+    const visNames = new Set(fleet.map((p) => String(p.name)));
+    const visIds = new Set(fleet.map((p) => Number(p.id)));
+    const inFleetByName = (t) => {
+      const name = t.assignedPrinter || t.printer; // queue 用 assignedPrinter、printing 用 printer（纯函数注释口径）
+      return !name || visNames.has(String(name)); // 未指定机的单不涉受控机信息，放行
+    };
+    const inFleetById = (t) => !t.printerId || visIds.has(Number(t.printerId));
     const body = pipelineStages({
       now: Date.now(),
       fleet,
-      queue: dispatcher.getQueueSnapshot(),
-      printing: dispatcher.getPrintingSnapshot(),
-      holds: dispatcher.listReceiptHold(),
+      queue: dispatcher.getQueueSnapshot().filter(inFleetByName),
+      printing: dispatcher.getPrintingSnapshot().filter(inFleetByName),
+      holds: dispatcher.listReceiptHold().filter(inFleetById),
       holdAt: dispatcher.receiptHoldAt,
       visualPending: [...dispatcher.visualPending.keys()],
-      storageHold: dispatcher.listStorageHold(),
-      givenUp: dispatcher.listGivenUp(),
+      storageHold: dispatcher.listStorageHold().filter(inFleetById),
+      givenUp: dispatcher.listGivenUp().filter(inFleetByName),
     });
     res.json(Object.assign({ at: Date.now() }, body));
   } catch (err) {

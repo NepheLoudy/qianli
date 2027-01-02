@@ -508,7 +508,8 @@ function staleNoteHtml(p) {
 }
 
 function trayHtml(t, p) {
-  const sw = t.colorHex ? `<span class="swatch" style="background:#${esc(t.colorHex)}"></span>` : '';
+  const _hex = String(t.colorHex || '').replace(/^#/, '');
+  const sw = /^[0-9a-fA-F]{6}$/.test(_hex) ? `<span class="swatch" style="background:#${_hex}"></span>` : '';
   // 余量环（v64 生命体征）：机端上报百分比才有环，闪铸克数口径不出环（单位不同不硬画）
   const donut = t.remain != null && t.remain > 0
     ? `<span style="float:right">${Viz.donut(Math.round(t.remain), { title: esc(t.slot) + ' ' })}</span>` : '';
@@ -740,7 +741,8 @@ async function openSpecialSlotsEditor(id) {
   } catch { /* GET 失败按 FLEET 缓存兜底 */ }
   const rows = (p.ams || []).map((t) => {
     const on = saved.includes(t.slot);
-    const sw = t.colorHex ? `<span class="swatch" style="background:#${esc(t.colorHex)}"></span>` : '';
+    const _hex743 = String(t.colorHex || '').replace(/^#/, '');
+    const sw = /^[0-9a-fA-F]{6}$/.test(_hex743) ? `<span class="swatch" style="background:#${_hex743}"></span>` : '';
     return `<label style="display:flex;align-items:center;gap:10px;padding:7px 8px;border:1px solid ${on ? 'var(--warn)' : 'var(--line)'};background:${on ? 'var(--warn-soft)' : 'var(--surface)'};cursor:pointer">
       <input type="checkbox" class="spSlot" value="${esc(t.slot)}" ${on ? 'checked' : ''} style="accent-color:var(--warn)">
       <b>${esc(t.slot)}</b>${t.active ? ' <span class="detail">◀ 当前供料</span>' : ''} ${sw}
@@ -1125,7 +1127,7 @@ function controlPanelHtml(p) {
     const spBtn = IS_ADMIN ? `<button class="mini" style="padding:0 6px;font-size:11px;margin-left:4px;${isSpecial ? 'border-color:var(--warn);color:var(--warn);background:var(--warn-soft)' : ''}" title="${isSpecial ? '已隔离——自动分发不会使用此槽，点击解除' : '标记为特种耗材隔离槽——自动分发将永远跳过此槽（U 盘未录入特种料用）'}" onclick="toggleSpecialSlot(${p.id},${jsq(t.slot)})">🧪</button>` : '';
     return `<div class="tray${t.active ? ' active' : ''}${isSpecial ? ' special' : ''}" style="min-width:124px">
       <div style="display:flex;align-items:center;gap:6px">
-        <span class="swatch" style="width:18px;height:18px;background:#${esc(t.colorHex || '333')}"></span>
+        <span class="swatch" style="width:18px;height:18px;background:#${/^[0-9a-fA-F]{6}$/.test(String(t.colorHex || '').replace(/^#/, '')) ? esc(String(t.colorHex).replace(/^#/, '')) : '333'}"></span>
         <b>${isSpecial ? '🧪 ' : ''}${esc(t.slot)}</b>${spBtn}${t.active ? ' <span style="color:var(--ok)">◀</span>' : ''}
       </div>
       <div class="detail" style="margin-top:2px">${esc(t.type || (remainG ? '未知料' : '空'))}</div>

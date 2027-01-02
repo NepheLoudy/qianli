@@ -120,9 +120,16 @@ function installVisualChain(proto, helpers = {}) {
           if (!r.softVerdict && p.printerName && ve.hasBaseline(p.printerName)) {
             try {
               const v2 = await ve.analyzeBedPlate(p.printerName, r.path);
-              if (v2.empty !== null) {
+              // v241（B 域审查 P0-A 收口）：veto 帧（细网格/板位/diff-conflict 否决，empty=null+ veto）
+              // 此前被本条件丢弃——像素判定存活，若像素 diffPct≤1.5% 走 185 行像素判空直摘，
+              // 小体积细网格簇（≈1.2% 像素）恰在其下 = v218 白环否决在复查链失效放行。
+              // 否决线也是明确结论：veto 存在时同样采纳 V2（empty=null 下游不摘闸=保持待核）
+              if (v2.empty !== null || v2.veto) {
                 verdict = { ...v2, diffPct: (v2.features && v2.features.pixelDiff) ?? verdict.diffPct };
                 pixelVerdict = false; // v171a：V2 明确结论顶掉像素判定——候选资格恢复
+                if (v2.veto && v2.empty === null) {
+                  console.warn(`[分发] 复查差分否决线命中（veto=${v2.veto}）——像素 fallback 不参与本轮，闸保持待核`);
+                }
               }
             } catch { /* 差分失败退回像素判定 */ }
           }
@@ -746,7 +753,10 @@ function installVisualChain(proto, helpers = {}) {
       printerId: Number(printerId), printerName, path: snapPath, capturedAt: Date.now(),
     };
     this.persistState();
-    console.log(`[分发] 候选基准登记：${printerName}（${snapPath}）——复核窗（10min）后现拍确认干净才入基准库（v171b 自动重采闭环）`);
+    // v241（A 域审查 #6）日志诚实化：唯一消费者 sweepBaselineCandidate 已在 v241 前注销
+    // （dispatcher start 定时器注释掉，生产零调用）——「复核窗后现拍确认才入基准库」
+    // 当前并不发生，候选仅留痕不消费；复核器重挂（v242 候选）前不得再承诺自动重采
+    console.log(`[分发] 候选基准留痕：${printerName}（${snapPath}）——复核器未接线，仅落档不消费（不自动入基准库）`);
   };
 
   /**

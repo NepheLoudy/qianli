@@ -235,7 +235,10 @@ function inspectOutput(outPath) {
   const buf = fs.readFileSync(outPath);
   const zip = new AdmZip(buf);
   const si = zip.getEntry('Metadata/slice_info.config');
-  const objects = si ? (si.getData().toString('utf8').match(/<object[^>]*/g) || []).length : 0;
+  // v241（C 域审查 B）：解压闸对齐 slicerExtract（8MB）——v240b 只补了闪铸直通链，
+  // 损坏/伪造 3mf 高压缩比声明条目在此全量解压进内存打爆进程
+  const siOk = si && Number((si.header && si.header.size) || 0) <= 8 * 1024 * 1024;
+  const objects = siOk ? (si.getData().toString('utf8').match(/<object[^>]*/g) || []).length : 0;
   let extraction = null;
   try { extraction = slicerExtract.extractFrom3mf(buf); } catch { /* 提取失败不阻塞分发 */ }
   return { objects, extraction };

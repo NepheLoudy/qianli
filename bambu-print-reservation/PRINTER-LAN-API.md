@@ -12,7 +12,7 @@
 - **拓竹官方没有面向个人开发者的局域网 API 文档**。官方 wiki 仅公开《打印机网络端口》✔ 一页网络事实（局域网模式：MQTT 8883、FTP 990+50000~50100、视频 6000；发现 SSDP 1990/2021）；官方对第三方开放的开发者通道是 **Fleet Hub 开发者中心**（企业授权：设备激活 Key + 客户端证书 + 本地 HTTP API，△）。局域网 MQTT 的用户名 `bblp`、topic、命令 JSON 等细节**均为社区逆向事实标准**（本仓库内 `node_modules/bambu-link` 即按此实现，已核源码）。
 - **闪铸同样没有公开的局域网 API 开发文档**。官方口径只有「局域网模式/LAN Only + 屏幕 8 位 Printer ID（社区亦称 Check Code）」配合官方切片软件 FlashPrint 5 / Orca-FlashForge 绑定的操作说明（△）；协议事实（8898 HTTP / 8899 TCP / 8080 摄像头）来自社区对官方工具与固件的分析。
 - **两家架构本质差异**：拓竹 = 打印机作为 MQTT broker 的**推送式长连接**（状态主动上报）；闪铸 AD5M 系 = **无状态 HTTP 轮询 + TCP 文本口**，没有公开的 MQTT/事件推送通道。
-- **本系统现状：只实接拓竹**，走局域网直连（不经拓竹云）：MQTT 8883 状态/命令 + SFTP/FTP 文件上传，参数全部来自 `.env`；闪铸 AD5M 仅「登记展示 + 人工通道」（详见第 4 章）。
+- **本系统现状（v240b）：六机全量 LAN 直连**（不经厂商云）。拓竹四机（H2D/X1C/P1S/A1mini）：MQTT 8883 状态/命令 + FTPS 990 文件上传（X1/H2D 曾假设 SFTP 22，已勘误作废，见 §1.4）+ RTSPS 322 画面；闪铸两机（AD5M/AD5M Pro、Creator 5 Pro）：HTTP 8898 控制/上传 + 8080 MJPEG 画面 + 8899 TCP 坐标口，**全量参与自动分发**（`src/printer/flashforge.js`，详见第 2/4 章）。参数全部来自 `.env`。
 
 ---
 
@@ -106,73 +106,6 @@
 
 ---
 
-## 0. 结论摘要
-
-- **拓竹官方没有面向个人开发者的局域网 API 文档**。官方 wiki 仅公开《打印机网络端口》✔ 一页网络事实（局域网模式：MQTT 8883、FTP 990+50000~50100、视频 6000；发现 SSDP 1990/2021）；官方对第三方开放的开发者通道是 **Fleet Hub 开发者中心**（企业授权：设备激活 Key + 客户端证书 + 本地 HTTP API，△）。局域网 MQTT 的用户名 `bblp`、topic、命令 JSON 等细节**均为社区逆向事实标准**（本仓库内 `node_modules/bambu-link` 即按此实现，已核源码）。
-- **闪铸同样没有公开的局域网 API 开发文档**。官方口径只有「局域网模式/LAN Only + 屏幕 8 位 Printer ID（社区亦称 Check Code）」配合官方切片软件 FlashPrint 5 / Orca-FlashForge 绑定的操作说明（△）；协议事实（8898 HTTP / 8899 TCP / 8080 摄像头）来自社区对官方工具与固件的分析。
-- **两家架构本质差异**：拓竹 = 打印机作为 MQTT broker 的**推送式长连接**（状态主动上报）；闪铸 AD5M 系 = **无状态 HTTP 轮询 + TCP 文本口**，没有公开的 MQTT/事件推送通道。
-- **本系统现状：只实接拓竹**，走局域网直连（不经拓竹云）：MQTT 8883 状态/命令 + SFTP/FTP 文件上传，参数全部来自 `.env`；闪铸 AD5M 仅「登记展示 + 人工通道」（详见第 4 章）。
-
----
-
-## 1. 拓竹 Bambu Lab：局域网接入
-
-### 1.1 官方依据（wiki.bambulab.com《打印机网络端口》✔，已抓取核对）
-
-官方把端口分成三组，本表只列与本系统相关的行（原文分组如下）：
-
-| 模式 | 用途 | 端口/协议 |
-|---|---|---|
-| 云模式 | HTTP API | 80 / 443 / 8080（TCP） |
-| 云模式 | MQTT | 8883（TCP，连 `us.mqtt.bambulab.com` / `cn.mqtt.bambulab.com`） |
-| 云/局域网共用 | 设备发现 | 1990 / 2021（SSDP，multicast/broadcast） |
-| 云/局域网共用 | NTP | 123（TCP/UDP） |
-| **局域网模式** | **LAN MQTT** | **8883（TCP）** |
-| **局域网模式** | **LAN FTP** | **990、50000~50100（TCP）** |
-| 局域网模式 | LAN 视频 | 6000（TCP） |
-
-官方页原文要点（引号内为页面原话）：
-- 「当打印机处于局域网模式时，所有域名/IP地址都是无用的」——局域网模式下打印机不依赖任何云域名，可整机断外网自包含。
-- 「域名/IP地址在未来可能会被改变」——云侧地址不保证长期不变。
-
-官方对第三方的接入通道（△ 检索结果，未抓正文）：**Fleet Hub 开发者中心**（企业授权，创建设备激活 Key、签发客户端证书、提供 API 文档与示例代码，商务邮箱 `devpartner@bambulab.com`）；面向个人的 Cloud API / LAN API 开发文档官方未公开。
-
-### 1.2 接入要素与获取步骤
-
-| 要素 | 说明 | 本系统对应 |
-|---|---|---|
-| 局域网 IP | 打印机与机器人同一网段；可用官方发现端口（SSDP 1990/2021）或打印机屏幕「网络设置」查看 | `.env` `PRINTER_HOSTS` |
-| Access Code | 8 位数字，打印机屏幕「设置 → 网络 → 局域网模式/开发者模式」下显示；社区经验：约 3 个月过期需重取 | `.env` `PRINTER_ACCESS_CODES` |
-| 序列号 SN | 打印机「关于」页/Bambu Studio 可见；MQTT topic 与 TLS 登录名的组成部分 | `.env` `PRINTER_SERIALS` |
-| 机型 | 决定文件上传通道（见 1.4） | `.env` `PRINTER_MODELS` |
-
-获取步骤（官方操作口径 + 社区注记）：同网段 → 打印机屏幕开启局域网模式（LAN Only / 开发者模式）→ 记录屏幕显示的 IP 与 8 位 Access Code → 填入 `.env` 四列数组（`src/config.js:9-22` 按位置对齐）→ 重启服务，`manager.js` 自动建连（见 4.2）。
-
-### 1.3 MQTT 协议事实（社区标准；本仓库 `node_modules/bambu-link` 源码已核 ✔）
-
-| 项 | 事实 |
-|---|---|
-| Broker | 打印机本机，`mqtts://<host>:8883`，MQTT over TLS（自签证书，客户端跳过校验 `rejectUnauthorized: false`） |
-| 用户名/密码 | 用户名固定 `bblp`，密码 = Access Code |
-| Topic | 状态上报与命令收发共用 `device/{serial}/report`（bambu-link 订阅与 publish 同一 topic；社区文档中另有多实现把命令发到 `device/{serial}/request` 的写法，两套对固件均兼容） |
-| 建连后首帧 | `{"pushing":{sequence_id, command:"pushall", version:1, push_target:1}}` 拉全量状态（bambu-link `dist/index.js:865-870`，sequence 自 10 起） |
-| 后续数据 | 打印机持续推送增量状态 JSON（print/temps/ams/network 等分段） |
-| 命令回包 | 命令帧带 `sequence_id`，回包中回显（`print.sequence_id` / `system.sequence_id`），按序号匹配挂起命令；超时默认 10s（bambu-link `dist/index.js:479,564-598`） |
-| 命令类型 | 打印 3mf：`project_file`；打印 gcode 文件/控制：`print`（`print_gcode_file` 等）；`pause` / `resume` / `stop`；拉全量：`pushall` |
-| 重连 | `reconnectPeriod: 5000ms`（bambu-link `dist/index.js:836`） |
-
-> 注：1.3 全部内容均为社区协议事实，**官方未公开过上述字段级文档**；以官方 wiki 端口表佐证「8883 = LAN MQTT」这一点与社区一致。
-
-### 1.4 文件上传通道（本系统现状 + 与官方表差异注记）
-
-- 官方端口表将局域网 FTP 记为 **990 + 50000~50100**（FTPS，TLS 加密数据口），未区分机型。
-- 本系统现状（`src/printer/client.js` `uploadBuffer`）：**全机系统一 FTPS:990 优先（implicit TLS）、FTP:21 回退兼容老固件**——「X1/H2D → SFTP:22」老假设已作废（见 §1.4 勘误）；凭证同为 `bblp` + Access Code。
-- **2026-10-07 实测批（4A 隔离区两台 P1 系真机，云模式+局域网端口集并开）**：两台 990/8883/6000 常开、**21/22 明文/SSH 口全部 REFUSED**——新固件已砍社区明文通道，官方 990 FTPS（vsFTPd 3.0.5，TLSv1.2）为唯一文件通道；本系统同批从 node-ftp（无 TLS）引入 `basic-ftp` 实现 `ftpsPut`，21 回退保留。**历史注记**：此前版本仅走 22/21 社区通道（当时实机可用）；22/21 不在官方端口表内属社区实现事实，官方 990 通道现为首选。
-
----
-
-=帧），跨内容类型跳字节会把响应文本当垃圾吃掉。
-
 ## 2. 闪铸 FlashForge（AD5M / AD5X 系）：局域网接入
 
 > 本节素材核验程度：官方部分为检索到的官方页面条目 △（未逐一抓取正文，仅确认存在与大意）；协议部分为社区资料条目 △。引用时注意。
@@ -235,7 +168,7 @@
 | 状态获取 | 订阅即推送，秒级主动回流 | 周期轮询 `/detail` 类端点 |
 | 命令通道 | 同一 MQTT 帧流，按 `sequence_id` 回包 | HTTP 请求/响应（命令名带 `_cmd` 后缀） |
 | 认证 | `bblp` + 8 位 Access Code（屏幕） | `serialNumber` + `checkCode`/Printer ID（屏幕） |
-| 文件上传 | X1/H2D SFTP:22；P1/A1 FTP:21（社区）；官方表 990 FTPS | HTTP `/uploadGcode` 类端点 |
+| 文件上传 | 全系统一 FTPS:990 优先、FTP:21 回退（官方表 990 FTPS） | HTTP `/uploadGcode` 类端点 |
 | 局域网模式开关 | 屏幕「局域网模式/开发者模式」 | 屏幕「LAN Mode / LAN Only」 |
 | 官方开发者文档 | 无个人级；企业走 Fleet Hub（证书体系） | 无 |
 
@@ -243,7 +176,7 @@
 
 ---
 
-## 3. 当前系统逻辑链路总图（现状：仅拓竹 LAN 直连）
+## 3. 当前系统逻辑链路总图（现状：拓竹+闪铸六机 LAN 直连）
 
 ```
 【上游 · 预约审批】 页面提交 → 本地存储（reservationStore）→ 审批端点 approve → enqueue 入队（reservation.js:105）
@@ -257,7 +190,7 @@
 【执行分发 dispatch】（dispatcher.js:418-525）
       ① 取 3mf：本地源读上传件（isLocalTask，现行主流）；历史审批源走 downloadApprovalAttachment（不写预约镜像表）、镜像源 downloadFile（loadTaskFile dispatcher.js:81-89）
       ② 上传：printerManager.uploadFileToPrinter → /sdcard/print_{recordId}.3mf
-             X1C/H2D → SFTP:22；P1/A1 → FTPS:990 优先、FTP:21 回退（client.js:285-306，2026-10-07 实测新固件 21 明文口已关）
+             六机统一 → FTPS:990 优先、FTP:21 回退（client.js uploadBuffer；2026-10-07/10-15 实测两代新固件 21/22 明文口全关、990 唯一通道）
       ③ 下发：startProjectOnPrinter → MQTT project_file 帧（高段位 sequence_id，client.js:216-235）
       ④ 登记 printing[printerId]=task、updateState activeTask（dispatcher.js:467-468）
       ⑤ 群播报「开始打印」卡片
@@ -266,7 +199,7 @@
 【打印机 LAN 通道】（src/printer/client.js + node_modules/bambu-link）
       MQTT mqtts://<ip>:8883，bblp + Access Code
       topic device/{serial}/report：pushall 全量 + 增量状态 JSON（命令也 publish 到同一 topic）
-      文件通道：SFTP:22 / FTP:21 → /sdcard/
+      文件通道：FTPS:990（21 回退）→ /sdcard/
       ▼
 【状态回流】（src/printer/manager.js）
       state/stateUpdate → handleStateChange（manager.js:99-135）
@@ -278,8 +211,8 @@
       finish → completeTask：清映射、播报完成卡片、触发下轮匹配（dispatcher.js:527-545）
       failed → failTask：写回队列态、播报失败卡片（dispatcher.js:547-598）
       idle   → 下一轮匹配（新任务自动上机）
-      每 60s → 打印机状态镜像表 upsert（manager.js:256-297, 308-310，仅展示）
-【控制面（仅 HTTP，无聊天指令）】POST /api/printers/:id/{print,pause,resume,stop}（index.js:228-276）
+      每 60s → 打印机状态镜像表 upsert（**已停用备查**：manager.js syncPrinterStatusToBitable 保留不调用，多维表格写表已退役）
+【控制面（仅 HTTP，无聊天指令）】POST /api/printers/:id/{pause,resume,stop,...}（routes/printers.js 控制段；v165+ 起路由组拆分）
       取消任务（dequeue → stopPrint）是引擎内唯一控制调用（dispatcher.js:256-266）
 ```
 
@@ -295,7 +228,7 @@
 ### 4.2 常驻连接：模块级单例，require 即连
 
 - `manager.js:306` 模块级 `new PrinterManager()`——**任何 require `printer/manager` 的模块都会触发初始化**，初始化即建连（`init` `manager.js:19-55`）。
-- 自动分发白名单 `isAutoDispatchable`（X1/H2D/P1/A1，`manager.js:6-9`）：白名单外机型（如闪铸 AD5M）**不建 PrinterClient、不连接**，仅登记为状态条目并打日志（`manager.js:38-41`）。
+- 自动分发能力按 `capabilities.js` REGISTRY 判定（`manager.js` isAutoDispatchable 按 `REGISTRY.some(match.test)`，v211 修）：拓竹四机+闪铸两机均命中 REGISTRY、**全量建连接参与自动分发**；REGISTRY 外机型不建 PrinterClient，仅登记为状态条目并打日志。
 - 多台错峰连接：`printer.id * 2000ms` 延迟（`manager.js:51`）；连接失败置 `status: 故障`（`manager.js:57-70`）。
 
 ### 4.3 MQTT 会话与状态归一化
@@ -311,29 +244,29 @@
 - `handleStateChange`（`manager.js:99-135`）：先 `updateState` 全字段刷新（仅变化时发 `statusChange`，`manager.js:142-151`）；再按 gcodeState 变迁发 `jobEvent`——PRINTING（非 RESUME 而来）→ `start`、FINISH → `finish`、FAILED → `failed`、**任何非空闲态 → IDLE 均发 `idle`**（2026-10-16 起；含 FAILED→IDLE「屏幕消除故障态」恢复路径——此前仅认 PRINTING→IDLE，导致恢复后队列静默卡死）。
 - `jobEvent` 只被 dispatcher 消费（`bindPrinterEvents`，`dispatcher.js:117-128`）；`statusChange` 供查询接口/页面使用。
 
-### 4.5 分发引擎（dispatcher，单例 `dispatcher.js:728`）
+### 4.5 分发引擎（dispatcher 单例；v176 起类方法按域拆入 `src/services/dispatch/` 六文件，下述行号为拆分前快照，模块名为准）
 
 - 启动 `start`（`dispatcher.js:87-115`）：主通道开启（`approval.enabled` 默认 true）时**关闭预约镜像表对账**（防重复入队），仅靠事件秒级驱动；主通道关闭时退回分钟级对账兜底（`reconcile` `dispatcher.js:206-231`，幂等补漏 + 重启后恢复打印中映射）。路线 A 后事件链已退役，现行入队来自本地审批端点（approve → enqueue），该开关现仅控制旧镜像对账兜底是否运行。另有**队列兜底扫描**（2026-10-16）：队列非空时每 60s 补一轮匹配 trigger——事件缺失/恢复无事件时防卡死。
 - 队列与幂等：`queue + known Set + printing Map`；入队三查（known/queue）防事件与对账重复（`dispatcher.js:236-254`）。
 - 匹配串行化：`matching` 锁 + 完成后按需 `setImmediate` 重跑（`trigger` `dispatcher.js:274-296`）；队首匹配不到不阻塞后续任务（`findAnyMatch`），全队列缺料才发缺料提醒（节流 `materialRemindMinutes`，`dispatcher.js:399-413`）。
 - 分发执行链（`dispatch` `dispatcher.js:418-525`）：见总图；失败处理为「回滚表状态 → 重试计数 → 冷却 `nextMatchAt` → 重新入队 → 冷却后定时再触发」，达 `maxRetries` 退出队列并发人工介入卡片（`dispatcher.js:487-525`）。
-- 完成/失败：`completeTask`（`dispatcher.js:527-545`）、`failTask`（`dispatcher.js:547-598`）——清 `printing` 映射与 `activeTask`、非审批源写预约镜像表状态、播报卡片、触发下轮。
+- 完成/失败：`completeTask`/`failTask`（v176 起在 `dispatch/settle.js`）——清 `printing` 映射与 `activeTask`、播报卡片、触发下轮。
 - 取消：`dequeue`（`dispatcher.js:256-266`）对打印中任务调用 `stopPrintOnPrinter` 停机并释放映射。
 
 ### 4.6 事件入口（index.js）
 
 - `POST /api/feishu/event`：**已随 2026-10-05 路线 A 退役，v46 删除端点与 `eventSubscription`/`approvalService`**——审批实例/审批任务/表格事件/聊天消息事件消费整链下线，本服务不再消费任何飞书事件（原 `index.js:278-355` 链路描述作废）。
-- `POST /api/chat/command`（`index.js:636`）：`{command,args}` → `{reply}`，回复由网关代发；`/print-status` 对非自动机型标注「仅登记，分发需人工」。
-- HTTP 控制端点（`index.js:228-276`）：`POST /api/printers/:id/{print,pause,resume,stop}`（print 需 body `filePath`），透传 manager → client → MQTT 帧。**项目内无聊天指令对应**，供外部/人工调用。
+- `POST /api/chat/command`（`src/index.js` 指令段）：`{command,args}` → `{reply}`，回复由网关代发；`/print-status` 对非自动机型标注「仅登记，分发需人工」。
+- HTTP 控制端点（`src/routes/printers.js` 控制段）：`POST /api/printers/:id/{pause,resume,stop}`（暂停/恢复 reviewer+、停止 admin，v220 起另有 :id 子树权限闸），透传 manager → client → MQTT 帧。**项目内无聊天指令对应**，供外部/人工调用。
 
 ### 4.7 群播报与镜像表
 
 - 播报：入队/开始/完成/失败/缺料/人工介入卡片（`src/feishu/bot.js` 的 `buildQueueCard/buildJobStartCard/buildJobFinishCard/buildJobFailedCard/buildMaterialMissingCard`）→ 群自定义机器人 webhook（`.env` `BOT_WEBHOOK_URL`）。
-- 镜像表：每 60s `syncPrinterStatusToBitable`（`manager.js:256-297` + `setInterval` `manager.js:307-309`）把全部登记打印机 upsert 到飞书打印机表（printerName/model/ipAddress/status/currentJob/progress/temperature/lastUpdate）；未配 `BITABLE_PRINTER_TABLE_ID` 时静默跳过。**注意**：审批源任务不回写预约镜像表（那是审批系统数据，`fileSource !== 'approval'` 守卫 `dispatcher.js:533`、注记 `dispatcher.js:636`），追踪在引擎内存完成。
+- 镜像表：**已停用备查**（`syncPrinterStatusToBitable` 保留不调用，多维表格打印机状态写表随路线 A 退役；历史描述：每 60s upsert 全部登记打印机到飞书打印机表）。
 
 ### 4.8 闪铸等非自动机型的现状路径
 
-登记展示（`manager.js:38-41`）→ `/print-status` 标注仅登记 → 人工分发 `POST /api/dispatch/manual`（页面黄条/运维台，reviewer+）指定非自动机型时只把单子标回排队中并返回 `manualOnly: true`，提示用厂商工具上传（`dispatcher.js:995-1010`；`/print-dispatch` 聊天指令已于 2026-10-05 移除，聊天通道仅查看类指令）。**本系统对闪铸没有任何网络协议代码**（`.env.example` 中 `闪铸AD5M`/`ADVENTURER5` 仅为登记示例）。
+**⚠ 历史段落（2026-09 写作时闪铸仅登记；现已全量接入，保留备查）**：`/print-status` 曾对闪铸标注「仅登记，分发需人工」——v150 起闪铸全量接入自动分发（`src/printer/flashforge.js`：HTTP 8898 控制/`/uploadGcode` 上传、8080 MJPEG 画面、8899 TCP ~M114 坐标口），`isAutoDispatchable` 按 REGISTRY 命中即参与；`/print-dispatch` 聊天指令已于 2026-10-05 移除，聊天通道仅查看+自助类指令。
 
 ---
 

@@ -18,8 +18,13 @@ const path = require('path');
 const config = require('../config');
 const taxonomy = require('./taxonomy');
 
-const STORE_FILE = process.env.RESERVATIONS_STORE_FILE || path.join(__dirname, '..', '..', '.reservations.json');
-const UPLOAD_DIR = process.env.RESERVATIONS_UPLOAD_DIR || path.join(__dirname, '..', '..', 'data', 'uploads');
+// v241（C 域审查 A，P1）：默认路径迁出部署目录——push.js 解压前 `rm -rf REMOTE_DIR/*`，
+// 默认落在 REMOTE_DIR 内的存储每次部署即被清空（预约库+全部上传件；生产 .env 已显式配
+// 项目外路径所以未爆发，但护栏缺口与 v240 paramModel 同族）。配方与 paramModelStore 一致：
+// PRINTER_SNAPSHOTS_DIR || bambu-data 数据区
+const DATA_DIR = process.env.PRINTER_SNAPSHOTS_DIR || 'C:/home/qianli/bambu-data';
+const STORE_FILE = process.env.RESERVATIONS_STORE_FILE || path.join(DATA_DIR, 'reservations.json');
+const UPLOAD_DIR = process.env.RESERVATIONS_UPLOAD_DIR || path.join(DATA_DIR, 'uploads');
 
 // 状态机：from → 允许的 to 集合
 const TRANSITIONS = {

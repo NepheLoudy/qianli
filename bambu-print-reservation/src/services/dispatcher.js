@@ -362,18 +362,8 @@ class Dispatcher {
     return rid;
   }
 
-  /** 闸全景（只读快照）：验收链/调试/页面消费 */
-  _gateSnapshot(printerId) {
-    const pid = printerId;
-    const rid = this.receiptHold.get(pid);
-    return {
-      hold: rid || null,
-      holdAt: this.receiptHoldAt.get(pid) || null,
-      kind: rid ? (String(rid).startsWith('external-') ? 'external' : String(rid).startsWith('manual-') ? 'manual' : 'record') : null,
-      externalBusy: this.externalBusy.get(pid) || null,
-      watchState: this._externalWatchState.get(pid) || null,
-    };
-  }
+  // v241 死链清理（A 域审查 #7）：_gateSnapshot 全仓（含 test）零调用，「验收链/调试/页面
+  // 消费」为谎言型注释——v165 六闸收敛时曾计划迁移 7 摘闸点至此，实际各点走 _gateClear 原子摘
 
   // ===== v233 机端直打前 3 分钟特种槽误用监听（曼波令）=====
   // 素材：机端直接发起的打印（Bambu Studio / 屏幕再次打印）不走系统映射，可能把「特种槽
@@ -1177,7 +1167,9 @@ class Dispatcher {
         const task = reservationService.formatReservation(r);
         const printerName = r.fields[config.dispatch.printerField];
         const printer = printerManager.getAllPrinterStates().find((p) => p.name === printerName);
-        if (printer) {
+        // v241（A 域审查 #3）：镜像 stale 恢复只查「本单是否在册」不查「该机是否已有在册任务」
+        // ——机已被重启恢复链占给他单时，这里会静默顶掉。守卫=该机空位才恢复
+        if (printer && !this.printing.has(printer.id)) {
           this.printing.set(printer.id, task);
           console.log(`[分发] 恢复打印中任务映射: ${task.fileName || task.recordId} → ${printer.name}`);
         }
@@ -1286,24 +1278,13 @@ class Dispatcher {
   /** 回执闸查询（v85 机型学习选机的过滤面：持闸机不接新单） */
   _receiptHoldHas(printerId) { return this.receiptHold.has(Number(printerId)); }
 
-  /** 记录是否已在本引擎登记过（含排队/打印中/已完成；审批对账用于跳过已知实例） */
-  isKnown(recordId) {
-    return this.known.has(recordId);
-  }
-
   /** 该打印机是否有引擎在册任务（停止端点判断是否要打「人工停机」标记） */
   hasPrintingTask(printerId) {
     return this.printing.has(Number(printerId));
   }
 
-  /**
-   * 实例是否已有分发痕迹：排队/打印中/已完成（known）或重试耗尽退出（givenUp）。
-   * 审批对账补入队前的防重打闸——24h 对账窗口内已完成/已放弃的实例不再重新入队，
-   * 否则同一文件会被真机再打一遍（known 不含「已放弃但从未入队」的极端态，故并查 givenUp）
-   */
-  hasDispatchHistory(recordId) {
-    return this.known.has(recordId) || this.givenUp.has(recordId);
-  }
+  // v241 死链清理（A 域审查 #7）：isKnown/hasDispatchHistory 全仓（含 test）零调用删除——
+  // 对账防重实际由入队去重与 known 集合直查承担，这两个包装方法从未接线
 
   /** 触发一轮匹配（串行） */
   trigger(reason) {

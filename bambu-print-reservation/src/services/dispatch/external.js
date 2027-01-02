@@ -260,7 +260,10 @@ function installExternal(proto, helpers = {}) {
     // 定位触达对象：该机最近一张「已完成」系统单的相关人（直打件多为复刻/机端重打）
     try {
       const rec = reservationStore.list()
-        .filter((r0) => (r0.printerName === st.name || r0.assignedPrinter === st.name)
+        // v241（A 域审查：死引用收口）：预约记录字段是 printer（store 建档/setPrinter 口径），
+        // printerName 永不存在——旧第一析取支恒 false，自动匹配（无 assignedPrinter）完成的
+        // 单全部漏出滞留升级 DM 定位
+        .filter((r0) => (r0.printer === st.name || r0.assignedPrinter === st.name)
           && ['已完成'].includes(String(r0.status || '')))
         .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0] || null;
       const targetId = (rec && rec.receipt && rec.receipt.byId) || (rec && rec.submittedBy) || null;

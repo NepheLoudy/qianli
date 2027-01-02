@@ -77,7 +77,8 @@ function extractOrientationFrom3mf(buffer) {
   const candidates = [];
   try {
     const ms = zip.getEntry('Metadata/model_settings.config');
-    if (ms) {
+    // v241（C 域审查 B）：解压闸对齐 slicerExtract（config 8MB / model 32MB）
+    if (ms && Number((ms.header && ms.header.size) || 0) <= 8 * 1024 * 1024) {
       const text = ms.getData().toString('utf8');
       for (const m of text.matchAll(/key="matrix"\s+value="([^"]+)"/g)) {
         const t = parseMatrixTransform(m[1]);
@@ -87,7 +88,7 @@ function extractOrientationFrom3mf(buffer) {
   } catch { /* 损坏则继续找 build transform */ }
   try {
     const dm = zip.getEntry('3D/3dmodel.model');
-    if (dm) {
+    if (dm && Number((dm.header && dm.header.size) || 0) <= 32 * 1024 * 1024) {
       const text = dm.getData().toString('utf8');
       for (const m of text.matchAll(/<item\b[^>]*\btransform="([^"]+)"/g)) {
         const t = parseMatrixTransform(m[1]);

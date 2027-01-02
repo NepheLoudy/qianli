@@ -853,6 +853,10 @@ router.delete('/:id', requireUser(), async (req, res) => {
 router.post('/:id/approve', requireUser('reviewer', 'admin'), async (req, res) => {
   try {
     const { comment, dispatch, sampleEntry } = req.body || {};
+    // v241 审批指定机权限闸（D 域审查 N1 收口，与复刻端点同款口径）：审批人指定受控机时
+    // 对该机需有「分发」授权（admin/api-token 恒过；非受控机放行）——此前复刻有闸、审批无闸
+    const denyApprove = require('./permGuard').checkPrinterPerm(req.user, (dispatch || {}).assignedPrinter, 'dispatch');
+    if (denyApprove) return res.status(403).json({ error: denyApprove });
     const result = await reservationService.approveReservation(req.params.id, req.user.displayName, comment, dispatch || {}, Boolean(sampleEntry));
     require('../services/usageReport').reportUsage(req.user.username, 'print-approve').catch(() => {});
     res.json(result);
@@ -906,7 +910,7 @@ router.post('/:id/reprint', requireUser(), async (req, res) => {
     assertCanManage(req.user, srcRecord);
     // v220 复刻分发权限：被复刻单的指定机若为受控机，复刻人对该机需有「分发」授权
     // （admin 恒过；非受控机放行）——permGuard.checkPrinterPerm 按名解析
-    const denyReprint = require('../routes/permGuard').checkPrinterPerm(req.user, srcRecord.assignedPrinter || srcRecord.printerName, 'dispatch');
+    const denyReprint = require('../routes/permGuard').checkPrinterPerm(req.user, srcRecord.assignedPrinter || srcRecord.printer, 'dispatch');
     if (denyReprint) return res.status(403).json({ error: denyReprint });
     if (!REPRINT_ALLOWED_STATUSES.includes(srcRecord.status)) {
       const err = new Error(`「${req.params.id}」当前状态「${srcRecord.status}」——只有已完成/已取消的单才能复刻`);

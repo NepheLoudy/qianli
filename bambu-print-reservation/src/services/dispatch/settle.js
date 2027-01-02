@@ -322,7 +322,9 @@ function installSettle(proto, helpers = {}) {
     if (isLocalTask(task)) {
       storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `打印失败重排：${reason}`, { type: 'fail' }), 'fail'); // v168 类型化（裁决②）
       require('../reservation').notifyApplicantDm(task.recordId,
-        `⚠️ 你的打印单失败（${String(reason || '未知').slice(0, 80)}），已自动重新排队（第 ${task.dispatchRetries}/${config.dispatch.maxRetries} 次重试）——若反复失败会转入放弃池等人工处理`);
+        // v241（A 域审查）：自增在 DM 之后（346 行）——直接读 task.dispatchRetries 首败显示
+        // 「第 0/3 次」；DM 预告的是即将进行的这一次重试，用 +1 口径
+        `⚠️ 你的打印单失败（${String(reason || '未知').slice(0, 80)}），已自动重新排队（第 ${(task.dispatchRetries || 0) + 1}/${config.dispatch.maxRetries} 次重试）——若反复失败会转入放弃池等人工处理`);
       // 入库样本失败回填（2026-10-16）：重试若成功会再覆盖为「成功」——末次真实结果为准
       try {
         const rec = reservationStore.get(task.recordId);
@@ -471,7 +473,10 @@ function installSettle(proto, helpers = {}) {
           this._gateSet(printerId, task.recordId); // v165：续打单同样等取件回执（同 completeTask，原子挂闸）
           // v240 审查修复（分发工位 P2）：续件分支同样清在册任务（与下方完成分支/completeTask 对齐）——残留
           // activeTask 会让随后 FAILED 粘滞时 canDispatchResidueFailed 恒 false，续件被当「有在打痕迹的真故障」死等
+          // v241（A 域审查 #4）：续件分支补 cleanupMachineAfterJob（与完成分支 496/completeTask 211 对齐）——
+          // 闪铸盘完成弹窗不清理的话，下一单上传撞 RST
           printerManager.updateState(printerId, { activeTask: null });
+          cleanupMachineAfterJob(printerId, state.name);
           const pickup = this.issuePickupCode(printerId, task.recordId);
           storeSafe(() => reservationStore.updateStatus(task.recordId, config.status.QUEUED, `巡检补记：完成 1 件（还剩 ${task.remaining} 件），自动续打下一件`), 'sweep-continue');
           require('../reservation').notifyApplicantDm(task.recordId,

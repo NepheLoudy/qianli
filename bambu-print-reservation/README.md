@@ -8,7 +8,7 @@
 
 ## 自动分发模式（v86+，DISPATCH_AUTO=true 开启）
 
-> **代码结构（v176 三轮拆分后）**：主引擎 dispatcher.js（~1400 行）+ dispatch/ 子域六文件（acceptance 取件闸与验收/external 机端直打/matching 匹配/pure 纯函数/settle 收尾/visual-chain 视觉判定链）+ 路由组七文件（routes/）；前端 index.html 主页 498 行（行数统计 @ v184/2026-12-16，v176 拆分批时 367 行——随大版本 UI 迭代漂移，以实际 wc -l 为准）+ index-core/submit/list/fleet.js 四模块（v176 前端拆分批）。
+> **代码结构（v176 三轮拆分后）**：主引擎 dispatcher.js（~1950 行）+ dispatch/ 子域六文件（acceptance 取件闸与验收/external 机端直打/matching 匹配/pure 纯函数/settle 收尾/visual-chain 视觉判定链）+ 路由组七文件（routes/）；前端 index.html 主页 498 行（行数统计 @ v184/2026-12-16，v176 拆分批时 367 行——随大版本 UI 迭代漂移，以实际 wc -l 为准）+ index-core/submit/list/fleet.js 四模块（v176 前端拆分批）。
 
 提交 → 硬冲突/程序初审照拦 → **自动通过入队**（审批人记「自动分发」）→ 机型学习选机（同型号优先：无闸机优先（v105）→ 历史成功率 → 最近使用；同型号机在忙（打印中/等取件挂闸/FAILED 挂态，v113/v119）时照选入队排队等释放，机子空出自动开打不再转人工；无同型号**不做跨型号降级**（2026-11-05 修复，v65 品牌族降级是逻辑死路已废），仅「机队无此型号/全部失联」转人工，原因由提交链播报给申请人）→ 耗材槽位评分（匹配分级/颜色距离/槽位历史/余量）→ 自动切片开打。审批台降级为**复核干预面板**（三段视图：自动选机失败转人工/进行中改派取消/最近处理；待审批与进行中之间另有「⏳ 排队池」段（v114）——每单显示等待原因：机子打印中剩余分钟（机×料校准值，v121）/等取件回执/存储熔断插盘恢复/已就绪，无排队单自动隐藏）。学习信号全部来自预约记录（零新存储）；失败归因报告（failCode × 参数分布）随模型卡透出。
 
@@ -34,7 +34,7 @@
 
 | 机型 | 接入方式 | 自动分发 | 画面 |
 | --- | --- | --- | --- |
-| X1C / H2D | MQTT 8883 + SFTP 22（bblp + Access Code），AMS 完整 | ✅（3mf） | RTSP（代理待接） |
+| X1C / H2D | MQTT 8883 + FTPS 990（bblp + Access Code），AMS 完整 | ✅（3mf） | RTSPS 322（WS 中继+WebCodecs，v55） |
 | P1 / A1 | MQTT 8883 + FTPS 990（FTP 21 回退；2026-10-07 实测新固件 21 明文口已关） | ✅（3mf） | TCP 6000 H.264（WS 中继 + WebCodecs，v53） |
 | 闪铸 5M/5M Pro（AD5M 系） | HTTP REST 8898（LAN Only 模式；serialNumber+checkCode 认证，复用 PRINTER_SERIALS/PRINTER_ACCESS_CODES） | ✅（.gcode.3mf，分发链提内嵌 gcode 直发；纯 .gcode/.gx/.g 已拒收，2026-11-06） | 8080 MJPEG 代理（v53） |
 | 闪铸 Creator 5 Pro（四喷头） | 按 5M 兼容实现，协议社区未覆盖——真机以 /debug rawState 校后修 | ✅（.gcode.3mf 同 5M 口径，待真机验证） | 同上 |
@@ -60,7 +60,7 @@
 
 > 指令收窄（2026-10-05）：聊天通道仅保留**查看类**；提交/审批/人工指定分发请用打印预约页面（人工恢复 `POST /api/dispatch/manual`，reviewer+）。
 
-播报（webhook 群机器人）：新预约通知、入队、打印开始/完成/失败、缺料提醒（30 分钟节流）——路线 A 下播报仍走群机器人 webhook（`BOT_WEBHOOK_URL` 清空即静默）；**打印机报错群播（v116/v117）**：任何打印机报错自动向 3D 打印群发报告卡（黄头：机器/原因/fail_reason/HMS 尾条/单据/处置指引），走独立 `PRINTER_ALERT_WEBHOOK_URL`（缺省回落 `BOT_WEBHOOK_URL`），人因终止不发、同机同因 30 分钟节流；打印进程事件（完成带取件码、失败/无法打印转人工、取消、审批结果、暂缓——机端存储离线熔断时告知恢复后自动继续，v112）另走**申请人飞书私信（DM）回执**（v94 起；未绑定飞书账号静默跳过，页面状态可见，绑定走 `/print-bind`）。**晚间静默**：上述播报落在 02:00–09:00（`QUIET_HOURS_START/END` 可配、`QUIET_HOURS_DISABLED=1` 关闭）内时积压到 09:00 原样补发（打印机控制/写表不延迟，只有消息延后；/print-* 指令回复不积压），详见 `src/utils/quietHours.js` 与顶层 AGENTS.md「晚间静默」。
+播报（webhook 群机器人）：新预约通知、入队、打印开始/完成/失败、缺料提醒（120 分钟节流，v170e 30→120）——路线 A 下播报仍走群机器人 webhook（`BOT_WEBHOOK_URL` 清空即静默）；**打印机报错群播（v116/v117）**：任何打印机报错自动向 3D 打印群发报告卡（黄头：机器/原因/fail_reason/HMS 尾条/单据/处置指引），走独立 `PRINTER_ALERT_WEBHOOK_URL`（缺省回落 `BOT_WEBHOOK_URL`），人因终止不发、同机同因 30 分钟节流；打印进程事件（完成带取件码、失败/无法打印转人工、取消、审批结果、暂缓——机端存储离线熔断时告知恢复后自动继续，v112）另走**申请人飞书私信（DM）回执**（v94 起；未绑定飞书账号静默跳过，页面状态可见，绑定走 `/print-bind`）。**晚间静默**：上述播报落在 02:00–09:00（`QUIET_HOURS_START/END` 可配、`QUIET_HOURS_DISABLED=1` 关闭）内时积压到 09:00 原样补发（打印机控制/写表不延迟，只有消息延后；/print-* 指令回复不积压），详见 `src/utils/quietHours.js` 与顶层 AGENTS.md「晚间静默」。
 
 ## 分发匹配规则（按序）
 
@@ -72,7 +72,7 @@
 
 > **CF 材料互斥（v161，2026-12-04 P1S 打废实案）**：碳纤维增强（-CF）与普通基材/普通变体**互斥不族配**——PETG 件不落 PETG-CF 槽、PLA-CF 需求不落 PLA-HF 槽（耐磨纤维磨普通喷嘴+参数档不同）；只有 CF 对 CF 同型才放行。三层拦截：提交口 precheck 即拒（400+互斥文案）→ 分发时刻 autoMapEntry 抛 rejection 走**取消收尾**（置已取消+DM 改材料重提+残件闸，不滞留不烧重试不进放弃池，v161b）→ 审批指定槽料型不符同款拒收。材料维度不匹配=确定性错误，没有「等条件恢复」可言。
 
-> **排队池语义（v99/v105/v113/v119/v159h）**：同型号机在忙（打印中/**暂停（断料等续料，v159h）**/等取件回执挂闸/FAILED 挂态）时，本单照常入队排队——机子释放（取件确认/TTL 超时 `DISPATCH_RECEIPT_TTL_HOURS` 默认 24h/故障恢复/续料恢复）后，下一轮匹配自动开打；仅「机队无此型号/全部失联」转人工。
+> **排队池语义（v99/v105/v113/v119/v159h）**：同型号机在忙（打印中/**暂停（断料等续料，v159h）**/等取件回执挂闸/FAILED 挂态）时，本单照常入队排队——机子释放（取件确认/视觉放行/故障恢复/续料恢复；`DISPATCH_RECEIPT_TTL_HOURS` 自 v170 退役 TTL 自动放行，语义改为**滞留升级阈值**默认 2h——超时只升级催办，放行一律需视觉/人工/直出 auto-release env）后，下一轮匹配自动开打；仅「机队无此型号/全部失联」转人工。
 
 > **视觉验收与队列可观测（v162/v164）**：排队单的单据轨迹实时显示「👁 视觉模块工作中…」进度（验收启动/cautious 连判轮次/持闸排队等待三处状态量）；观察台 status.html 有**队列总览卡**（六机泳道+待分配道+闸/熔断徽标）；单据详情有 6 阶段时间轴；材料被拒的单有**自查向导**（三步指引+一键改料重提）；排队者可**催办**上一单取件人（`POST /api/dispatch/queue/:id/nudge`，每单每日 1 次，manual/external 闸单拒办）。
 
@@ -161,7 +161,7 @@ npm run push
 - **训练集录入工坊（2026-10-12 三批，曼波定：直上训练集）**：独立页面 `/train.html`（与预约页同款视觉，**无审批**——录入人即标注权威，删除留 reviewer+）。流程反转：交「模型（自动提几何特征）+ 已切片 3mf（自动提专家参数）+ 工况勾选（人工标注金标准）」→ 三方合成一条样本入库。样本 = `{model: 特征+文件归档, slice: 参数提取+文件归档, selection: 人工工况, spatial: 3D 空间标注, machine: 机型, fit: 拟合度, autoSuggestion: 几何自动建议, outcome: 打印结果}`。**拟合度条置顶**（2026-10-12 曼波纠正语义：引擎按工况算的参数 vs 专家切片参数的贴合程度 = 规则库覆盖缺口度量；差异项一键「记忆为规则候选」进待审池，`src/services/paramFit.js` 口径=只在专家声明键上评估、百分比/布尔归一化）。**3D 工况标注工房**（`public/annotator.js`，纯 WebGL）：模型 3D 渲染 + 工况工具排（悬空/受弯/受压/接触/外观/自由），点模型表面落空间标注存 `spatial`——人修正几何链路盲区的接口。**机型隔离**（多品牌机队 `.printer-fleet.json` 人工维护）：样本按 `machine` 归档，几何链路全机通用。存储：索引 `.training-samples.json`（`TRAINING_SAMPLES_FILE`）、文件归档 `bambu-data/training/files/`（>80MB 只记元数据）；端点 `POST/GET/DELETE /api/training/samples` + `analyze-slice` + `fit` + `mesh` + `fleet` + `:id/outcome` + `export`。**工况勾选 ≥1 项硬性要求**。测试 `param-fit-test`（5 项）+ `training-store-test`（9 项），已并入 npm test。**学习范式定位与双链路完整解读见 [TRAINING-ARCHITECTURE.md](TRAINING-ARCHITECTURE.md)**；
 - **审核闸门（强制）**：待审池建议一律不直接生效——reviewer 及以上「采纳」才经 `processRules.upsertRule` 转正（默认 priority 120，介于外观 100 与高速 200 之间，可指定）；拒绝即归档。采纳/拒绝不可重复操作；
 - **使用效率**：提交页**参数实时预览**（勾选变化即调 `POST /api/print/process-rules/preview`，提交前看到「本单会怎么切」与材料裁定）；勾选记忆（上次选择自动恢复）；审批卡展示命中规则与理由（既有）；
-- 端点：`POST /api/print/process-rules/preview`（登录）、`POST /api/print/rule-suggestions`（登录可提）、`GET /api/print/rule-suggestions?status=` 与 `/:id/adopt`、`/:id/reject`（reviewer+）、`POST /api/print/slicer-extract`（reviewer+，multipart 3mf）、`POST /api/print/model-features`（登录，multipart STL 几何体检）；
+- 端点：`POST /api/print/process-rules/preview`（登录）、`POST /api/print/slicer-extract`（reviewer+，multipart 3mf）、`POST /api/print/model-features`（登录，multipart STL 几何体检）；（`/api/print/rule-suggestions*` 系端点已随 v84 待审池退役，见上方注记）
 - 存储：`RULE_SUGGESTIONS_FILE`（默认项目根 `.rule-suggestions.json`，生产配项目外）；
 - 测试：`node test/learning-loop-test.js`（10 项）+ `node test/model-features-test.js`（12 项，合成网格断言），均已并入 npm test 与 push 闸门。规划中：失败原因打标反馈回路（只记录不自动调参）、规则命中率统计上 policy 窗口。
 
@@ -170,7 +170,7 @@ npm run push
 - **角色**：`member`（注册即得：提交预约/查看/取消自己的单）→ `reviewer`（审批通过/驳回/人工恢复）→ `admin`（用户角色管理/打印机控制/状态强改）；**首位注册者自动成为 admin**（bootstrap），审批人由 admin 在页面「用户与角色」卡升权；
 - **安全实现**：scrypt + 随机盐口令哈希、`timingSafeEqual` 比对、同用户名 5 次失败锁 10 分钟、会话 token（HttpOnly cookie，30 天，落盘重启不掉线）；发起人强制取登录身份（`submittedBy` 归属键），body 里的 applicant 一律忽略——**冒名提交不可能**；
 - **鉴权双通道**：页面走 `bambu_session` cookie（`requireUser(roles)`）；运维台/脚本走 `X-API-Token`（视作 admin，既有管理链路不破）；
-- **聊天指令收窄（2026-10-05 曼波定）**：飞书侧仅保留**群 webhook 播报**与**查看类指令**（`/print-status` `/print-ams` `/print-list` `/print-pending` `/print-help`）；`/print-dispatch` 动作指令移除（人工恢复走页面/运维台，reviewer 及以上）；
+- **聊天指令收窄（2026-10-05 曼波定）**：飞书侧仅保留**群 webhook 播报**与**查看+自助类指令**（`/print-status` `/print-ams` `/print-list` `/print-pending` `/print-help`，另含自助类 `/print-bind` `/print-pickup`，见上方指令表）；`/print-dispatch` 动作指令移除（人工恢复走页面/运维台，reviewer 及以上）；
 - 存储：`AUTH_STORE_FILE`（默认项目根 `.auth-users.json`，生产配项目外数据目录）；
 - 测试：`node test/auth-test.js`（13 项，已并入 npm test 与 push 闸门）。
 
@@ -201,7 +201,7 @@ npm run push
 ## 测试
 
 ```
-npm test    # 全量自动发现 test/*-test.js（当前 82 套，与 push.js 闸门同源）
+npm test    # 全量自动发现 test/*-test.js（当前 118 套，与 push.js 闸门同源）
 ```
 
 覆盖：分发引擎（匹配/持久化/闸门竞态）、预约状态机、标签池与规则库、学习回路三件套（param-model 15 断言含 MLP 反向传播正弦证据/饱和曲线竞技场）、几何链路（体检/摆向/分层）、账号与运营、切片与打印机协议、分页查询（v91，27 项含数组参数防御）与复刻血缘（v91，5 项）。各套清单见 [ONBOARDING.md](ONBOARDING.md) 第 9 节。
@@ -229,7 +229,7 @@ npm test    # 全量自动发现 test/*-test.js（当前 82 套，与 push.js �
 曼波令「审查全项目，管理系统 ui 继续设计和迭代 ui 并创造新功能落地」一轮结算。计划书与设计说明：[docs/superpowers/plans/2027-01-01-v240-full-review-round.md](docs/superpowers/plans/2027-01-01-v240-full-review-round.md)。
 
 - **🔬 视觉诊断面板**（观察台机卡，全员可见/按钮 admin）：`GET /api/printers/:id/visual-status` 一次拉齐升板计划（定高/首拍）、基准 provenance（拍摄协议+是否与当前一致）、最近一次板面判定（`visualEvidence.getLastVerdict`，进程内存态含抛错留痕）、相机健康、取件闸、直出配置；admin 按钮 🔄 重定基准（既有 `/empty-baseline`，守卫链全跑）/👁 立即巡检。起因=01-01 X1C 基准协议不一致被细网格误拦 7.5h 只能 SSH 翻日志。
-- **⏩ 直出模式徽标**：`/api/printers` 每机透出 `holdAutoReleaseMs`（与 v237 sweep 同键算法）；观察台机卡徽标 + 队列总览等取件行直出倒计时文案 + 机队悬浮坞。C5P 走直出（5 分钟自动放行）后申请人不再误以为在等视觉确认。
+- **⏩ 直出模式徽标**：`/api/printers` 每机透出 `holdAutoReleaseMs`（与 v237 sweep 同键算法）；观察台机卡徽标 + 队列总览等取件行直出倒计时文案。C5P 走直出（5 分钟自动放行）后申请人不再误以为在等视觉确认。
 - **🧭 分发流水线看板**（数据看板）：纯函数 `pure.pipelineStages`（阶段计数/滞留 Top 5 阻塞归因「机在打(机)/机离线/取件闸(单)/等视觉/排队中」/直出倒计时）+ `GET /api/dispatch/pipeline`（requireUser，机队只透 4 字段不带凭证）；`getQueueSnapshot` 补 `enqueuedAt`、`listReceiptHold` 补 `holdAt`。
 - **安全审查修复**（四路只读审查工位结算）：①`/:id` 机级权限闸前置 `requireUser()`（原挂法 req.user 恒空 → 受控机对所有人 404）；②畸形路径 id（`/1.5/pause`）一律 404——此前 `parseInt('1.5')=1` 绕过机级权限真打到机器（01-01 生产实锤）；③`accessCode`/`serial` 不再随 `/api/printers`·`/available`·`/:id` DTO 下发（`getApiStates` 解构剥除 + `toPublicDto` 出口剥离；内部凭证路径改读原始对象）；④WS 画面中继补 observe 权限；⑤permStore/specialSlotsStore 原子写+损坏隔离（权限档损坏=非 admin fail-closed）；⑥paramModel 默认路径迁数据区（不再每次部署被 push 清掉）；⑦`/api/health` 匿名不回 stores 明细；⑧备份面补 dispatch-state/perm-groups/special-slots/param-model/quiet-backlog 五类。
 - **分发链审查修复**：v236 预登记窗口内落盘的重启恢复以 printing 为准不回队（防同任务双份/双打）；回执丢失认领补齐「开打成功才写」字段（自动切片件关续件+供料映射重建）与文件名精确匹配（防直打短名认领无关单）；维护模式下对账照跑；取件码/页面回执按绑定 printerId 摘闸、仅真摘闸才清机；dequeue 同摘 `recover-` 恢复闸；巡检续件分支清 activeTask；**本系统 API 下发的暂停不再被当「机端自动暂停」群播/DM/早期失败熔断**（selfPauseAt 60s 窗口标记）。
