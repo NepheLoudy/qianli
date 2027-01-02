@@ -23,11 +23,11 @@ const t = (name, fn) => {
 
 console.log('— v237 临时取件闸自动放行兜底 —');
 
-t('静态锚：sweepReceiptHoldTtl 含 HOLD_AUTO_RELEASE_MS_<机名> 兜底分支（manual 豁免/history/plaza）', () => {
+t('静态锚：sweepReceiptHoldTtl 含 HOLD_AUTO_RELEASE_MS_<机名> 兜底分支（manual 豁免/history/plaza；v242-T6 recheck 块入窗后扩窗）', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/acceptance.js'), 'utf8');
   const i = src.indexOf('proto.sweepReceiptHoldTtl');
   assert.ok(i > 0);
-  const seg = src.slice(i, i + 3000);
+  const seg = src.slice(i, i + 4200);
   assert.ok(seg.includes("HOLD_AUTO_RELEASE_MS_"), 'env 键在位');
   assert.ok(seg.includes('临时自动放行'), '留痕文案在位');
   assert.ok(seg.includes("data: { via: 'temp-auto-release' }"), '单据历史 via=temp-auto-release');

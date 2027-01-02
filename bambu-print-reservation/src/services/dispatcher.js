@@ -467,7 +467,8 @@ class Dispatcher {
     // v112 存储熔断解除巡检同节奏：熔断机器 sdcard 恢复 → 自动解除+恢复队列
       if (!this.receiptTtlTimer) {
       this.receiptTtlTimer = setInterval(() => {
-        try { this.sweepReceiptHoldTtl(); } catch (err) { console.error('[分发] 取件闸巡检失败:', err.message); }
+        // v242-T6：sweep async 化（兜底顺延试拍需 await）——定时器侧 rejection 走 .catch
+        Promise.resolve(this.sweepReceiptHoldTtl()).catch((err) => console.error('[分发] 取件闸巡检失败:', err.message));
         try { this.sweepStorageHold(); } catch (err) { console.error('[分发] 存储熔断解除巡检失败:', err.message); }
         try { this.sweepVisualPending(); } catch (err) { console.error('[分发] 视觉待核巡检失败:', err.message); }
         try { this._sweepExternal(); } catch (err) { console.error('[分发] 外部占用对账失败:', err.message); }

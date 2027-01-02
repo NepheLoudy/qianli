@@ -635,6 +635,19 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
               note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——不采信本征判空，闸保持待人工/重验`,
             };
           }
+          // v242（B 域审查 P1-4 收口）：窗口通道命中即强否决——本征早退路径不跑窗口通道，
+          // 互证跑的 analyzeBedPlateV2(skipIntrinsic) 里窗口通道命中（features.window 非空）
+          // 而全帧通道弱（dEdge<1.5 且 |dChroma|<25 → occupied 不达标）时，旧互证只看
+          // veto/diffV.empty===false+structural 双门槛 → 本征判空放行。窗口 hit=该机标定
+          // 窗口内有实体变化证据，与本征结论冲突取强否决（未标定机 window 恒 null 零影响）
+          if (intrinsic.empty === true && diffV && !diffV.veto
+            && diffV.features && diffV.features.window) {
+            return {
+              ...intrinsic, ...diffV, lowBed: false, cautious: false,
+              veto: 'window-hit',
+              note: `本征判空与窗口通道命中冲突（窗口 ${diffV.features.window.channel} Δ=${diffV.features.window.delta}）——不采信本征判空，闸保持待人工/重验`,
+            };
+          }
           // 差分「占用」结论是否强到足以推翻本征判空：必须是**正结构信号 + 构图大变**
           // （v230 回放定标：X1C 床降出画面帧 边缘+2.08/亮+17.7/像素36% 命中；
           //  A5P 旧基准色域+14.9/边缘-1.98 的光照软化型伪占用 不命中——避免误伤老基准机器）
@@ -651,10 +664,22 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
                 // 让验收链走既有 _recheckWithLift——按机型升板计划向远离喷嘴方向步进（X1C
                 // fallback = G1 Z+40 = 喷嘴远离床面，安全），每步重拍重判；板面出来就按
                 // 正常判定（空放行/有件拦），出不来仍 lowBed → bedUnseen 闸保持转人工。
-                note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——疑似板面不在画面，转升板复审后再判`,
-              };
-            }
+              note: `本征判空与基准差分冲突（差分：${String(diffV.note || '').slice(0, 120)}）——疑似板面不在画面，转升板复审后再判`,
+            };
           }
+          // v242（B 域审查 P1-1 收口）：差分灰区时本征判空降级灰区——黑中小件（2-4 块、
+          // 行占比 14-29%）躲过暗行守卫且亮侧无信号 → 本征判空，而差分灰区=证据不足；
+          // 单帧直放（cautiousSource intrinsic 一轮即摘）会在黑中小件形态放行到有件板上。
+          // 灰区链闸保持走既有二连/升级，不采信单侧判空（v230 互证的灰区形态补全）
+          if (intrinsic.empty === true && diffV && diffV.empty === null && !diffV.veto
+            && !(diffV.features && diffV.features.window)) {
+            return {
+              ...intrinsic, ...diffV, lowBed: false, cautious: true,
+              empty: null,
+              note: `本征判空与基准差分灰区不一致——证据不足，降级灰区转二连/人工（不采信单侧判空）`,
+            };
+          }
+        }
         }
         return { ...intrinsic, ...(lowBed != null ? { lowBed } : {}), note: intrinsic.note + agedTip };
       }
@@ -967,10 +992,19 @@ async function analyzeBedPlateV2(printerName, jpegPath, opts = null) {
     try {
       const fine = await fineObjectScan(printerName, jpegPath);
       if (fine && fine.hit) {
-        console.warn(`[视觉] ${printerName || '?'} 细网格亮物体否决判空：${fine.note}`);
+        // v242-T3（热块板内/板缘判别器，v218b「板位移不可分辨恒转人工」的升级）：hot 外接框
+        // 与板位档案窗口求交——交占比高=板上物体（维持 veto 转人工）；贴板缘/出板=板位移
+        // 形态 → veto 换 plate-shift + lowBed:true 走既有升板复审链（v230/v231 语义：沿升板
+        // 计划步进重判，板面出来按正常判定全守卫把关，仍不放行任何未过守卫的帧）。无档案
+        // （plateOverlap=null）维持原 veto 行为。安全方向：重判不是放行——升板帧同样要过
+        // 细网格/板位/diff-conflict 全部守卫
+        const overlapTh = Number(process.env.VISUAL_FINE_OBJ_PLATE_OVERLAP || 0.6);
+        const onPlate = fine.plateOverlap == null || fine.plateOverlap >= overlapTh;
+        console.warn(`[视觉] ${printerName || '?'} 细网格亮物体否决判空：${fine.note}${onPlate ? '' : '——亮簇贴板缘/出板=板位移形态，转升板复审'}`);
         empty = null; // 转人工（保守——白环 P0 的判定层根治）
         cautious = false;
-        veto = 'fine-object'; // v221：物体证据否决不得经连判链放行
+        veto = onPlate ? 'fine-object' : 'fine-object-plate-shift'; // v221：物体证据否决不得经连判链放行
+        if (!onPlate) lowBed = true; // 位移形态走升板复审（v231 同款语义）
       }
     } catch (err) {
       console.warn(`[视觉] ${printerName || '?'} 细网格扫描异常（不阻塞判定链）: ${err.message}`);
@@ -1244,11 +1278,33 @@ async function fineObjectScan(printerName, jpegPath) {
   const bbox = (Math.max(...rows) - Math.min(...rows) + 1) * (Math.max(...cols) - Math.min(...cols) + 1);
   const coverage = +(bbox / (GXf * GYf)).toFixed(2);
   const hit = coverage <= MAX_COVER;
+  // v242-T3（热块板内/板缘判别器）：hot 外接框换算像素坐标，与板位档案窗口（bed-profile
+  // bed 段 → normalizedWindow → pixelWindow，不依赖 calib——窗口几何所有建档机都有）求交：
+  // plateOverlap=框∩板面积/框面积。高=物体在板上（维持 veto）；低=亮簇贴板缘/出板=板位移
+  // 形态（消费端转 lowBed 升板复审，替代 v218b 恒转人工）。无档案/窗口退化 → null=维持现行为
+  let bboxPx = null, plateOverlap = null;
+  try {
+    const gx0p = x0F + Math.floor(xRange * Math.min(...cols) / GXf);
+    const gx1p = x0F + Math.ceil(xRange * (Math.max(...cols) + 1) / GXf);
+    const gy0p = yTop + Math.floor(yRange * Math.min(...rows) / GYf);
+    const gy1p = yTop + Math.ceil(yRange * (Math.max(...rows) + 1) / GYf);
+    bboxPx = { x: gx0p, y: gy0p, w: gx1p - gx0p, h: gy1p - gy0p };
+    const bp = require('./bedProfile').readBedProfile(printerName);
+    const nwin = require('./visualWindow').normalizedWindow(bp);
+    const win = nwin ? require('./visualWindow').pixelWindow(nwin, cur.W, cur.H) : null;
+    if (win) {
+      const ix = Math.max(bboxPx.x, win.x), iy = Math.max(bboxPx.y, win.y);
+      const ix1 = Math.min(bboxPx.x + bboxPx.w, win.x + win.w), iy1 = Math.min(bboxPx.y + bboxPx.h, win.y + win.h);
+      const inter = Math.max(0, ix1 - ix) * Math.max(0, iy1 - iy);
+      plateOverlap = +(inter / Math.max(1, bboxPx.w * bboxPx.h)).toFixed(2);
+    }
+  } catch { /* 档案缺失/解码异常 → plateOverlap 保持 null，消费端走原 veto 行为 */ }
   return {
     hit,
     blocks: hot.length,
     coverage,
-    note: `细网格亮簇 ${hot.length} 块（Δ≥${T}，外接框覆盖 ${(coverage * 100).toFixed(0)}%）${hit ? '——紧凑亮簇=物体证据' : '（弥散=光照形态，不判物体）'}`,
+    plateOverlap,
+    note: `细网格亮簇 ${hot.length} 块（Δ≥${T}，外接框覆盖 ${(coverage * 100).toFixed(0)}%${plateOverlap != null ? `，板内占比 ${(plateOverlap * 100).toFixed(0)}%` : ''}）${hit ? '——紧凑亮簇=物体证据' : '（弥散=光照形态，不判物体）'}`,
   };
 }
 

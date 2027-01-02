@@ -36,9 +36,10 @@
 - Files: `test/fixtures/replay/labels.json`（accept-white-ring-1240 / base-complete-white-ring-1239 / true-empty-1202-baseline 打标进矩阵，expect=occupied/empty）
 - ⚠ 白环帧进矩阵后 T1-T3 改动若引发新 FAIL，属「白名单外新 FAIL」即红——先修再推。
 
-### T5 H2D/X1C 窗口通道标定（零代码，出 env 值）
-- 用回放库帧为 H2D 定 `VISUAL_WINDOW_CALIB_H2D`（判空组最大偏差 < 阈值 < 判有件组最小偏差，纪律见 visualEvidence.js:1186）；X1C 同法。生产 .env 落值后 envReconstruct 自动恢复（v216 链已通）。A5P 判定不可分，放弃窗口通道、以 fine-object 补「无物体证据」角色。
-- 配套：`.env.example` 补 `VISUAL_WINDOW_CALIB_<机>` 模板注释。
+### T5 H2D/X1C 窗口通道标定（探针已跑，本批不落 env——待帧库扩充）
+- 探针已入库：`scripts/window-calib-probe.js`（离线跑回放帧库 delta 包络，可重复执行）。
+- 2027-01-03 探针结果：H2D 单通道可行带 dDark∈(1.67, 3.22]（白环 3.22/4.66 vs 玻璃透光 1.31/1.38，suggest occDark≈2.4）但判有件组仅 3 帧；X1C 四通道可行（dDark/dChroma 带宽 0~29.9/1.6~33.5）但判有件组仅 1 帧（单帧锚定过拟合风险高）。
+- **不落生产 env 的原因**：标定生效 → windowOccupiedEvidence hit → envReconstruct 降级恢复 → glasslight 两帧（labels expect=occupied 的 v216 安全语义）可能判空——语义回退需实跑验证+曼波点头，且当前样本量不足以钉死阈值带。路径：补帧（判有件组 ≥5 帧）→ 重跑探针 → 实验室环境验跑回放矩阵 → labels glasslight 改回 empty（预告路径）→ 曼波确认后落生产 env。
 
 ### T6 兜底顺延档（B-P0-B 增强；2027-01-03 曼波裁决：做，env 开关默认关）
 - `sweepReceiptHoldTtl` 兜底摘闸前试拍一次轻判定，occupied 则顺延一档（+autoMs）；试拍失败（真 dead）维持现行为放行。

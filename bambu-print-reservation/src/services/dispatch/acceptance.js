@@ -121,6 +121,18 @@ function installAcceptance(proto, helpers = {}) {
     const ve = require('../visualEvidence');
     if (snap.ok) {
       pending.confirmSnap = snap.path;
+      // v242（B 域审查 P1-C 收口）：确认链门态护栏——此前只有复查链有（visual-chain.js:100，
+      // 两例实案：门开背景透入/玻璃反光判「有件」冤枉取件人），确认链/external 链漏挂：
+      // 门开着画面含舱外景物/玻璃反光，差分特征全部不可信——不判定不直放，进 visualPending
+      // 等复查链（其自身有守卫）门关后重判。null（无传感器机 P1/A1 系）零影响
+      const fleetC = printerManager.getApiStates().find((x) => String(x.id) === String(printerId));
+      if (fleetC && fleetC.doorOpen === true) {
+        pending.note = '舱门开着——画面含舱外景物判定不可信，本轮跳过等门关后自动重判（闸保持）';
+        console.warn(`[分发] 门态护栏：${printerName} 舱门开着（确认链 ${recordId}）——跳过判定进复查队列等门关`);
+        this.visualPending.set(recordId, pending);
+        this.persistState();
+        return { held: true, printerId, visualPending: true, baseSnap: pending.baseSnap, confirmSnap: pending.confirmSnap, note: pending.note };
+      }
       if (ve.hasBaseline(printerName)) {
         try {
           // v134（曼波令「主动放行是主力」）：多特征差分为主判据（compareWithBaseline
@@ -395,6 +407,12 @@ function installAcceptance(proto, helpers = {}) {
     if (!snap.ok) {
       console.warn(`[分发] external 闸视觉放行拍照失败：${printerName} ${snap.error}——闸保持转人工`);
       return { held: true, printerId: pid, recordId: rid, judged: false, error: `拍照失败：${snap.error}——闸保持，请人工到现场确认后走运维清闸` };
+    }
+    // v242（B 域审查 P1-C 收口）：external 放行链门态护栏（同确认链 v242 同批、复查链 v170p 口径）
+    const fleetD = printerManager.getApiStates().find((p) => String(p.id) === String(pid)) || {};
+    if (fleetD.doorOpen === true) {
+      console.warn(`[分发] 门态护栏：${printerName} 舱门开着（external 放行链 ${rid}）——画面差分不可信，闸保持等门关`);
+      return { held: true, printerId: pid, recordId: rid, judged: false, error: '舱门开着——画面含舱外景物判定不可信，闸保持等门关后重试' };
     }
     let verdict = null;
     try {
@@ -1048,7 +1066,7 @@ function installAcceptance(proto, helpers = {}) {
     }
   };
 
-  proto.sweepReceiptHoldTtl = function () {
+  proto.sweepReceiptHoldTtl = async function () {
     // v170 重语义：TTL 自动放行退役，本方法只剩「滞留升级叫人」。方法名保留（v165 摘闸
     // 迁移批+receipt-pool-test 静态锚都引用此名；改名要连测试锚一起翻，语义注释已钉死）。
     const escalateMs = (config.dispatch.receiptTtlHours || 0) * 3600 * 1000;
@@ -1072,6 +1090,28 @@ function installAcceptance(proto, helpers = {}) {
         try { return require('../../services/cameraHealth').isDead(stNow.name || ''); } catch { return false; }
       })();
       if (pKey && Number.isFinite(autoMs) && autoMs > 0 && (now - holdAt) >= autoMs && cameraDown) {
+        // v242-T6（曼波裁决 2027-01-03「做但 env 开关默认关」）：兜底摘闸前试拍轻判定——给
+        // 「相机时好时坏」的机器留旋钮：HOLD_AUTO_RELEASE_RECHECK=1 时摘闸前拍一帧过判定，
+        // 判「有件」（empty===false）则顺延一档（计时锚重置=+autoMs）等下一轮；拍不到/判不出/
+        // 判空均维持放行（真 dead 语义不拖工期）。默认关：C5P 现状采集层零帧试拍必失败零增益。
+        // 安全方向：顺延只延后不放行——判有件的闸绝不因兜底消失
+        if (String(process.env.HOLD_AUTO_RELEASE_RECHECK || '') === '1') {
+          let recheckOccupied = false;
+          try {
+            const veSweep = require('../visualEvidence');
+            const rp = await this._snapBestView(pid, stNow.name, `auto-release-recheck-${rid}`);
+            if (rp && rp.ok && veSweep.hasBaseline(stNow.name)) {
+              const rv = await veSweep.analyzeBedPlate(stNow.name, rp.path);
+              recheckOccupied = !!(rv && rv.empty === false);
+            }
+          } catch { /* 判不了=维持放行（真 dead 语义） */ }
+          if (recheckOccupied) {
+            this.receiptHoldAt.set(pid, now); // 计时锚重置 = 顺延一档
+            console.warn(`[分发] ⏩ 兜底顺延（${stNow.name}）：复拍判定板面有件——闸 ${rid} 顺延 ${Math.round(autoMs / 60000)} 分钟等下轮复核（HOLD_AUTO_RELEASE_RECHECK）`);
+            try { plaza.append({ event: '兜底顺延', title: `⏳ ${stNow.name} 临时放行前复拍判定板面有件——放行顺延 ${Math.round(autoMs / 60000)} 分钟，请现场确认板面` }); } catch { /* 不阻塞 */ }
+            continue;
+          }
+        }
         const outAuto = this.releaseHold(pid);
         const minsTxt = (ageHours * 60 >= 1) ? `${(ageHours * 60).toFixed(0)} 分钟` : `${Math.round((now - holdAt) / 1000)} 秒`;
         console.warn(`[分发] ⏩ 临时自动放行（${stNow.name}）：闸 ${rid} 挂置 ${minsTxt} ≥ ${Math.round(autoMs / 60000)} 分钟——按 HOLD_AUTO_RELEASE_MS_${pKey} 兜底摘闸，队列继续`);

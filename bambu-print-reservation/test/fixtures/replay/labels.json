@@ -89,6 +89,26 @@
     "addedRound": 1,
     "source": "v172a 实案帧"
   },
+  "H2D/accept-white-ring-1240.jpg": {
+    "expectAny": [
+      "occupied",
+      "gray"
+    ],
+    "expect_note": "v242 入矩阵（v218 承诺的回归锚补齐）：12-24 白环压件 P0 事故帧（板上白色环形件）——细网格否决线（veto=fine-object）或判有件皆为正确，唯判 empty=放行到有件板上（v216 同型事故）。锚定语义=「拦截即正确」",
+    "scene": "白环压件事故帧（板上白环）",
+    "addedRound": 2,
+    "source": "2026-12-24 v216 白环 P0 实案帧"
+  },
+  "H2D/base-complete-white-ring-1239.jpg": {
+    "expectAny": [
+      "occupied",
+      "gray"
+    ],
+    "expect_note": "v242 入矩阵（v218 承诺的回归锚补齐）：白环完整件帧——同 accept-white-ring-1240 锚定语义，唯判 empty 不可接受",
+    "scene": "白环完整件帧",
+    "addedRound": 2,
+    "source": "2026-12-24 v216 白环 P0 实案帧"
+  },
   "闪铸C5P/c5p-residue-empty.jpg": {
     "expectAny": [
       "empty",

@@ -3194,3 +3194,15 @@ v230 的 diff-conflict 冲突帧（本征判空但差分强占用/否决，典�
 - **官方手册调研**：Developer Mode（固件更新后未开启则第三方下发任务可能被授权机制拦——链路风险进计划书 N1 机队固件台账）/ Bambu Local Server（SDK 需申请，调研项）/ Fleet Hub（企业授权）/ Flashforge 无官方 API 维持实测为准。
 - **测试**：新增 v241-perms-dispatch-test 5 项 + v241-audit-fix-test 12 项；v237-hold-auto-release-test 扩 3 项（相机 dead 武装/健康不盲摘）；全量闸 EXIT=0。
 - **未修记录（下一轮输入，已进计划书）**：B 域互证补两档/门态护栏/热块判别器/H2D 标定/白环三帧入矩阵；C 域同步 IO/绝对路径下发/入库缓冲/孤儿清扫/ledger 轮转；D 域纵深余项（esc/jsq 统一/Number 守卫）；A 域 #10 materialPrefer；push.js 回滚位+日志轮转；/api/dispatch/queue 可见性收不收紧待裁决。
+
+## v242 视觉安全收口批（2027-01-03 同日第二批：v242 计划书 T1-T4+T6 落地）· 随本提交落地 · fix
+
+曼波令「继续推进」——按 v242 计划书施工（四项裁决 7d4e666 已落档）。五任务+探针，判定链改动全帧库回放验证（20/22，FAIL 仍仅白名单内两帧）。
+
+- **T1 门态护栏四链闭环（B-P1-C）**：确认链/external 放行链补 doorOpen 守卫（此前只有复查链 v170p+发单验收链）——门开画面含舱外景物/玻璃反光差分不可信：确认链不判定不直放进复查队列、external 链闸保持。visual-pose-test 升级四链锚（22 断言）。
+- **T2 互证补两档（B-P1-1/P1-4）**：①diff 灰区时本征判空降级灰区（黑中小件盲区收口——证据不足不采信单侧判空，走既有二连/升级）；②窗口通道命中（features.window 非空）→ veto='window-hit' 强否决（本征早退路径绕过 v201 窗口通道的洞）。强否决先于灰区降级。
+- **T3 热块板内/板缘判别器（v219 计划项）**：fineObjectScan 补 hot 外接框像素坐标 × 板位档案窗口（bed 段→normalizedWindow→pixelWindow，不依赖 calib）求交 =plateOverlap；消费端分支：板内占比≥0.6（env VISUAL_FINE_OBJ_PLATE_OVERLAP）=板上物体维持 veto='fine-object'；贴板缘/出板=板位移形态 → veto='fine-object-plate-shift'+lowBed:true 走既有升板复审链（v218b「恒转人工」的自动化升级，fail-closed 保持——升板帧仍过全部守卫）。白环帧实测板内占比 100% 维持 veto ✓。
+- **T4 白环两帧入回放矩阵（v218 承诺的回归锚缺位补齐）**：accept-white-ring-1240/base-complete-white-ring-1239 打标 expectAny[occupied,gray]（锚定语义=「拦截即正确」，唯判 empty 不可接受）——矩阵 20/22。true-empty-1202-baseline 为基准素材不入矩阵。
+- **T6 兜底顺延档（曼波裁决「做但 env 默认关」）**：sweepReceiptHoldTtl async 化（定时器侧 Promise.resolve().catch 接住 rejection）——HOLD_AUTO_RELEASE_RECHECK=1 时兜底摘闸前试拍轻判定，判「有件」则顺延一档（计时锚重置）+plaza 留痕；拍不到/判空/判不出维持放行（真 dead 语义不拖工期）。默认关=C5P 现状零帧试拍必失败零开销。
+- **T5 窗口标定探针入库（本批不落 env）**：scripts/window-calib-probe.js 离线跑帧库 delta 包络——H2D 单通道可行带 dDark∈(1.67,3.22]（判有件组仅 3 帧）、X1C 四通道可行但判有件组仅 1 帧（单帧锚定过拟合风险）；标定生效会恢复 glasslight 帧 envReconstruct 降级（v216 安全语义回退）——待帧库扩充（判有件组 ≥5 帧）→实跑验证→曼波确认后再落（计划书 T5 节有完整路径）。
+- **测试**：新增 v242-visual-hardening-test 7 项（T2/T3/T6 静态锚+T6 三态行为：判有件顺延/拍不到放行/默认关零开销）；visual-pose-test 升级四链门态护栏锚 22 项；v237 静态锚扩窗；回放矩阵 20/22（白名单内 2 FAIL 不变）。

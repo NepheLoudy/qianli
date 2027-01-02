@@ -245,19 +245,30 @@ console.log('— ⑦ v170p 门态护栏（X1C 反光/H2D 透入两例误判实�
   assert.ok(((parseInt('46258000', 16)) & 0x00800000) === 0, 'stat closed 论坛值 bit23=0');
 });
 
-t('manager 透出 doorOpen + 两条视觉链挂门态护栏（复查+发单验收）', () => {
+t('manager 透出 doorOpen + 四条视觉链挂门态护栏（复查/发单验收/确认/external——v242-T1 补齐后两链）', () => {
   const mgr = fs.readFileSync(path.join(__dirname, '../src/printer/manager.js'), 'utf8');
   assert.ok(mgr.includes('doorOpen: status.doorOpen ?? null'), 'manager 必须透出 doorOpen');
-  // 复查链（sweepVisualPending 回调）：门开跳过判定不清计数不升级
+  // 复查链（sweepVisualPending 回调，visual-chain.js）：门开跳过判定不清计数不升级
+  const vc = fs.readFileSync(path.join(__dirname, '../src/services/dispatch/visual-chain.js'), 'utf8');
+  const at0 = vc.indexOf('门态护栏：');
+  assert.ok(at0 > 0, '复查链门态护栏必须存在（visual-chain.js）');
+  const seg0 = vc.slice(at0 - 200, at0 + 400);
+  assert.ok(seg0.includes('doorOpen === true') && seg0.includes('跳过本轮重判'), '复查链门开=跳过本轮');
+  // 确认链（v242-T1）：门开不判定不直放，进复查队列等门关
   const at1 = accSrc.indexOf('门态护栏：');
-  assert.ok(at1 > 0, '复查链门态护栏必须存在');
+  assert.ok(at1 > 0, '确认链门态护栏必须存在');
   const seg1 = accSrc.slice(at1 - 200, at1 + 400);
-  assert.ok(seg1.includes('doorOpen === true') && seg1.includes('跳过本轮重判'), '复查链门开=跳过本轮');
+  assert.ok(seg1.includes('doorOpen === true') && seg1.includes('确认链'), '确认链门开=跳过判定进复查队列');
   // 发单验收链：门开清键允许下轮重试（同 v170m 死锁修复口径）
   const at2 = accSrc.indexOf('门态护栏（发单验收链同款）');
   assert.ok(at2 > 0, '发单验收链门态护栏必须存在');
   const seg2 = accSrc.slice(at2, at2 + 500);
   assert.ok(seg2.includes('lastAcceptFor = null') && seg2.includes('running = false'), '验收链跳过必须清键清 running（防 v170m 同族死锁）');
+  // external 放行链（v242-T1）：门开闸保持不判定
+  const at3 = accSrc.indexOf('external 放行链');
+  assert.ok(at3 > 0, 'external 链门态护栏必须存在');
+  const seg3 = accSrc.slice(at3 - 300, at3 + 300);
+  assert.ok(seg3.includes('doorOpen === true') && seg3.includes('闸保持'), 'external 链门开=闸保持');
 });
 
 console.log(`\nv170 visual-pose-test：${passed} 过 / ${failed} 败`);
